@@ -60,7 +60,8 @@ const (
 type RegionalRequest struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
-	// Expected is the new value, written as it is in the zone.
+	// Expected is the new value, written as it is in the zone. When it is
+	// empty the new value is whatever the zone's own nameservers return.
 	Expected string `json:"expected"`
 	// Since is when the re-checks began; zero for a single round.
 	Since time.Time `json:"-"`
@@ -94,6 +95,11 @@ type RegionalPoint struct {
 	HasTTL   bool   `json:"has_ttl"`
 	Resolver string `json:"resolver,omitempty"`
 	Error    string `json:"error,omitempty"`
+
+	// answered marks a point that gave an answer to judge, and aliases are
+	// the names its answer passed through.
+	answered bool
+	aliases  []string
 }
 
 // RegionRow is one line of the table by region.
@@ -120,6 +126,10 @@ type RegionalRound struct {
 	// Done is true when every vantage point that answered returned the
 	// expected value.
 	Done bool `json:"done"`
+	// Expected is the new value the round looked for, and FromNameservers
+	// says it was read from the zone's nameservers and not typed in.
+	Expected        string `json:"expected"`
+	FromNameservers bool   `json:"from_nameservers"`
 	// OldTTL is the longest TTL seen on an old answer so far.
 	OldTTL uint32 `json:"old_ttl"`
 	// WorstCase is when the last cache that could hold the old value must
@@ -149,7 +159,8 @@ func parseRegional(req RegionalRequest) (engine.Target, uint16, string, error) {
 	exp := strings.TrimSpace(req.Expected)
 	switch {
 	case exp == "":
-		return target, 0, "", fmt.Errorf("enter the new value you expect, as it is written in the zone")
+		// The zone's nameservers supply the new value.
+		return target, qtype, "", nil
 	case len(exp) > 2000 || strings.ContainsAny(exp, "\r\n"):
 		return target, 0, "", fmt.Errorf("the expected value must be one line of at most 2000 characters")
 	}
@@ -168,15 +179,108 @@ func ValidateRegional(req RegionalRequest) error {
 	return err
 }
 
-// judge sets a point's state from the values it returned.
-func judge(p *RegionalPoint, tname, expected string, values []string) {
-	p.Answer = sortedUnique(values)
+// reference is the new value a round looks for.
+type reference struct {
+	// values are the record values that count as new, normalised.
+	values map[string]bool
+	// aliases are alias targets that count as new: a name that is an alias
+	// into another zone has propagated once a resolver follows that alias,
+	// whatever addresses lie behind it.
+	aliases map[string]bool
+	// empty means the new state is that the record is gone.
+	empty bool
+	// text is the new value as shown to the user.
+	text string
+}
+
+// typedReference is the new value the user entered.
+func typedReference(expected, shown string) reference {
+	return reference{values: map[string]bool{expected: true}, text: shown}
+}
+
+// nameserverReference reads the new value from what the zone's own
+// nameservers returned: the answer most of them gave.
+func nameserverReference(auth []RegionalPoint, tname string) (reference, bool) {
+	type group struct {
+		ref   reference
+		count int
+	}
+	groups := map[string]*group{}
+	var order []string
+	for _, p := range auth {
+		if !p.answered {
+			continue
+		}
+		ref := reference{values: map[string]bool{}, aliases: map[string]bool{}}
+		var shown []string
+		for _, v := range p.Answer {
+			if !strings.HasPrefix(v, "CNAME ") || tname == "CNAME" {
+				ref.values[normValue(tname, v)] = true
+			}
+			shown = append(shown, v)
+		}
+		for _, a := range p.aliases {
+			ref.aliases[a] = true
+		}
+		ref.empty = len(p.Answer) == 0
+		ref.text = strings.Join(shown, ", ")
+		if ref.empty {
+			ref.text = "no record"
+		}
+		key := ref.text + "\n" + strings.Join(p.aliases, "\n")
+		if groups[key] == nil {
+			groups[key] = &group{ref: ref}
+			order = append(order, key)
+		}
+		groups[key].count++
+	}
+	var best *group
+	for _, k := range order {
+		if best == nil || groups[k].count > best.count {
+			best = groups[k]
+		}
+	}
+	if best == nil {
+		return reference{}, false
+	}
+	return best.ref, true
+}
+
+// judge sets the state of a point that answered.
+func judge(p *RegionalPoint, tname string, ref reference) {
+	if !p.answered {
+		return
+	}
 	p.State = PointOld
-	for _, v := range values {
-		if normValue(tname, v) == expected {
+	if ref.empty {
+		if len(p.Answer) == 0 {
+			p.State = PointNew
+		}
+		return
+	}
+	for _, v := range p.Answer {
+		if ref.values[normValue(tname, v)] {
 			p.State = PointNew
 		}
 	}
+	for _, a := range p.aliases {
+		if ref.aliases[a] {
+			p.State = PointNew
+		}
+	}
+}
+
+// answered records what a point returned, to be judged once the new value
+// is known.
+func (p *RegionalPoint) took(recs []engine.Record, values []string) {
+	p.Answer = sortedUnique(values)
+	p.answered = true
+	for _, r := range recs {
+		if r.Type == "CNAME" {
+			p.aliases = append(p.aliases, hostValue(r.Data))
+		}
+	}
+	sort.Strings(p.aliases)
 }
 
 // answerValues picks the values of the wanted type out of an answer, or the
@@ -202,7 +306,7 @@ func answerValues(recs []engine.Record, want string) (values []string, ttl uint3
 	return values, ttl, hasTTL
 }
 
-func pointFromQuery(p RegionalPoint, q engine.Query, tname, expected string) RegionalPoint {
+func pointFromQuery(p RegionalPoint, q engine.Query, tname string) RegionalPoint {
 	p.Answer = []string{}
 	switch {
 	case !q.OK():
@@ -215,12 +319,12 @@ func pointFromQuery(p RegionalPoint, q engine.Query, tname, expected string) Reg
 		if q.Rcode == "NOERROR" && len(values) == 0 {
 			p.Status = "NODATA"
 		}
-		judge(&p, tname, expected, values)
+		p.took(q.Answers, values)
 	}
 	return p
 }
 
-func pointFromProbe(r external.GPResult, tname, expected string) RegionalPoint {
+func pointFromProbe(r external.GPResult, tname string) RegionalPoint {
 	p := RegionalPoint{Kind: "probe", Region: continentRegion[r.Continent], Country: r.Country, City: r.City, Network: r.Network,
 		Lat: r.Latitude, Lon: r.Longitude, HasPos: r.Latitude != 0 || r.Longitude != 0, Resolver: r.Resolver, Answer: []string{}}
 	if p.Region == "" {
@@ -256,7 +360,7 @@ func pointFromProbe(r external.GPResult, tname, expected string) RegionalPoint {
 		if rcode == "NOERROR" && len(values) == 0 {
 			p.Status = "NODATA"
 		}
-		judge(&p, tname, expected, values)
+		p.took(recs, values)
 	}
 	return p
 }
@@ -316,7 +420,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 				q.Resolver, q.Tags = p.Name, []string{TagRegional}
 				c.add(q)
 				pt.Resolver = q.Server
-				resolvers[i] = pointFromQuery(pt, q, tname, expected)
+				resolvers[i] = pointFromQuery(pt, q, tname)
 			}()
 		}
 		rw.Wait()
@@ -336,7 +440,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 				q := e.Exchange(ctx, engine.Request{Name: target.Name, Type: qtype, NoRecursion: true, Upstream: engine.Upstream{Transport: "udp", Addr: s.Addr}})
 				q.Resolver, q.Tags = authPrefix+s.Host, []string{TagRegional}
 				c.add(q)
-				auth[i] = pointFromQuery(RegionalPoint{Kind: "authoritative", Label: s.Host, Region: RegionAuthoritative}, q, tname, expected)
+				auth[i] = pointFromQuery(RegionalPoint{Kind: "authoritative", Label: s.Host, Region: RegionAuthoritative}, q, tname)
 			}()
 		}
 		aw.Wait()
@@ -347,8 +451,32 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	var points []RegionalPoint
 	if gp != nil {
 		for _, r := range gp.Results {
-			points = append(points, pointFromProbe(r, tname, expected))
+			points = append(points, pointFromProbe(r, tname))
 		}
+	}
+
+	// The new value: what was typed in, or what the nameservers return.
+	ref := typedReference(expected, strings.TrimSpace(req.Expected))
+	fromNS := expected == ""
+	if fromNS {
+		var ok bool
+		if ref, ok = nameserverReference(auth, tname); !ok {
+			why := "none of them gave an answer"
+			if authErr != nil {
+				why = authErr.Error()
+			}
+			return nil, nil, fmt.Errorf("the nameservers for %s could not be asked what they serve now (%s), so there is nothing to compare the world with. Enter the new value you expect instead", name, why)
+		}
+	}
+	round.Expected, round.FromNameservers = ref.text, fromNS
+	for i := range points {
+		judge(&points[i], tname, ref)
+	}
+	for i := range resolvers {
+		judge(&resolvers[i], tname, ref)
+	}
+	for i := range auth {
+		judge(&auth[i], tname, ref)
 	}
 	// Probes in table order, then by place.
 	rank := map[string]int{}
@@ -479,7 +607,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	// Findings.
 	answered := round.New + round.Old
 	head := engine.Finding{Evidence: map[string]any{
-		"name": name, "type": tname, "expected": strings.TrimSpace(req.Expected), "points": points, "reference": auth, "regions": table,
+		"name": name, "type": tname, "expected": ref.text, "from_nameservers": fromNS, "points": points, "reference": auth, "regions": table,
 		"round": round, "requests": rec.Sent(),
 	}}
 	switch {
@@ -490,7 +618,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	case round.Done:
 		head.Severity = SevOK
 		head.Title = fmt.Sprintf("All %s return the new value", plural(answered, "vantage point", "vantage points"))
-		head.Explanation = fmt.Sprintf("Every vantage point that answered returned %s for %s %s.", strings.TrimSpace(req.Expected), name, tname)
+		head.Explanation = fmt.Sprintf("Every vantage point that answered returned %s for %s %s.", ref.text, name, tname)
 	case round.Old == 0:
 		head.Severity = SevInfo
 		head.Title = fmt.Sprintf("The %s asked directly return the new value; the probes are missing", plural(answered, "resolver", "resolvers"))
@@ -523,12 +651,15 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 		}
 		ev := map[string]any{"zone": bare(zone), "serving": has, "not_serving": lacks}
 		switch {
+		case len(lacks) == 0 && fromNS:
+			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: "The new value is what the nameservers serve now",
+				Explanation: fmt.Sprintf("No value was entered, so the world is compared with the answer from the zone's own nameservers (%s). %s for %s all give it.", ref.text, capital(plural(len(has), "nameserver", "nameservers")), zoneLabel(zone)), Evidence: ev})
 		case len(lacks) == 0:
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: "The authoritative servers all serve the new value",
 				Explanation: fmt.Sprintf("%s for %s all answer with the expected value, so every cache will pick it up once its old copy runs out.", capital(plural(len(has), "nameserver", "nameservers")), zoneLabel(zone)), Evidence: ev})
 		case len(has) == 0:
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "The authoritative servers do not serve the expected value",
-				Explanation: fmt.Sprintf("None of the nameservers for %s answers with %s. Until they do, nothing can propagate: check that the change was saved at the DNS host, and that the expected value is written as it is in the zone.", zoneLabel(zone), strings.TrimSpace(req.Expected)), Evidence: ev})
+				Explanation: fmt.Sprintf("None of the nameservers for %s answers with %s. Until they do, nothing can propagate: check that the change was saved at the DNS host, and that the expected value is written as it is in the zone.", zoneLabel(zone), ref.text), Evidence: ev})
 		default:
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Only some authoritative servers serve the new value",
 				Explanation: fmt.Sprintf("%s serve it; %s do not yet. Resolvers that ask the ones behind will keep getting the old answer.", join(has), join(lacks)), Evidence: ev})

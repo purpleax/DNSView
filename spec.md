@@ -89,7 +89,7 @@ At the source:
 
 By region:
 
-- You enter the name, record type and the new value you expect; dnsview shows which vantage points already return it
+- You enter the name and record type, and optionally the new value you expect; dnsview shows which vantage points already return it. With no value entered, the new value is what the zone's own nameservers return now
 - Vantage points: [Globalping](https://globalping.io/) probes spread across regions, each asking its own local resolver; Google, Quad9 and OpenDNS queried directly; and the authoritative servers as the reference
 - World map with a marker per probe: green for the new value, amber for the old one, red for an error or no answer
 - Table grouped by region (Oceania, Asia, Europe, North America, South America, Africa) with percentage propagated, the answer seen and its remaining TTL

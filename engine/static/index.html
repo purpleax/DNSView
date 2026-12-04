@@ -99,6 +99,17 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
 .set .chips { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .set label { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .set .hint { margin: 8px 0 0; }
+.hero { background: var(--panel); border: 1px solid var(--line); border-left: 6px solid var(--idle); border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; }
+.hero.ok { border-left-color: var(--ok); } .hero.warn { border-left-color: var(--warn); } .hero.bad { border-left-color: var(--bad); }
+.hero .big { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.hero .pct { font-size: 40px; font-weight: 700; line-height: 1; }
+.hero.ok .pct { color: var(--ok); } .hero.warn .pct { color: var(--warn); } .hero.bad .pct { color: var(--bad); }
+.hero .what { font-size: 18px; font-weight: 600; }
+.hero .bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--line); margin: 12px 0 8px; }
+.hero .bar span { display: block; height: 100%; } /* places with no answer are left grey: they are not part of the percentage */
+.hero .bar .new { background: var(--ok); } .hero .bar .old { background: var(--warn); }
+.hero p { margin: 4px 0 0; }
+.hero .formrow { margin-top: 10px; }
 tr.differs td { background: var(--warn-bg); }
 tr.failed td { background: var(--bad-bg); }
 td .rec { display: block; } td .rec.diff { font-weight: 700; color: var(--warn); }
@@ -369,7 +380,7 @@ function updateHint() {
   let text = "The name you look up is sent to the resolver chosen here and nowhere else.";
   if (state.tab === "compare") text = "Compare sends the name to every resolver ticked below.";
   else if (state.tab === "trace") text = "Trace asks the system resolver for the root servers, then sends the name to one nameserver of each zone on the way down, and to every nameserver of the last zone.";
-  else if (state.tab === "propagation") text = "Propagation follows the delegations as Trace does, then sends the name to every nameserver of its zone. Checking by region, further down, also sends it to Globalping and three public resolvers, which are third parties, and only when you press Check by region.";
+  else if (state.tab === "propagation") text = "Run sends the name to every nameserver of its zone, and, to check the rest of the world, to Globalping (api.globalping.io) and to Google, Quad9 and OpenDNS. Those four are third parties.";
   else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
   else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run. Each name found is then looked up through the system resolver. Nothing is sent until you press Run.";
   else if (state.tab === "provider") text = "Provider reads your domains and records from Porkbun (api.porkbun.com), a third party, with the key from the Keychain, then asks each zone's own nameservers. It only reads. The name field above is not used.";
@@ -477,6 +488,8 @@ async function run() {
   }
   if (state.tab === "trace" || state.tab === "propagation") {
     const pick = selectedTypes();
+    // On Propagation, Run asks the nameservers and starts the check around the world.
+    if (state.tab === "propagation") startRegional();
     return runFeature(state.tab, "/api/" + state.tab, { name, type: pick.all ? "A" : pick.types[0] });
   }
   if (state.tab === "dnssec") {
@@ -1202,15 +1215,15 @@ function mostCommon(values) {
 function renderPropagation() {
   const root = $("propagation");
   root.replaceChildren();
-  root.append(h("h2", {}, "By nameserver"));
-  renderNameservers(root);
   renderRegional(root);
+  root.append(h("h2", {}, "At the source: the zone's own nameservers"));
+  renderNameservers(root);
 }
 
 function renderNameservers(root) {
   const res = state.propagation;
   if (!res) {
-    root.append(h("p", { class: "note" }, "Enter a name, choose one record type and press Run to ask every nameserver of its zone directly. That part asks no third party."));
+    root.append(h("p", { class: "note" }, "Press Run to ask every nameserver of the zone directly and compare their answers and serial numbers."));
     return;
   }
   root.append(summaryLine(res));
@@ -2024,6 +2037,8 @@ async function startRegional() {
   state.regionalLive = live;
   render();
   try {
+    // One run goes at a time: pressing Run again replaces the one still going.
+    if (state.regional && state.regional.job && state.regional.job.active) await apiJSON("/api/propagation", { method: "POST", body: JSON.stringify({ action: "stop" }) });
     const { run_id } = await apiJSON("/api/propagation", { method: "POST", body: JSON.stringify({ name, type: pick.all ? "A" : pick.types[0], expected: state.regionalForm.expected, regional: true }) });
     await streamRun(run_id, (ev, data) => {
       if (ev === "query") live.queries.push(data);
@@ -2051,42 +2066,68 @@ const JOB_STATE = { running: ["idle", "Checking now"], waiting: ["idle", "Waitin
 
 function renderRegional(root) {
   const view = state.regional, job = view && view.job, form = state.regionalForm;
-  const start = () => { if (!busy) startRegional(); };
-  const exp = h("input", { type: "text", placeholder: "The new value you expect, such as 203.0.113.10", "aria-label": "Expected new value", spellcheck: "false", autocapitalize: "off",
-    oninput: () => { form.expected = exp.value; }, onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); start(); } } });
+  const exp = h("input", { type: "text", placeholder: "Optional: the new value you expect, such as 203.0.113.10", "aria-label": "Expected new value (optional)", spellcheck: "false", autocapitalize: "off",
+    oninput: () => { form.expected = exp.value; }, onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
   exp.value = form.expected;
-  const busy = !!state.regionalLive || !!(job && job.active) || state.running;
   const perRound = view ? view.probes.reduce((n, p) => n + p.limit, 0) : 20;
   const every = view ? Math.max(1, Math.round(view.interval_s / 60)) : 5;
-  root.append(h("h2", {}, "Around the world"), h("div", { class: "set" },
-    h("div", { class: "formrow tight" }, exp, h("button", { class: "primary", type: "button", disabled: busy, onclick: start }, "Check by region")),
-    h("p", { class: "hint" }, "Uses the name and record type from the bar at the top. They are sent to Globalping (api.globalping.io), whose probes around the world each ask the resolver of their own network, and to Google, Quad9 and OpenDNS. All four are third parties. " +
-      "A round uses " + perRound + " probes and is repeated every " + minutes(every) + " until every vantage point returns the new value, for at most 24 hours, and only while dnsview is open. " +
+  root.append(h("div", { class: "set" },
+    h("div", { class: "formrow tight" }, exp),
+    h("p", { class: "hint" }, "Enter a name above, choose one record type and press Run to see how far a change has spread. Leave this box empty to look for what the zone's own nameservers return now, or enter a value to look for that. " +
+      "A round asks " + perRound + " Globalping probes around the world, each using the resolver of its own network, and Google, Quad9 and OpenDNS. It is repeated every " + minutes(every) + " until every place returns the new value, for at most 24 hours, and only while dnsview is open. " +
       (view && view.token ? "A Globalping token is set, which raises its hourly limit." : "Without a token Globalping allows 250 probe tests an hour, which this pace stays inside; one run goes at a time."))));
   if (state.regionalLive) {
-    root.append(h("p", { class: "summary" }, "Running the first round for ", h("b", {}, state.regionalLive.target), ": waiting for Globalping's probes to report…"));
+    root.append(h("div", { class: "hero" }, h("div", { class: "big" }, h("span", { class: "what" }, "Checking around the world…")),
+      h("p", { class: "note0" }, "Running the first round for ", h("b", {}, state.regionalLive.target), ": waiting for Globalping's probes to report.")));
     return;
   }
   const opened = state.regionalOpened;
-  if (job && !opened) {
-    const st = JOB_STATE[job.status] || ["idle", job.status];
-    root.append(h("div", { class: "set" },
-      h("div", { class: "formrow tight" },
-        h("span", { class: "pill " + st[0] }, st[1]), h("b", {}, job.name + " " + (job.type || "A")), h("span", { class: "path" }, "expecting " + job.expected), h("span", { class: "spacer" }),
-        job.active ? h("button", { class: "secondary", type: "button", onclick: () => regionalAct("stop") }, "Stop")
-          : h("button", { class: "secondary", type: "button", onclick: () => regionalAct("stop") }, "Clear")),
-      h("p", { class: "hint" }, "Started " + fmtTime(job.started) + ". " + job.rounds.length + (job.rounds.length === 1 ? " round" : " rounds") + " so far." +
-        (job.next_at ? " Next check at " + fmtClock(job.next_at) + "." : "") + (job.completed_at ? " Finished " + fmtTime(job.completed_at) + "." : "") + (job.message ? " " + job.message : ""))));
-  }
   const res = opened || (job && job.latest);
+  if (!res && job) {
+    // A run that ended before its first round finished: say why.
+    const st = JOB_STATE[job.status] || ["idle", job.status];
+    root.append(h("div", { class: "hero bad" }, h("div", { class: "big" }, h("span", { class: "what" }, "The check around the world did not finish")),
+      h("div", { class: "formrow tight" }, h("span", { class: "pill " + st[0] }, st[1]), h("span", { class: "note0" }, job.message || ""), h("span", { class: "spacer" }),
+        h("button", { class: "secondary", type: "button", onclick: () => regionalAct("stop") }, "Clear"))));
+  }
   if (!res) return;
   if (opened) root.append(h("div", { class: "buttons" },
     h("button", { class: "secondary", type: "button", onclick: () => { state.regionalOpened = null; render(); } }, "Close saved round"),
     h("p", { class: "note" }, "This is a saved round for " + res.target + " from " + fmtTime(res.started) + ", opened from History.")));
   if (!opened && job.rounds.length) res.history_id = job.rounds[job.rounds.length - 1].history_id || undefined;
-  const ev = (res.findings[0] || {}).evidence || {};
+  const head = res.findings[0] || {};
+  const ev = head.evidence || {};
   const points = ev.points || [], reference = ev.reference || [];
-  renderFindings(res.findings, root, ["points", "reference", "regions", "progress", "requests", "round"]);
+
+  // The answer first: how far the new value has spread.
+  const round = ev.round || {};
+  const fresh = round["new"] || 0, old = round.old || 0, errors = round.errors || 0, answered = fresh + old, total = answered + errors;
+  const places = n => n + (n === 1 ? " place" : " places");
+  // The page's content policy forbids style attributes, so the width is set as a property.
+  const seg = (name, n) => { const el = h("span", { class: name }); el.style.width = (n * 100 / total) + "%"; return el; };
+  let cls = "warn", pct = (round.overall || 0) + "%", what = "Propagated in " + fresh + " of " + places(answered);
+  if (!answered) { cls = "bad"; pct = "–"; what = "No place gave an answer"; }
+  else if (round.done) { cls = "ok"; pct = "100%"; what = "Propagated: all " + places(answered) + " checked return the new value"; }
+  else if (!old) { cls = ""; what = "Only " + places(answered) + " could be checked, and " + (answered === 1 ? "it returns" : "they return") + " the new value"; }
+  const hero = h("div", { class: "hero " + cls },
+    h("div", { class: "big" }, h("span", { class: "pct" }, pct), h("span", { class: "what" }, what)),
+    total ? h("div", { class: "bar", role: "img", "aria-label": fresh + " new, " + old + " older, " + errors + " with no answer" },
+      seg("new", fresh), seg("old", old), seg("err", errors)) : null,
+    h("p", {}, h("b", {}, ev.name + " " + ev.type), " · looking for ", h("b", {}, ev.expected || "the value entered"),
+      ev.from_nameservers ? ", which is what the zone's own nameservers return now." : ", the value you entered."),
+    answered ? h("p", { class: "note0" }, fresh + " return the new value" + (old ? ", " + old + " still " + (old === 1 ? "returns" : "return") + " an older answer" : "") +
+      (errors ? ", " + errors + " gave an error or no answer" : "") + ". " + (old ? "Each place keeps its older answer until its cached copy runs out." : "")) : h("p", { class: "note0" }, head.explanation || ""));
+  if (job && !opened) {
+    const st = JOB_STATE[job.status] || ["idle", job.status];
+    hero.append(h("div", { class: "formrow tight" },
+      h("span", { class: "pill " + st[0] }, st[1]),
+      h("span", { class: "note0" }, "Started " + fmtTime(job.started) + ", " + job.rounds.length + (job.rounds.length === 1 ? " round" : " rounds") + " so far." +
+        (job.next_at ? " Next check at " + fmtClock(job.next_at) + "." : "") + (job.completed_at ? " Finished " + fmtTime(job.completed_at) + "." : "") + (job.message ? " " + job.message : "")),
+      h("span", { class: "spacer" }),
+      h("button", { class: "secondary", type: "button", onclick: () => regionalAct("stop") }, job.active ? "Stop" : "Clear")));
+  }
+  root.append(hero);
+  renderFindings(res.findings.slice(1), root, ["points", "reference", "regions", "progress", "requests", "round"]);
 
   const map = regionalMap(points);
   if (map) {

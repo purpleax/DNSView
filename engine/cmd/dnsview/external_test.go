@@ -244,7 +244,7 @@ func TestRegionalCommand(t *testing.T) {
 	if n := strings.Count(s.seen(), "POST"); n != 1 {
 		t.Errorf("%d measurements, want 1", n)
 	}
-	for _, bad := range [][]string{{"example.test", "--regional"}, {"--regional", "--expect", "192.0.2.10"}, {"example.test", "--regional", "--expect", "x", "-t", "A"}} {
+	for _, bad := range [][]string{{"example.test", "--regional", "--expect", "192.0.2.10", "--expect", "192.0.2.11"}, {"--regional", "--expect", "192.0.2.10"}, {"example.test", "--regional", "--expect", "x", "-t", "A"}} {
 		if code := propagation(bad, nil, &out, &errb, opts); code != 2 {
 			t.Errorf("%v: code %d, want 2", bad, code)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -150,8 +151,17 @@ func (j *regionalJob) view() map[string]any {
 	defer j.mu.Unlock()
 	rounds := make([]regionalRound, len(j.rounds))
 	copy(rounds, j.rounds)
+	// With no value typed in, show the one the last round read from the
+	// zone's nameservers.
+	expected, fromNS := j.req.Expected, false
+	if strings.TrimSpace(expected) == "" {
+		fromNS = true
+		if n := len(rounds); n > 0 {
+			expected = rounds[n-1].Expected
+		}
+	}
 	return map[string]any{
-		"name": j.req.Name, "type": j.req.Type, "expected": j.req.Expected,
+		"name": j.req.Name, "type": j.req.Type, "expected": expected, "from_nameservers": fromNS,
 		"started": j.started.UTC(), "status": j.status, "active": j.active(), "message": j.message,
 		"rounds": rounds, "latest": j.latest, "next_at": stampOrNil(j.nextAt),
 		"completed_at": stampOrNil(j.completedAt), "notified": j.notified,

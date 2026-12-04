@@ -717,6 +717,55 @@ func TestRegionalDoneAndNotPublished(t *testing.T) {
 	titled(t, res, "authoritative servers all serve the new value")
 }
 
+// With no expected value, the new value is what the zone's own nameservers
+// return, and an alias has propagated wherever a resolver follows it.
+func TestRegionalTakesTheNewValueFromTheNameservers(t *testing.T) {
+	defer external.FastPollForTest()()
+	e, h, public := regionalEngine(t)
+	g := &globalping{answers: map[string]string{"OC": "A 192.0.2.10 300", "AS": "A 192.0.2.10 300", "EU": "A 192.0.2.1 90", "NA": "A 192.0.2.10 300", "SA": "A 192.0.2.10 300", "AF": "FAIL"}}
+	ext := g.client(t, e.Log())
+
+	res, round, err := checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test"}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The zone serves 192.0.2.10: 4 probes and 3 resolvers have it, 1 probe does not.
+	if round.Expected != "192.0.2.10" || !round.FromNameservers || round.New != 7 || round.Old != 1 || round.Errors != 1 || round.Done {
+		t.Errorf("round: %+v", round)
+	}
+	if ev := res.Findings[0].Evidence; ev["expected"] != "192.0.2.10" || ev["from_nameservers"] != true {
+		t.Errorf("evidence: %v %v", ev["expected"], ev["from_nameservers"])
+	}
+	if f := titled(t, res, "The new value is what the nameservers serve now"); !strings.Contains(f.Explanation, "192.0.2.10") {
+		t.Errorf("reference: %+v", f)
+	}
+
+	// An alias into another zone: the nameservers return the alias alone.
+	alias := "cdn.example.test. 300 IN CNAME edge.other.test."
+	h.NS1.Set("cdn.example.test.", alias)
+	h.NS2.Set("cdn.example.test.", alias)
+	public.Set("cdn.example.test.", alias)
+	g.answers = map[string]string{"OC": "CNAME edge.other.test. 60", "AS": "CNAME EDGE.other.test. 60", "EU": "A 192.0.2.1 90", "NA": "CNAME old.other.test. 60", "SA": "NXDOMAIN", "AF": "FAIL"}
+	_, round, err = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "cdn.example.test"}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2 probes and 3 resolvers follow the alias; 3 probes do not; 1 failed.
+	if round.Expected != "CNAME edge.other.test." || round.New != 5 || round.Old != 3 || round.Errors != 1 {
+		t.Errorf("alias round: %+v", round)
+	}
+
+	// A record that was removed has propagated where it is gone.
+	g.answers = map[string]string{"OC": "NXDOMAIN", "AS": "A 192.0.2.1 90", "EU": "NXDOMAIN", "NA": "NXDOMAIN", "SA": "NXDOMAIN", "AF": "NXDOMAIN"}
+	_, round, err = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "gone.example.test"}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if round.Expected != "no record" || round.New != 8 || round.Old != 1 {
+		t.Errorf("removed round: %+v", round)
+	}
+}
+
 func TestRegionalAllowanceUsedUp(t *testing.T) {
 	defer external.FastPollForTest()()
 	e, _, _ := regionalEngine(t)
@@ -750,7 +799,6 @@ func TestRegionalAllowanceUsedUp(t *testing.T) {
 
 func TestRegionalValidation(t *testing.T) {
 	for _, bad := range []checks.RegionalRequest{
-		{Name: "example.test", Expected: ""},
 		{Name: "example.test", Type: "A", Expected: "not-an-ip"},
 		{Name: "example.test", Type: "A", Expected: "2001:db8::1"},
 		{Name: "example.test", Type: "AAAA", Expected: "192.0.2.1"},
@@ -761,6 +809,10 @@ func TestRegionalValidation(t *testing.T) {
 		if err := checks.ValidateRegional(bad); err == nil {
 			t.Errorf("%+v was accepted", bad)
 		}
+	}
+	// No expected value is allowed: the nameservers supply it.
+	if err := checks.ValidateRegional(checks.RegionalRequest{Name: "example.test"}); err != nil {
+		t.Error(err)
 	}
 	if err := checks.ValidateRegional(checks.RegionalRequest{Name: "example.test", Type: "TXT", Expected: `"v=spf1 -all"`}); err != nil {
 		t.Error(err)

@@ -396,7 +396,7 @@ func TestRegionalRechecksUntilDone(t *testing.T) {
 	if code := w.get(t, "/api/propagation", &st); code != 200 || st.Job != nil || st.IntervalS != 0 || !st.Token {
 		t.Errorf("before any run: %d %+v", code, st)
 	}
-	for _, bad := range []string{`{"name":"example.test","regional":true}`, `{"name":"example.test","type":"A","expected":"nope","regional":true}`, `{"action":"dance"}`} {
+	for _, bad := range []string{`{"name":"example.test","type":"CAA","regional":true}`, `{"name":"example.test","type":"A","expected":"nope","regional":true}`, `{"action":"dance"}`} {
 		if code, _ := w.post(t, "/api/propagation", bad, nil); code != 400 {
 			t.Errorf("%s: status %d", bad, code)
 		}

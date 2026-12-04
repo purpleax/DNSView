@@ -90,8 +90,9 @@ Health takes --json only. Trace, propagation and dnssec flags:
       --json          print the same JSON the API returns
 
 Regional propagation (asks Globalping; one round of 20 probes):
-  dnsview propagation <name> --regional --expect VALUE [-t TYPE]
-                      which regions already return the new value VALUE
+  dnsview propagation <name> --regional [--expect VALUE] [-t TYPE]
+                      which regions already return the new value. Without
+                      --expect, that is what the zone's nameservers return
 
 Registration, subdomains, provider and --regional call third parties, and
 only when you run them: the registry's RDAP or WHOIS server, crt.sh,

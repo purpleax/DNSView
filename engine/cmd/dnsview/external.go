@@ -197,10 +197,13 @@ func regional(a args, stdin *os.File, stdout, stderr io.Writer, opts engine.Opti
 	if len(a.names) != 1 {
 		return usageError(stderr, fmt.Errorf("give exactly one name"))
 	}
-	if len(a.values["type"]) > 1 || len(a.values["expect"]) != 1 {
-		return usageError(stderr, fmt.Errorf("--regional takes one record type and one --expect VALUE, the new value you are waiting for"))
+	if len(a.values["type"]) > 1 || len(a.values["expect"]) > 1 {
+		return usageError(stderr, fmt.Errorf("--regional takes one record type and at most one --expect VALUE, the new value you are waiting for"))
 	}
-	req := checks.RegionalRequest{Name: a.names[0], Expected: a.values["expect"][0]}
+	req := checks.RegionalRequest{Name: a.names[0]}
+	if v := a.values["expect"]; len(v) == 1 {
+		req.Expected = v[0]
+	}
 	if t := a.values["type"]; len(t) == 1 {
 		req.Type = t[0]
 	}
