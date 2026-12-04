@@ -18,6 +18,20 @@ import (
 	"dnsview/internal/testdns"
 )
 
+// TestMain points every test at a throwaway database, so nothing here can
+// read or change the real one in Application Support.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "dnsview-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv("DNSVIEW_DB", filepath.Join(dir, "dnsview.db"))
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func cli(args ...string) (code int, stdout, stderr string) {
 	var out, errb bytes.Buffer
 	code = run(args, nil, &out, &errb)
@@ -289,7 +303,7 @@ func TestServeExitsWhenParentDies(t *testing.T) {
 func TestServeByHandPrintsAddress(t *testing.T) {
 	bin := buildBinary(t)
 	cmd := exec.Command(bin, "serve")
-	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"), "DNSVIEW_DB=" + os.Getenv("DNSVIEW_DB")}
 	stderrPipe, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

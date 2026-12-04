@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -52,9 +53,11 @@ type Options struct {
 
 // Engine sends DNS queries. It is safe for concurrent use.
 type Engine struct {
-	timeout time.Duration
-	retries int
-	sem     chan struct{}
+	// timeout, retries and sem can be changed while the engine runs; see
+	// Configure.
+	timeout atomic.Int64 // nanoseconds
+	retries atomic.Int32
+	sem     atomic.Pointer[chan struct{}]
 	log     *RequestLog
 	system  []string
 	roots   *x509.CertPool
@@ -83,10 +86,7 @@ func New(o Options) *Engine {
 	if o.DNSPort == "" {
 		o.DNSPort = "53"
 	}
-	return &Engine{
-		timeout: o.Timeout,
-		retries: o.Retries,
-		sem:     make(chan struct{}, o.Concurrency),
+	e := &Engine{
 		log:     o.Log,
 		system:  o.SystemServers,
 		roots:   o.RootCAs,
@@ -94,7 +94,33 @@ func New(o Options) *Engine {
 		addrMap: o.AddrMap,
 		anchors: o.TrustAnchors,
 	}
+	e.Configure(o.Timeout, o.Retries, o.Concurrency)
+	return e
 }
+
+// Configure changes the per-query timeout, the number of retries and how
+// many queries may be in flight at once. Queries already running finish
+// under the old values.
+func (e *Engine) Configure(timeout time.Duration, retries, concurrency int) {
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	if retries < 0 {
+		retries = 0
+	}
+	if concurrency <= 0 {
+		concurrency = DefaultConcurrency
+	}
+	e.timeout.Store(int64(timeout))
+	e.retries.Store(int32(retries))
+	if cur := e.sem.Load(); cur == nil || cap(*cur) != concurrency {
+		sem := make(chan struct{}, concurrency)
+		e.sem.Store(&sem)
+	}
+}
+
+// Timeout is how long one query may wait for an answer.
+func (e *Engine) Timeout() time.Duration { return time.Duration(e.timeout.Load()) }
 
 // Log returns the engine's request log.
 func (e *Engine) Log() *RequestLog { return e.log }
@@ -201,9 +227,10 @@ func (e *Engine) Exchange(ctx context.Context, req Request) Query {
 		Flags:      []string{},
 	}
 
+	sem := *e.sem.Load()
 	select {
-	case e.sem <- struct{}{}:
-		defer func() { <-e.sem }()
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
 	case <-ctx.Done():
 		q.Error = "cancelled before the query was sent"
 		return q
@@ -217,14 +244,14 @@ func (e *Engine) Exchange(ctx context.Context, req Request) Query {
 		tcp.Transport = "tcp"
 		rt, rttT, errT := e.send(ctx, tcp, &q)
 		if errT != nil {
-			q.Error = "the UDP answer was truncated and the TCP retry failed: " + explain(errT, tcp.Upstream, e.timeout)
+			q.Error = "the UDP answer was truncated and the TCP retry failed: " + explain(errT, tcp.Upstream, e.Timeout())
 			return q
 		}
 		q.Transport = "tcp"
 		r, rtt = rt, rttT
 	}
 	if err != nil {
-		q.Error = explain(err, req.Upstream, e.timeout)
+		q.Error = explain(err, req.Upstream, e.Timeout())
 		if q.Attempts > 1 {
 			q.Error += fmt.Sprintf(" (%d attempts)", q.Attempts)
 		}
@@ -245,7 +272,7 @@ func (e *Engine) Exchange(ctx context.Context, req Request) Query {
 // send makes up to 1+retries attempts over one transport, logging each.
 func (e *Engine) send(ctx context.Context, req Request, q *Query) (*dns.Msg, time.Duration, error) {
 	var lastErr error
-	retries := e.retries
+	retries := int(e.retries.Load())
 	if req.NoRetry {
 		retries = 0
 	}
@@ -273,7 +300,7 @@ func (e *Engine) send(ctx context.Context, req Request, q *Query) (*dns.Msg, tim
 // attempt sends the question once over the request's transport, bounded by
 // the per-query timeout and the caller's context.
 func (e *Engine) attempt(ctx context.Context, req Request) (*dns.Msg, time.Duration, error) {
-	ctx, cancel := context.WithTimeout(ctx, e.timeout)
+	ctx, cancel := context.WithTimeout(ctx, e.Timeout())
 	defer cancel()
 
 	var (

@@ -30,6 +30,8 @@ Usage:
   dnsview edge <name-or-ip> [flags]     follow aliases to the final addresses
   dnsview bulk <name>... [flags]        the same lookup for many names
   dnsview bench [name]... [flags]       time the system and public resolvers
+  dnsview watch [command]               the watch list: list, add, remove, check, log
+  dnsview history [text]                runs saved by the app; show <id>, clear
   dnsview system [name]                 this Mac's resolvers; which one a name would use
   dnsview profiles                      list the built-in resolvers
   dnsview serve                         run the local API for the app
@@ -84,6 +86,24 @@ Health takes --json only. Trace, propagation and dnssec flags:
   -t, --type TYPE     one record type (default A)
       --json          print the same JSON the API returns
 
+Watch commands:
+  dnsview watch                         list the watched names and their last answers
+  dnsview watch add <name> [-t TYPE] [-r ID]  watch one record type (default A)
+                      through a resolver from "dnsview profiles" (default system)
+  dnsview watch check [id]...           ask now and report what changed
+  dnsview watch remove <id>
+  dnsview watch log                     every change seen, newest first
+  Names are re-checked on their interval only while the app is open.
+
+History commands:
+  dnsview history [text] [--feature NAME] [--limit N]  list saved runs, newest first
+  dnsview history show <id>             print one saved run as Markdown
+  dnsview history clear --yes           remove every saved run
+  Runs made in the app are saved. Runs made in the terminal are not.
+
+Every command that prints a result takes --md to print it as Markdown, and
+the watch and history commands take --json.
+
 A RESOLVER is a built-in ID from "dnsview profiles", or an address:
   9.9.9.9   9.9.9.9:5353   tcp://9.9.9.9   tls://dns.quad9.net
   https://dns.quad9.net/dns-query   quic://dns.quad9.net
@@ -102,6 +122,13 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printUsage(stderr)
 		return 2
+	}
+	if !notFeatures[args[0]] {
+		for _, a := range args {
+			if a == "--md" {
+				return markdown(args, stdin, stdout, stderr)
+			}
+		}
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -136,6 +163,10 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return system(args[1:], stdout, stderr)
 	case "profiles":
 		return profiles(args[1:], stdout, stderr)
+	case "history":
+		return history(args[1:], stdout, stderr)
+	case "watch":
+		return watchCmd(args[1:], stdout, stderr, engine.Options{})
 	}
 	return lookup(args, stdout, stderr, engine.Options{})
 }

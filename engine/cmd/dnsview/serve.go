@@ -19,6 +19,7 @@ import (
 
 	"dnsview/api"
 	"dnsview/engine"
+	"dnsview/store"
 )
 
 // credentials are handed over by the Mac app on standard input at launch and
@@ -77,8 +78,25 @@ func serve(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	creds := &credentials{}
 	go readCredentials(stdin, creds)
 
+	db, err := openStore()
+	if err != nil {
+		ln.Close()
+		fmt.Fprintln(stderr, "dnsview:", err)
+		return 1
+	}
+	defer db.Close()
+	eng := engine.New(engine.Options{})
+	if set, err := db.Settings(); err == nil {
+		api.Configure(eng, set)
+	}
+	app := api.New(eng, db, token, port, version)
+	// The watch list is re-checked for as long as the engine runs.
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	go app.RunWatch(watchCtx)
+
 	srv := &http.Server{
-		Handler:           api.New(engine.New(engine.Options{}), token, port, version).Handler(),
+		Handler:           app.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	done := make(chan error, 1)
@@ -112,6 +130,16 @@ func serve(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	srv.Shutdown(ctx)
 	srv.Close()
 	return 0
+}
+
+// openStore opens the database of saved data: DNSVIEW_DB when set,
+// otherwise the file in Application Support.
+func openStore() (*store.Store, error) {
+	path, err := store.DefaultPath()
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(path)
 }
 
 // readCredentials reads one JSON object from standard input until the pipe

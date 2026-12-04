@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"dnsview/engine"
+	"dnsview/store"
 )
 
 // maxProfiles bounds the profile list.
@@ -15,15 +16,25 @@ const maxProfiles = 60
 
 var profileID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
-// profileStore holds the resolver profiles in memory: the built-in ones plus
-// any the user adds. Edits last until the engine stops; the SQLite store
-// takes this over in a later checkpoint.
+// profileStore holds the resolver profiles: the built-in ones plus any the
+// user adds. Edits are saved to the database, so they survive a restart.
 type profileStore struct {
 	mu   sync.Mutex
 	list []engine.Profile
+	db   *store.Store
 }
 
-func newProfileStore() *profileStore { return &profileStore{list: engine.Builtins()} }
+// newProfileStore loads the saved profiles. They are passed through the
+// same checks as an edit, so the built-in profiles are always present and
+// a row that no longer validates cannot break the list.
+func newProfileStore(db *store.Store) *profileStore {
+	s := &profileStore{list: engine.Builtins()}
+	if saved, ok, err := db.Profiles(); err == nil && ok {
+		s.replace(saved)
+	}
+	s.db = db
+	return s
+}
 
 func (s *profileStore) all() []engine.Profile {
 	s.mu.Lock()
@@ -106,6 +117,11 @@ func (s *profileStore) replace(in []engine.Profile) ([]engine.Profile, error) {
 		}
 	}
 	out = append(out, custom...)
+	if s.db != nil {
+		if err := s.db.SaveProfiles(out); err != nil {
+			return nil, fmt.Errorf("cannot save the resolvers: %v", err)
+		}
+	}
 	s.mu.Lock()
 	s.list = out
 	s.mu.Unlock()

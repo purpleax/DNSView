@@ -21,6 +21,8 @@ import (
 	"dnsview/checks"
 	"dnsview/engine"
 	"dnsview/static"
+	"dnsview/store"
+	"dnsview/watch"
 )
 
 // runTimeout bounds how long one lookup run may take in total.
@@ -38,14 +40,32 @@ type Server struct {
 	started time.Time
 	runs    *runStore
 	profs   *profileStore
+	store   *store.Store
+	watch   *watch.Runner
 }
 
 // New returns a Server for the given engine. token is the per-launch secret
 // and port the localhost port the server will be reached on; the port is
-// needed to check the Host and Origin headers.
-func New(eng *engine.Engine, token string, port int, version string) *Server {
-	return &Server{eng: eng, token: token, port: port, version: version, started: time.Now(), runs: newRunStore(), profs: newProfileStore()}
+// needed to check the Host and Origin headers. db holds everything that is
+// saved. The caller applies the saved settings to the engine before
+// serving (see Configure); later edits are applied here.
+func New(eng *engine.Engine, db *store.Store, token string, port int, version string) *Server {
+	s := &Server{eng: eng, token: token, port: port, version: version, started: time.Now(), runs: newRunStore(),
+		profs: newProfileStore(db), store: db}
+	s.watch = &watch.Runner{Store: db, Engine: eng, Profiles: s.profs.all}
+	return s
 }
+
+// RunWatch re-checks the watch list on its interval until ctx ends. The
+// watch list runs only while the engine does.
+func (s *Server) RunWatch(ctx context.Context) { s.watch.Run(ctx) }
+
+// Configure puts saved settings into effect on an engine.
+func Configure(eng *engine.Engine, set store.Settings) {
+	eng.Configure(time.Duration(set.TimeoutMS)*time.Millisecond, set.Retries, set.Concurrency)
+}
+
+func (s *Server) apply(set store.Settings) { Configure(s.eng, set) }
 
 // Listen opens the listener on 127.0.0.1 only. Port 0 picks a free port.
 func Listen(port int) (net.Listener, error) {
@@ -73,6 +93,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/profiles", s.handleProfilesGet)
 	mux.HandleFunc("POST /api/profiles", s.handleProfilesPost)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
+	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
+	mux.HandleFunc("POST /api/settings", s.handleSettingsPost)
+	mux.HandleFunc("GET /api/history", s.handleHistoryGet)
+	mux.HandleFunc("POST /api/history", s.handleHistoryPost)
+	mux.HandleFunc("GET /api/watch", s.handleWatchGet)
+	mux.HandleFunc("POST /api/watch", s.handleWatchPost)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint")
 	})
@@ -190,6 +216,13 @@ func (s *Server) startFor(w http.ResponseWriter, limit time.Duration, fn func(co
 		}
 		run.setResult(res)
 		run.publish("result", mustJSON(res))
+		// Every run is kept in history. A run that cannot be saved is still
+		// shown; the page just has no saved copy to export from.
+		if id, err := s.store.AddHistory(res); err == nil {
+			run.publish("saved", mustJSON(map[string]int64{"history_id": id}))
+		} else {
+			run.publish("saved", mustJSON(map[string]string{"error": "this run could not be saved to history: " + err.Error()}))
+		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"run_id": id})
 }
@@ -418,6 +451,15 @@ func (s *Server) handleBench(w http.ResponseWriter, r *http.Request) {
 	if len(body.Profiles) == 0 && len(body.Custom) == 0 {
 		req.Resolvers = checks.BenchDefaults(s.profs.all())
 	}
+	// The benchmark size comes from Settings unless the request names one.
+	if set, err := s.store.Settings(); err == nil {
+		if req.Rounds == 0 {
+			req.Rounds = set.BenchRounds
+		}
+		if req.Size == 0 {
+			req.Size = set.BenchNames
+		}
+	}
 	if err := checks.ValidateBench(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -562,4 +604,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func mustIndent(v any) []byte {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return []byte(`{"error":"could not encode result"}`)
+	}
+	return b
 }

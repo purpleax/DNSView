@@ -152,6 +152,14 @@ svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.cha
 .legend { display: flex; gap: 16px; color: var(--muted); font-size: 12.5px; margin: 0 0 8px; align-items: center; flex-wrap: wrap; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
 .legend i.c { background: var(--accent); } .legend i.u { background: var(--idle); }
+.badge { display: inline-block; background: var(--warn-bg); color: var(--warn); border-radius: 99px; padding: 0 6px; font-size: 11px; font-weight: 700; margin-left: 5px; }
+.buttons .note { margin: 0; align-self: center; }
+#watch td.data, #history td.data { width: auto; }
+#history .searchrow input[type=text] { flex: 1 1 240px; }
+#history .searchrow select { flex: 0 0 auto; }
+#settings input.numfield { width: 110px; min-width: 0; flex: 0 0 auto; text-align: right; font-family: var(--mono); }
+.danger { color: var(--bad); border-color: var(--bad); }
+.path { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -178,6 +186,8 @@ svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.cha
     <button role="tab" data-tab="edge" aria-selected="false">Edge</button>
     <button role="tab" data-tab="bench" aria-selected="false">Performance</button>
     <button role="tab" data-tab="bulk" aria-selected="false">Bulk</button>
+    <button role="tab" data-tab="watch" aria-selected="false">Watch<span id="watchbadge" class="badge hidden"></span></button>
+    <button role="tab" data-tab="history" aria-selected="false">History</button>
     <button role="tab" data-tab="system" aria-selected="false">This Mac</button>
     <span class="spacer"></span>
     <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
@@ -197,6 +207,8 @@ svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.cha
   <section id="edge" class="hidden"></section>
   <section id="bench" class="hidden"></section>
   <section id="bulk" class="hidden"></section>
+  <section id="watch" class="hidden"></section>
+  <section id="history" class="hidden"></section>
   <section id="system" class="hidden"></section>
   <section id="settings" class="hidden"></section>
   <section id="log" class="hidden"></section>
@@ -240,7 +252,9 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "watch", "history", "system", "settings", "log"];
+// Tabs whose section shows one result, which can be exported.
+const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
@@ -250,6 +264,10 @@ const state = {
   bulk: null, bulkNames: "", bulkTypes: "A",
   bench: null, benchSet: null, benchNames: "",
   profiles: [], compareSet: null, draft: null, saved: false,
+  settings: null, setDraft: null, setSaved: false,
+  watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
+  hist: { items: [], total: 0, q: "", feature: "", more: false, confirm: false, loaded: false },
+  benchRuns: null,
 };
 
 async function api(path, opts = {}) {
@@ -331,7 +349,10 @@ function updateHint() {
   else if (state.tab === "email") text = "Email looks up the domain's mail records through the system resolver, including the domains its SPF record includes.";
   else if (state.tab === "edge") text = "Edge looks the name up through the system resolver. Network owners are looked up at Team Cymru, a third party, only when you tick the box; client subnets are sent to the name's own nameservers.";
   else if (state.tab === "bulk") text = "Bulk sends every name in the list below to the resolver chosen here, at most 20 questions a second. The name field above is not used.";
-  else if (state.tab === "bench") text = "Performance sends about 210 questions to each resolver ticked below, one at a time. The name field above is not used.";
+  else if (state.tab === "bench") text = "Performance sends about " + benchQuestions() + " questions to each resolver ticked below, one at a time. The name field above is not used.";
+  else if (state.tab === "watch") text = "Each watched name is sent to the resolver chosen for it every " + minutes(state.settings ? state.settings.settings.watch_interval_min : 15) + ", only while dnsview is running. The name field above is not used.";
+  else if (state.tab === "history") text = "History is kept on this Mac only. Opening a saved run sends nothing.";
+  else if (state.tab === "settings" || state.tab === "log") text = "Nothing is sent from this tab.";
   else if (state.tab === "overview") text = "Overview sends the name to the resolver chosen here, then runs the DNSSEC, Health and Email checks, which also send it to the root servers, the nameservers of its zone and the system resolver.";
   else if (state.tab === "system") text = "Enter a name and press Run to see which of this Mac's resolvers it would use. Nothing is sent.";
   else if (p && p.operator) text = "The name you look up is sent to " + p.operator + ", a public resolver run by a third party.";
@@ -384,6 +405,7 @@ async function runFeature(tab, path, req, label) {
         render();
       }
       else if (name === "result") { data.run_id = run_id; state[tab] = data; render(); }
+      else if (name === "saved") { noteSaved(state[tab], data); render(); }
       else if (name === "error") { throw new Error(data.error); }
     });
     if (state[tab] === live) throw new Error("The run ended without a result.");
@@ -392,11 +414,26 @@ async function runFeature(tab, path, req, label) {
     showBanner(e.message);
     render();
   } finally {
-    state.running = false;
-    $("run").disabled = false;
-    $("run").textContent = "Run";
+    setRunning(false);
   }
 }
+
+// noteSaved records where a finished run was saved, which is what the
+// Markdown export reads from.
+function noteSaved(res, data) {
+  if (!res || res.pending) return;
+  if (data.history_id) res.history_id = data.history_id;
+  else if (data.error) res.save_error = data.error;
+  state.hist.loaded = false;
+  state.benchRuns = null;
+}
+
+function benchQuestions() {
+  const set = state.settings ? state.settings.settings : { bench_names: 30, bench_rounds: 3 };
+  return set.bench_names * (2 * set.bench_rounds + 1);
+}
+
+function minutes(n) { return n === 1 ? "minute" : n + " minutes"; }
 
 async function run() {
   if (state.running) return;
@@ -426,7 +463,7 @@ async function run() {
   }
   if (state.tab === "bench") {
     const ids = state.profiles.filter(p => state.benchSet.has(p.id) && usable(p)).map(p => p.id);
-    state.benchTotal = ids.length * 210;
+    state.benchTotal = ids.length * benchQuestions();
     return runFeature("bench", "/api/bench", { profiles: ids, names: [state.benchNames] }, ids.length + (ids.length === 1 ? " resolver" : " resolvers"));
   }
   if (state.tab === "email") return runFeature("email", "/api/email", { name, selectors: selectorList() });
@@ -455,7 +492,7 @@ function selectorList() { return state.selector.split(/[\s,]+/).filter(Boolean);
 
 function setRunning(on) {
   state.running = on;
-  $("run").disabled = on;
+  $("run").disabled = on || NO_RUN.includes(state.tab);
   $("run").textContent = on ? "Running…" : "Run";
 }
 
@@ -471,6 +508,7 @@ async function runCheck(tab, req) {
     await streamRun(run_id, (name, data) => {
       if (name === "query") live.queries.push(data);
       else if (name === "result") state[tab] = data;
+      else if (name === "saved") noteSaved(state[tab], data);
       else if (name === "error") throw new Error(data.error);
     });
     if (state[tab] === live) throw new Error("The run ended without a result.");
@@ -895,19 +933,37 @@ function download(filename, type, text) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+const EXPORT_TYPES = { md: "text/markdown", csv: "text/csv", json: "application/json" };
+
+// fetchExport downloads a saved run in one format. Markdown and CSV are
+// made by the engine, which escapes all record content.
+async function fetchExport(res, format) {
+  const r = await api("/api/history?id=" + encodeURIComponent(res.history_id) + "&format=" + format);
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error(body.error || "The engine answered " + r.status + " for the export.");
+  }
+  download("dnsview-" + res.feature + "-" + res.history_id + "." + format, EXPORT_TYPES[format], await r.text());
+}
+
 function exportButtons(res) {
-  const csv = h("button", { class: "secondary", type: "button", onclick: async () => {
-    try {
-      const r = await api("/api/runs/" + encodeURIComponent(res.run_id) + "/csv");
-      if (!r.ok) throw new Error(r.status === 404 ? "This run is no longer held by the engine. Run it again to export it." : "The engine answered " + r.status + " for the export.");
-      download("dnsview-" + res.feature + ".csv", "text/csv", await r.text());
-    } catch (e) { showBanner(e.message); }
-  } }, "Download CSV");
-  const json = h("button", { class: "secondary", type: "button", onclick: () => {
-    const { run_id, ...rest } = res;
-    download("dnsview-" + res.feature + ".json", "application/json", JSON.stringify(rest, null, 2));
-  } }, "Download JSON");
-  return h("div", { class: "buttons" }, csv, json);
+  const button = (label, fn) => h("button", { class: "secondary", type: "button", onclick: async () => {
+    try { await fn(); } catch (e) { showBanner(e.message); }
+  } }, label);
+  const out = h("div", { class: "buttons" });
+  if (res.history_id) out.append(button("Download Markdown", () => fetchExport(res, "md")));
+  if (res.feature === "bulk" || res.feature === "bench") out.append(button("Download CSV", async () => {
+    if (res.history_id) return fetchExport(res, "csv");
+    const r = await api("/api/runs/" + encodeURIComponent(res.run_id) + "/csv");
+    if (!r.ok) throw new Error(r.status === 404 ? "This run is no longer held by the engine. Run it again to export it." : "The engine answered " + r.status + " for the export.");
+    download("dnsview-" + res.feature + ".csv", "text/csv", await r.text());
+  }));
+  out.append(button("Download JSON", () => {
+    const { run_id, history_id, opened, save_error, ...rest } = res;
+    download("dnsview-" + res.feature + (res.history_id ? "-" + res.history_id : "") + ".json", "application/json", JSON.stringify(rest, null, 2));
+  }));
+  if (res.save_error) out.append(h("p", { class: "note" }, res.save_error));
+  return out;
 }
 
 function renderEdge() {
@@ -1058,10 +1114,12 @@ function renderBench() {
   const ops = [...new Set(state.profiles.filter(p => p.operator).map(p => p.operator))];
   root.append(h("div", { class: "set" }, chips,
     h("div", { class: "formrow tight" }, h("label", {}, "Your names"), own),
-    h("p", { class: "hint" }, "30 names are used: yours first, then well-known domains. Each resolver ticked gets about 210 questions, one at a time: the names once to fill its cache, three timed rounds of those names, and three rounds of made-up names it cannot have cached. " + ops.join(", ") + " are public resolvers run by third parties.")));
+    h("p", { class: "hint" }, (() => { const set = state.settings ? state.settings.settings : { bench_names: 30, bench_rounds: 3 }; const r = set.bench_rounds === 1 ? "1 round" : set.bench_rounds + " rounds";
+      return set.bench_names + " names are used: yours first, then well-known domains. Each resolver ticked gets about " + benchQuestions() + " questions, one at a time: the names once to fill its cache, " + r + " of those names timed, and " + r + " of made-up names it cannot have cached. The size is set in Settings. "; })() + ops.join(", ") + " are public resolvers run by third parties.")));
   const res = state.bench;
   if (!res) {
     root.append(h("p", { class: "empty" }, "Press Run to time the resolvers ticked above. It usually takes under a minute."));
+    root.append(...(benchHistory() || []));
     return;
   }
   if (res.pending) {
@@ -1072,7 +1130,7 @@ function renderBench() {
   renderFindings(res.findings, root, "resolver");
   const ev = (res.findings[0] || {}).evidence || {};
   const rows = ev.resolvers || [];
-  if (!rows.length) return;
+  if (!rows.length) { root.append(...(benchHistory() || [])); return; }
   const chart = benchChart(rows);
   if (chart) {
     root.append(h("h2", {}, "Median response time"),
@@ -1097,8 +1155,9 @@ function renderBench() {
   const box = tableBox(heads, tbody);
   box.querySelectorAll("th").forEach((th, i) => { if (i !== 1) th.className = "num"; });
   root.append(box,
-    h("p", { class: "note" }, "First question includes opening the connection for the encrypted transports; later questions reuse it. This result stays here until you run another benchmark or close dnsview."));
+    h("p", { class: "note" }, "First question includes opening the connection for the encrypted transports; later questions reuse it. Every benchmark is saved, so runs can be compared over time under Previous runs below and in History."));
   if (res.queries.length) root.append(h("details", { class: "all" }, h("summary", {}, "Questions that went unanswered (" + res.queries.length + ")"), res.queries.map(renderQuery)));
+  root.append(...(benchHistory() || []));
 }
 
 function mostCommon(values) {
@@ -1251,7 +1310,7 @@ function renderSettings() {
   if (!state.draft) state.draft = JSON.parse(JSON.stringify(state.profiles));
   const draft = state.draft;
   root.append(h("h2", {}, "Resolvers"));
-  root.append(h("p", { class: "note" }, "Built-in resolvers cannot be removed. Give Home the address of your own resolver, such as your router. Changes last until you quit dnsview."));
+  root.append(h("p", { class: "note" }, "Built-in resolvers cannot be removed. Give Home the address of your own resolver, such as your router. Saved changes are kept when dnsview is closed."));
 
   const transportSelect = (p) => {
     const sel = h("select", { "aria-label": "Transport for " + p.name, onchange: () => { p.transport = sel.value; } },
@@ -1286,6 +1345,357 @@ function renderSettings() {
       state.saved ? h("span", { class: "saved", role: "status" }, "Saved") : null,
       h("button", { class: "primary", type: "button", onclick: saveProfiles }, "Save changes"))));
   root.append(h("p", { class: "note" }, "A resolver left without a name is named after its first address. Addresses can be IPs or hostnames, with an optional port. The certificate name is only needed for an encrypted transport reached by IP address."));
+  renderLimits(root);
+}
+
+
+// ---- Saved data: watch list, history and settings ----
+
+function fmtTime(s) {
+  if (!s || s.startsWith("0001-")) return "never";
+  return new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+}
+
+function profileName(id) {
+  const p = state.profiles.find(x => x.id === id);
+  return p ? (p.kind === "system" ? "System resolver" : p.kind === "authoritative" ? "The zone's own nameservers" : p.name) : id + " (removed)";
+}
+
+function answerCell(status, values) {
+  if (values && values.length) return values.map(v => h("span", { class: "rec" }, v));
+  if (status === "NXDOMAIN") return h("span", { class: "note0" }, "The name does not exist");
+  if (status === "NODATA") return h("span", { class: "note0" }, "No records of this type");
+  return h("span", { class: "note0" }, "–");
+}
+
+function setWatch(view) {
+  state.watch = view;
+  const badge = $("watchbadge");
+  badge.textContent = view.unseen || "";
+  badge.classList.toggle("hidden", !view.unseen);
+  badge.title = view.unseen ? view.unseen + (view.unseen === 1 ? " change" : " changes") + " not looked at yet" : "";
+}
+
+async function loadWatch() { setWatch(await apiJSON("/api/watch")); }
+
+async function watchAct(body) {
+  const view = await apiJSON("/api/watch", { method: "POST", body: JSON.stringify(body) });
+  setWatch(view);
+  return view;
+}
+
+// refreshWatch reloads the list. While the Watch tab is showing, changes
+// not looked at before are marked New and then recorded as seen.
+async function refreshWatch(quiet) {
+  if (state.watchBusy) return;
+  try {
+    await loadWatch();
+    // A resolver saved since the page loaded: fetch the list again to name it.
+    if (state.watch.entries.some(e => !state.profiles.some(p => p.id === e.source))) await loadProfiles().catch(() => {});
+    if (state.tab !== "watch") return;
+    const fresh = state.watch.changes.filter(c => !c.seen).map(c => c.id);
+    if (fresh.length) {
+      for (const id of fresh) state.watchNew.add(id);
+      await watchAct({ action: "seen", ids: fresh });
+    }
+    // Do not rebuild the form under someone typing in it.
+    const active = document.activeElement;
+    if (quiet && active && $("watch").contains(active) && /^(INPUT|SELECT)$/.test(active.tagName)) return;
+    render();
+  } catch (e) {
+    if (!quiet) showBanner(e.message);
+  }
+}
+
+function renderWatch() {
+  const root = $("watch");
+  root.replaceChildren();
+  const view = state.watch;
+  if (!view) {
+    root.append(h("p", { class: "empty" }, "Loading the watch list…"));
+    return;
+  }
+  const form = state.watchForm;
+  const name = h("input", { type: "text", placeholder: "Name or IP address to watch", "aria-label": "Name to watch", spellcheck: "false", autocapitalize: "off",
+    oninput: () => { form.name = name.value; },
+    onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); add(); } } });
+  name.value = form.name;
+  const type = h("select", { "aria-label": "Record type to watch", onchange: () => { form.type = type.value; } }, LISTED.map(t => h("option", { value: t }, t)));
+  type.value = form.type;
+  const source = h("select", { "aria-label": "Resolver to ask", onchange: () => { form.source = source.value; } },
+    state.profiles.filter(usable).map(p => h("option", { value: p.id }, profileName(p.id))));
+  source.value = state.profiles.some(p => p.id === form.source && usable(p)) ? form.source : "system";
+  const act = async (body, after) => {
+    state.watchBusy++;
+    try {
+      showBanner("");
+      const v = await watchAct(body);
+      if (after) after(v);
+    } catch (e) { showBanner(e.message); }
+    state.watchBusy--;
+    if (state.tab === "watch") refreshWatch();
+  };
+  const add = () => act({ action: "add", name: form.name.trim(), type: form.type, source: form.source }, v => {
+    form.name = "";
+    // Take the first answer straight away, so the list shows what is being watched.
+    if (v.added) act({ action: "check", id: v.added });
+  });
+  const third = [...new Set(state.profiles.filter(p => p.operator && view.entries.some(e => e.source === p.id)).map(p => p.operator))];
+  root.append(h("div", { class: "set" },
+    h("div", { class: "formrow tight" }, name, type, source, h("button", { class: "primary", type: "button", onclick: add }, "Watch")),
+    h("p", { class: "hint" }, "A change is a different set of records; TTLs and record order are ignored. A check that gets no answer is shown as failed, not as a change. " +
+      "Names behind a CDN or load balancer can return different addresses each time and will show as changing; watching them at the zone's own nameservers is steadier." +
+      (third.length ? " Names on this list are sent to " + third.join(", ") + ", run by third parties." : ""))));
+
+  if (!view.entries.length) {
+    root.append(h("p", { class: "empty" }, "Nothing is being watched. Add a name above to be told when its records change."));
+  } else {
+    const tbody = h("tbody", {});
+    for (const e of view.entries) {
+      const pill = e.paused ? ["idle", "Paused"] : e.error ? ["bad", "Check failed"] : !e.has_state ? ["idle", "Not checked yet"] : ["ok", "Watching"];
+      tbody.append(h("tr", { class: e.error && !e.paused ? "failed" : "" },
+        h("td", {}, e.name, " ", e.type, h("span", { class: "rec note0" }, "via " + profileName(e.source))),
+        h("td", { class: "data" }, answerCell(e.status, e.values), e.error ? h("span", { class: "rec note0" }, e.error) : null),
+        h("td", { class: "plain nowrap" }, fmtTime(e.last_checked)),
+        h("td", { class: "plain nowrap" }, fmtTime(e.last_changed)),
+        h("td", { class: "plain" }, h("span", { class: "pill " + pill[0] }, pill[1])),
+        h("td", { class: "act" },
+          h("button", { class: "mini", type: "button", onclick: () => act({ action: "check", id: e.id }) }, "Check now"),
+          h("button", { class: "mini", type: "button", onclick: () => act({ action: e.paused ? "resume" : "pause", id: e.id }) }, e.paused ? "Resume" : "Pause"),
+          h("button", { class: "mini", type: "button", onclick: () => act({ action: "remove", id: e.id }) }, "Remove"))));
+    }
+    root.append(tableBox(["Name", "Latest answer", "Last checked", "Last changed", "Status", ""], tbody));
+    root.append(h("p", { class: "note" }, view.entries.length + " of " + view.max_entries + " names. Each is re-checked every " + minutes(view.interval_min) +
+      " while dnsview is open; change the interval in Settings. Nothing is checked while dnsview is closed."));
+  }
+
+  root.append(h("h2", {}, "Change log"));
+  if (!view.changes.length) {
+    root.append(h("p", { class: "note" }, "No changes have been seen yet."));
+    return;
+  }
+  const log = h("tbody", {});
+  for (const c of view.changes) {
+    log.append(h("tr", { class: state.watchNew.has(c.id) ? "differs" : "" },
+      h("td", { class: "plain nowrap" }, fmtTime(c.at), state.watchNew.has(c.id) ? h("span", { class: "pill warn" }, "New") : null),
+      h("td", {}, c.name, " ", c.type, h("span", { class: "rec note0" }, "via " + profileName(c.source))),
+      h("td", { class: "data" }, answerCell(c.before_status, c.before)),
+      h("td", { class: "data" }, answerCell(c.after_status, c.after))));
+  }
+  root.append(tableBox(["When", "Name", "Before", "After"], log));
+  root.append(h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => { state.watchNew.clear(); act({ action: "clear_changes" }); } }, "Clear change log")));
+}
+
+const FEATURE_NAMES = { lookup: "Lookup", compare: "Compare", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "Edge", bulk: "Bulk", bench: "Performance" };
+
+async function loadHistory(append) {
+  const hist = state.hist;
+  const params = new URLSearchParams({ limit: "100" });
+  if (hist.q.trim()) params.set("q", hist.q.trim());
+  if (hist.feature) params.set("feature", hist.feature);
+  if (append && hist.items.length) params.set("before", hist.items[hist.items.length - 1].id);
+  try {
+    const res = await apiJSON("/api/history?" + params);
+    hist.items = append ? hist.items.concat(res.items) : res.items;
+    hist.total = res.total;
+    hist.more = res.items.length === 100;
+    hist.loaded = true;
+    showBanner("");
+  } catch (e) {
+    showBanner(e.message);
+  }
+  if (state.tab === "history") renderHistoryList();
+}
+
+// openHistory shows a saved run in its own tab, exactly as it was.
+async function openHistory(id) {
+  try {
+    const { result } = await apiJSON("/api/history?id=" + encodeURIComponent(id));
+    result.history_id = id;
+    result.opened = true;
+    if (!(result.feature in FEATURE_NAMES)) throw new Error("This run was saved by a feature this version of dnsview does not have.");
+    state[result.feature] = result;
+    showBanner("");
+    switchTab(result.feature);
+  } catch (e) {
+    showBanner(e.message);
+  }
+}
+
+async function clearHistory() {
+  try {
+    await apiJSON("/api/history", { method: "POST", body: JSON.stringify({ action: "clear" }) });
+    state.hist.confirm = false;
+    state.benchRuns = null;
+    await loadHistory();
+  } catch (e) {
+    showBanner(e.message);
+  }
+}
+
+// clearControl is the clear-all button. It asks once more before removing
+// anything, in the page rather than a dialog.
+function clearControl(redraw) {
+  const hist = state.hist;
+  if (!hist.confirm) {
+    return h("button", { class: "secondary", type: "button", disabled: hist.total ? null : "", onclick: () => { hist.confirm = true; redraw(); } }, "Clear history…");
+  }
+  return h("span", { class: "buttons" },
+    h("span", { class: "note" }, "Remove all " + hist.total + (hist.total === 1 ? " saved run" : " saved runs") + "? This cannot be undone."),
+    h("button", { class: "secondary danger", type: "button", onclick: async () => { await clearHistory(); redraw(); } }, "Remove all"),
+    h("button", { class: "secondary", type: "button", onclick: () => { hist.confirm = false; redraw(); } }, "Cancel"));
+}
+
+function renderHistory() {
+  const root = $("history");
+  root.replaceChildren();
+  const hist = state.hist;
+  let timer;
+  const search = h("input", { type: "text", placeholder: "Search names, answers and findings", "aria-label": "Search history", spellcheck: "false", autocapitalize: "off",
+    oninput: () => { hist.q = search.value; clearTimeout(timer); timer = setTimeout(() => loadHistory(), 250); } });
+  search.value = hist.q;
+  const feature = h("select", { "aria-label": "Feature", onchange: () => { hist.feature = feature.value; loadHistory(); } },
+    h("option", { value: "" }, "All features"), Object.entries(FEATURE_NAMES).map(([v, t]) => h("option", { value: v }, t)));
+  feature.value = hist.feature;
+  root.append(h("div", { class: "tools searchrow" }, search, feature), h("div", { id: "histlist" }));
+  renderHistoryList();
+}
+
+// renderHistoryList redraws the results under the search box, leaving the
+// box itself alone so typing is not interrupted.
+function renderHistoryList() {
+  const box = $("histlist");
+  if (!box) return;
+  box.replaceChildren();
+  const hist = state.hist;
+  if (!hist.loaded) {
+    box.append(h("p", { class: "empty" }, "Loading history…"));
+    return;
+  }
+  if (!hist.items.length) {
+    box.append(h("p", { class: "empty" }, hist.q.trim() || hist.feature ? "No saved runs match." : "Nothing has been run yet. Every run is saved here, on this Mac only."));
+  } else {
+    const tbody = h("tbody", {});
+    for (const it of hist.items) {
+      const row = h("tr", {},
+        h("td", { class: "plain nowrap" }, fmtTime(it.started)),
+        h("td", { class: "plain" }, FEATURE_NAMES[it.feature] || it.feature),
+        h("td", {}, it.target),
+        h("td", { class: "plain data" }, it.severity ? h("span", { class: "pill " + (SEV_CLS[it.severity] || "idle") }, SEV_LABEL[it.severity] || it.severity) : null, " ", it.summary),
+        h("td", { class: "act" },
+          h("button", { class: "mini", type: "button", onclick: () => openHistory(it.id) }, "Open"),
+          h("button", { class: "mini", type: "button", "aria-label": "Remove this run from history", onclick: async () => {
+            try {
+              await apiJSON("/api/history", { method: "POST", body: JSON.stringify({ action: "delete", id: it.id }) });
+              hist.items = hist.items.filter(x => x !== it);
+              hist.total--;
+              state.benchRuns = null;
+              renderHistoryList();
+            } catch (e) { showBanner(e.message); }
+          } }, "Remove")));
+      tbody.append(row);
+    }
+    box.append(tableBox(["When", "Feature", "Name", "Result", ""], tbody));
+    if (hist.more) box.append(h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => loadHistory(true) }, "Show older runs")));
+  }
+  box.append(h("div", { class: "tools" },
+    h("p", { class: "note" }, "Showing " + hist.items.length + " of " + hist.total + (hist.total === 1 ? " saved run." : " saved runs.") + " History is kept until you clear it."),
+    clearControl(renderHistoryList)));
+}
+
+async function loadBenchRuns() {
+  try {
+    state.benchRuns = (await apiJSON("/api/history?feature=bench&limit=20")).items;
+  } catch (e) {
+    state.benchRuns = [];
+  }
+  if (state.tab === "bench" && !(state.bench && state.bench.pending)) render();
+}
+
+// benchHistory lists earlier benchmarks so runs can be compared over time.
+function benchHistory() {
+  const runs = state.benchRuns || [];
+  if (!runs.length) return null;
+  const tbody = h("tbody", {});
+  for (const it of runs) {
+    const current = state.bench && state.bench.history_id === it.id;
+    tbody.append(h("tr", { class: current ? "differs" : "" },
+      h("td", { class: "plain nowrap" }, fmtTime(it.started)),
+      h("td", { class: "plain" }, it.target),
+      h("td", { class: "plain data" }, it.summary),
+      h("td", { class: "act" }, current ? h("span", { class: "note0" }, "Showing") : h("button", { class: "mini", type: "button", onclick: () => openHistory(it.id) }, "Open"))));
+  }
+  return [h("h2", {}, "Previous runs"), tableBox(["When", "Resolvers", "Result", ""], tbody)];
+}
+
+async function loadSettings() {
+  state.settings = await apiJSON("/api/settings");
+  if (!state.hist.loaded) {
+    try { state.hist.total = (await apiJSON("/api/history?limit=1")).total; } catch (e) { /* shown when History opens */ }
+  }
+}
+
+const SETTING_ROWS = [
+  ["timeout_ms", "Query timeout", "milliseconds", "How long one question waits for an answer."],
+  ["retries", "Retries", "", "Extra attempts after a question gets no answer."],
+  ["concurrency", "Concurrent queries", "", "The most questions in flight at once."],
+  ["watch_interval_min", "Watch interval", "minutes", "How often each watched name is re-checked."],
+  ["bench_names", "Benchmark names", "", "How many names a benchmark measures."],
+  ["bench_rounds", "Benchmark rounds", "", "How many times each name is asked in each test."],
+];
+
+function renderLimits(root) {
+  const view = state.settings;
+  if (!view) return;
+  if (!state.setDraft) {
+    state.setDraft = Object.fromEntries(Object.entries(view.settings).map(([k, v]) => [k, String(v)]));
+    state.setDirty = false;
+  }
+  const draft = state.setDraft;
+  root.append(h("h2", {}, "Limits"));
+  const tbody = h("tbody", {});
+  for (const [key, label, unit, help] of SETTING_ROWS) {
+    const lim = view.limits[key];
+    const input = h("input", { type: "text", class: "numfield", inputmode: "numeric", "aria-label": label, oninput: () => { draft[key] = input.value; state.setDirty = true; } });
+    input.value = draft[key];
+    tbody.append(h("tr", {},
+      h("td", { class: "plain" }, label),
+      h("td", { class: "plain" }, input, unit ? " " + unit : ""),
+      h("td", { class: "plain" }, help + " From " + lim.min + " to " + lim.max + "; the default is " + view.defaults[key] + ".")));
+  }
+  const save = async () => {
+    const out = {};
+    for (const [key, label] of SETTING_ROWS) {
+      if (!/^\d+$/.test(draft[key].trim())) return showBanner(label + " must be a whole number.");
+      out[key] = Number(draft[key].trim());
+    }
+    try {
+      state.settings = await apiJSON("/api/settings", { method: "POST", body: JSON.stringify({ settings: out }) });
+      state.setDraft = null;
+      state.setSaved = true;
+      showBanner("");
+      renderSettings();
+      setTimeout(() => { state.setSaved = false; if (state.tab === "settings") renderSettings(); }, 2500);
+    } catch (e) {
+      showBanner(e.message);
+    }
+  };
+  root.append(h("div", { class: "query" },
+    h("table", {}, h("thead", {}, h("tr", {}, ["Setting", "Value", ""].map(t => h("th", {}, t)))), tbody),
+    h("div", { class: "formrow" },
+      h("button", { class: "secondary", type: "button", onclick: () => { state.setDraft = Object.fromEntries(Object.entries(view.defaults).map(([k, v]) => [k, String(v)])); state.setDirty = true; renderSettings(); } }, "Restore defaults"),
+      h("span", { class: "spacer" }),
+      state.setSaved ? h("span", { class: "saved", role: "status" }, "Saved") : null,
+      h("button", { class: "primary", type: "button", onclick: save }, "Save limits"))));
+  root.append(h("p", { class: "note" }, "Bulk runs send at most 20 questions a second for up to 500 names, and a benchmark asks each resolver one question at a time. Those two limits are fixed."));
+
+  root.append(h("h2", {}, "Saved data"));
+  root.append(h("div", { class: "set" },
+    h("p", { class: "note" }, "Resolvers, settings, history, the watch list and its change log are kept in one file on this Mac. Passwords and API keys are never stored in it."),
+    h("p", { class: "path" }, view.database),
+    h("div", { class: "tools" },
+      h("p", { class: "note" }, state.hist.total + (state.hist.total === 1 ? " saved run in history." : " saved runs in history.")),
+      clearControl(renderSettings))));
 }
 
 async function saveProfiles() {
@@ -1306,8 +1716,18 @@ async function saveProfiles() {
 }
 
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  // Every finished result can be exported. Bulk and Performance place
+  // their own buttons beside their tables.
+  const res = RESULT_TABS.includes(state.tab) ? state[state.tab] : null;
+  if (!res || res.pending || !res.feature) return;
+  const root = $(state.tab);
+  if (res.opened) root.prepend(h("p", { class: "note" }, "This is a saved run from " + fmtTime(res.started) + ", opened from History. Press Run to ask again."));
+  if (state.tab !== "bulk" && state.tab !== "bench") root.append(h("h2", {}, "Export"), exportButtons(res));
 }
+
+// Tabs where the Run button has nothing to run.
+const NO_RUN = ["watch", "history", "settings", "log"];
 
 function switchTab(tab) {
   state.tab = tab;
@@ -1316,15 +1736,22 @@ function switchTab(tab) {
   // The type picker applies to Lookup, Compare, Trace and Propagation;
   // Overview always runs the common set. The resolver picker applies to
   // Overview and Lookup.
-  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench"].includes(tab);
-  $("name").disabled = !token || tab === "bulk" || tab === "bench";
-  const typed = ["lookup", "compare", "trace", "propagation", "dnssec", "settings", "log"].includes(tab);
+  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", ...NO_RUN].includes(tab);
+  $("name").disabled = !token || tab === "bulk" || tab === "bench" || NO_RUN.includes(tab);
+  const typed = ["lookup", "compare", "trace", "propagation", "dnssec"].includes(tab);
   $("type").disabled = !typed;
   $("typenum").disabled = !typed;
   $("resolver").disabled = noResolver;
   $("server").disabled = noResolver;
+  $("run").disabled = !token || state.running || NO_RUN.includes(tab);
   updateHint();
   render();
+  if (!token) return;
+  if (tab === "watch") refreshWatch();
+  if (tab === "history" && !state.hist.loaded) loadHistory();
+  if (tab === "bench" && !state.benchRuns) loadBenchRuns();
+  // Show the saved values afresh, unless there are edits not yet saved.
+  if (tab === "settings") loadSettings().then(() => { if (!state.setDirty) state.setDraft = null; if (state.tab === "settings") render(); }).catch(e => showBanner(e.message));
 }
 
 // A token arriving in the fragment of an already open page needs a reload to take effect.
@@ -1348,10 +1775,15 @@ async function init() {
   }
   try {
     await loadProfiles();
+    await loadSettings();
+    await loadWatch();
   } catch (e) {
     showBanner(e.message);
   }
   switchTab("overview");
+  // Keep the Watch tab and its badge current. This asks only the local
+  // engine; the engine does the checking.
+  setInterval(() => { if (!document.hidden) refreshWatch(true); }, 30000);
 }
 init();
 </script>

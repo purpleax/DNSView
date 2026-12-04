@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"dnsview/api"
 	"dnsview/engine"
 	"dnsview/internal/testdns"
+	"dnsview/store"
 )
 
 const token = "test-token-0123456789abcdef"
@@ -24,11 +26,18 @@ type harness struct {
 	port int
 	dns  *testdns.Server
 	eng  *engine.Engine
+	db   *store.Store
 }
 
 func start(t *testing.T) *harness {
 	t.Helper()
-	dns := testdns.Start(t)
+	return startOn(t, testdns.Start(t), testStore(t))
+}
+
+// startOn serves the API over the given test DNS server and database, so a
+// test can start a second server on the same database, as a restart would.
+func startOn(t *testing.T, dns *testdns.Server, db *store.Store) *harness {
+	t.Helper()
 	_, dnsPort, _ := net.SplitHostPort(dns.Addr)
 	eng := engine.New(engine.Options{Timeout: 300 * time.Millisecond, SystemServers: []string{dns.Addr}, DNSPort: dnsPort})
 	ln, err := api.Listen(0)
@@ -36,10 +45,10 @@ func start(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	srv := &http.Server{Handler: api.New(eng, token, port, "test").Handler()}
+	srv := &http.Server{Handler: api.New(eng, db, token, port, "test").Handler()}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
-	return &harness{base: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, dns: dns, eng: eng}
+	return &harness{base: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, dns: dns, eng: eng, db: db}
 }
 
 // do sends a request. Headers given as "Name: value"; a "Host: x" entry sets
@@ -250,16 +259,16 @@ func TestLookupRunAndEventStream(t *testing.T) {
 	id := h.startLookup(t, `{"name":"example.test","all":true}`)
 	evs := h.events(t, id)
 	n := len(engine.CommonTypes)
-	if len(evs) != n+2 {
-		t.Fatalf("%d events, want %d query + result + done", len(evs), n)
+	if len(evs) != n+3 {
+		t.Fatalf("%d events, want %d query + result + saved + done", len(evs), n)
 	}
 	for _, ev := range evs[:n] {
 		if ev.name != "query" {
 			t.Errorf("event %q, want query", ev.name)
 		}
 	}
-	if evs[n].name != "result" || evs[n+1].name != "done" {
-		t.Fatalf("tail events %q %q", evs[n].name, evs[n+1].name)
+	if evs[n].name != "result" || evs[n+1].name != "saved" || evs[n+2].name != "done" {
+		t.Fatalf("tail events %q %q %q", evs[n].name, evs[n+1].name, evs[n+2].name)
 	}
 	var res engine.Result
 	if err := json.Unmarshal([]byte(evs[n].data), &res); err != nil {
@@ -297,7 +306,7 @@ func TestLookupFailureIsReportedNotHung(t *testing.T) {
 	if time.Since(start) > 2*time.Second {
 		t.Errorf("took %v", time.Since(start))
 	}
-	if len(evs) != 3 || !strings.Contains(evs[0].data, "no response from") {
+	if len(evs) != 4 || !strings.Contains(evs[0].data, "no response from") {
 		t.Errorf("events %+v", evs)
 	}
 }
@@ -595,7 +604,7 @@ func startTree(t *testing.T) (*harness, *testdns.Hierarchy) {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	srv := &http.Server{Handler: api.New(eng, token, port, "test").Handler()}
+	srv := &http.Server{Handler: api.New(eng, testStore(t), token, port, "test").Handler()}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return &harness{base: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, dns: tree.Resolver, eng: eng}, tree
@@ -689,7 +698,7 @@ func TestDNSSECEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	srv := &http.Server{Handler: api.New(eng, token, port, "test").Handler()}
+	srv := &http.Server{Handler: api.New(eng, testStore(t), token, port, "test").Handler()}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	h := &harness{base: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, dns: tree.Resolver, eng: eng}
@@ -913,4 +922,16 @@ func TestEdgeBulkBenchRejectBadInput(t *testing.T) {
 	if n := len(h.eng.Log().Entries()); n != 0 {
 		t.Errorf("rejected requests sent %d queries", n)
 	}
+}
+
+// testStore opens a fresh database in a temporary folder, so tests never
+// touch the real one.
+func testStore(t *testing.T) *store.Store {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "dnsview.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
 }

@@ -54,12 +54,12 @@ func (e *Engine) attemptClassic(ctx context.Context, req Request) (*dns.Msg, tim
 }
 
 func (e *Engine) dnsClient() *dns.Client {
-	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
-	return &dns.Client{Transport: &dns.Transport{Dialer: d, ReadTimeout: e.timeout, WriteTimeout: e.timeout}}
+	d := &net.Dialer{Timeout: e.Timeout(), KeepAlive: -1}
+	return &dns.Client{Transport: &dns.Transport{Dialer: d, ReadTimeout: e.Timeout(), WriteTimeout: e.Timeout()}}
 }
 
 func (e *Engine) dialClassic(ctx context.Context, req Request) (net.Conn, error) {
-	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
+	d := &net.Dialer{Timeout: e.Timeout(), KeepAlive: -1}
 	addr := req.Addr
 	if e.addrMap != nil {
 		addr = e.addrMap(addr)
@@ -121,7 +121,7 @@ func (e *Engine) attemptDoH(ctx context.Context, req Request) (*dns.Msg, time.Du
 }
 
 func (e *Engine) dohTransport(u Upstream, keep bool) *http.Transport {
-	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
+	d := &net.Dialer{Timeout: e.Timeout(), KeepAlive: -1}
 	return &http.Transport{
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return d.DialContext(ctx, network, u.Addr)
@@ -168,7 +168,7 @@ func (e *Engine) attemptDoQ(ctx context.Context, req Request) (*dns.Msg, time.Du
 			return r, time.Since(start), err
 		}
 	}
-	conn, err := e.dialDoQ(ctx, req.Upstream, e.timeout)
+	conn, err := e.dialDoQ(ctx, req.Upstream, e.Timeout())
 	if err != nil {
 		return nil, time.Since(start), err
 	}
@@ -179,7 +179,7 @@ func (e *Engine) attemptDoQ(ctx context.Context, req Request) (*dns.Msg, time.Du
 
 func (e *Engine) dialDoQ(ctx context.Context, u Upstream, idle time.Duration) (*quic.Conn, error) {
 	return quic.DialAddr(ctx, u.Addr, e.tlsConfig(u, "doq"), &quic.Config{
-		HandshakeIdleTimeout: e.timeout,
+		HandshakeIdleTimeout: e.Timeout(),
 		MaxIdleTimeout:       idle,
 	})
 }
@@ -189,7 +189,7 @@ func (e *Engine) doqExchange(ctx context.Context, conn *quic.Conn, m *dns.Msg) (
 	if err != nil {
 		return nil, err
 	}
-	stream.SetDeadline(time.Now().Add(e.timeout))
+	stream.SetDeadline(time.Now().Add(e.Timeout()))
 	out := make([]byte, 2+len(m.Data))
 	binary.BigEndian.PutUint16(out, uint16(len(m.Data)))
 	copy(out[2:], m.Data)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -24,7 +25,9 @@ const (
 	BenchRounds = 3
 	// MaxBenchRounds and MaxBenchResolvers bound what one run may be asked
 	// to do.
-	MaxBenchRounds    = 5
+	MaxBenchRounds = 5
+	// MinBenchNames is the fewest names a benchmark may be cut down to.
+	MinBenchNames     = 5
 	MaxBenchResolvers = 24
 )
 
@@ -93,6 +96,9 @@ type BenchRequest struct {
 	// Rounds is how many times each name is asked in each test. Zero means
 	// BenchRounds.
 	Rounds int `json:"rounds"`
+	// Size is how many names are measured in all. Zero means BenchNames;
+	// the range is MinBenchNames to BenchNames.
+	Size int `json:"size"`
 }
 
 type benchPlan struct {
@@ -115,6 +121,13 @@ func planBench(req BenchRequest) (*benchPlan, error) {
 	if p.rounds < 1 || p.rounds > MaxBenchRounds {
 		return nil, fmt.Errorf("a benchmark runs 1 to %d rounds", MaxBenchRounds)
 	}
+	size := req.Size
+	if size == 0 {
+		size = BenchNames
+	}
+	if size < MinBenchNames || size > BenchNames {
+		return nil, fmt.Errorf("a benchmark measures %d to %d names", MinBenchNames, BenchNames)
+	}
 	seen := map[string]bool{}
 	for _, n := range BulkNames(req.Names) {
 		t, err := engine.ParseTarget(n)
@@ -129,12 +142,12 @@ func planBench(req BenchRequest) (*benchPlan, error) {
 			p.names = append(p.names, t.Name)
 		}
 	}
-	if len(p.names) > BenchNames {
-		return nil, fmt.Errorf("too many names of your own (%d); the benchmark uses %d names in all", len(p.names), BenchNames)
+	if len(p.names) > size {
+		return nil, fmt.Errorf("too many names of your own (%d); the benchmark uses %d names in all", len(p.names), size)
 	}
 	p.own = len(p.names)
 	for _, d := range benchDomains {
-		if len(p.names) == BenchNames {
+		if len(p.names) == size {
 			break
 		}
 		if n := canon(d); !seen[n] {
@@ -475,14 +488,23 @@ func Bench(ctx context.Context, e *engine.Engine, req BenchRequest, emit func(en
 	return res, nil
 }
 
-// BenchRowsOf returns the table held in a benchmark result that has not
-// been through JSON.
+// BenchRowsOf returns the table held in a benchmark result, whether fresh
+// or read back from history.
 func BenchRowsOf(res *engine.Result) []BenchRow {
 	if res == nil || res.Feature != "bench" || len(res.Findings) == 0 {
 		return nil
 	}
-	rows, _ := res.Findings[0].Evidence["resolvers"].([]BenchRow)
-	return rows
+	switch rows := res.Findings[0].Evidence["resolvers"].(type) {
+	case []BenchRow:
+		return rows
+	case []any: // after a trip through JSON
+		var out []BenchRow
+		if data, err := json.Marshal(rows); err == nil {
+			json.Unmarshal(data, &out)
+		}
+		return out
+	}
+	return nil
 }
 
 // BenchCSV renders a benchmark result as CSV, one line for each resolver.
