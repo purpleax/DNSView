@@ -14,7 +14,7 @@ import (
 	"dnsview/engine"
 )
 
-const version = "1.0.1"
+const version = "1.1.0"
 
 const usage = `dnsview looks up DNS records and shows the full response.
 
