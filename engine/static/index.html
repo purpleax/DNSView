@@ -950,7 +950,15 @@ function renderEmail() {
   }
   root.append(summaryLine(res));
   if (res.pending) return;
-  renderFindings(res.findings, root);
+  // Say first which domain the records belong to, when it is not the name entered.
+  const which = res.findings.find(f => f.evidence && f.evidence.checked);
+  if (which) {
+    const ev = which.evidence, movedUp = ev.checked !== ev.entered;
+    root.append(h("div", { class: "hero" }, h("div", { class: "big" }, h("span", { class: "what" }, "Email records of ", ev.checked)),
+      h("p", {}, movedUp ? "You entered " + ev.entered + ", which has no MX or SPF record of its own. Mail is set up at the registered domain, " + ev.checked + ", so that is what is shown."
+        : ev.entered + " has its own mail records, so it is shown as entered. Its registered domain is " + ev.registered_domain + "; enter that to check it instead.")));
+  }
+  renderFindings(res.findings.filter(f => f !== which), root);
   const spf = (res.findings.find(f => f.evidence && f.evidence.tree) || {}).evidence;
   if (spf) {
     const over = spf.lookups > spf.limit;

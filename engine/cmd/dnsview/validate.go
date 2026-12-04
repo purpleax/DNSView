@@ -151,6 +151,13 @@ func email(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 		printJSON(stdout, res)
 		return worst(res)
 	}
+	// Say first which domain the records below belong to, when it is not
+	// the name entered.
+	for _, f := range res.Findings {
+		if checked, ok := f.Evidence["checked"].(string); ok && checked != f.Evidence["entered"] {
+			fmt.Fprintf(stdout, "Email records of %s (%s has none of its own)\n\n", clean(checked, false), clean(fmt.Sprint(f.Evidence["entered"]), false))
+		}
+	}
 	for _, f := range res.Findings {
 		if lines, ok := f.Evidence["tree_text"].([]string); ok {
 			fmt.Fprintf(stdout, "SPF  %s\n", clean(fmt.Sprint(f.Evidence["record"]), false))

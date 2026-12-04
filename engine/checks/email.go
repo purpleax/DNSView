@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"golang.org/x/net/publicsuffix"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,6 +102,25 @@ func Email(ctx context.Context, e *engine.Engine, req EmailRequest, emit func(en
 	c := &collector{emit: emit}
 	m := &emailRun{ctx: ctx, e: e, c: c, system: system}
 	domain := target.Name
+	// Mail for www.example.com is almost always handled at example.com. A
+	// name below the registered domain that has no mail records of its own
+	// is checked at the registered domain instead, and the result says so.
+	var moved *engine.Finding
+	if org := registeredDomain(domain); org != "" && org != domain {
+		switch own, ok := m.ownMail(domain); {
+		case ok && len(own) == 0:
+			moved = &engine.Finding{Severity: SevInfo,
+				Title:       fmt.Sprintf("Showing the email records of %s", bare(org)),
+				Explanation: fmt.Sprintf("%s has no MX or SPF record of its own, so it does not handle mail itself. Mail for this organisation is set up at its registered domain, %s, and that is what the checks below read.", bare(domain), bare(org)),
+				Evidence:    map[string]any{"entered": bare(domain), "checked": bare(org)}}
+			domain = org
+		case ok:
+			moved = &engine.Finding{Severity: SevInfo,
+				Title:       fmt.Sprintf("Showing the email records of %s itself", bare(domain)),
+				Explanation: fmt.Sprintf("%s has its own %s, so it handles mail separately from its registered domain, %s. Enter %s to check that instead.", bare(domain), join(own), bare(org), bare(org)),
+				Evidence:    map[string]any{"entered": bare(domain), "checked": bare(domain), "registered_domain": bare(org), "own_records": own}}
+		}
+	}
 
 	parts := make([][]engine.Finding, 6)
 	var dmarcPolicy string
@@ -124,12 +144,52 @@ func Email(ctx context.Context, e *engine.Engine, req EmailRequest, emit func(en
 	}
 	wg.Wait()
 	parts[5] = m.bimi(domain, dmarcPolicy)
+	if moved != nil {
+		res.Findings = append(res.Findings, *moved)
+	}
 	for _, p := range parts {
 		res.Findings = append(res.Findings, p...)
 	}
 	res.Queries = c.qs
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res, nil
+}
+
+// registeredDomain is the domain an organisation registered: example.com for
+// www.example.com, example.co.uk for mail.example.co.uk. It is worked out
+// from the public suffix list built into the program, with no lookup. Empty
+// when the name is itself a public suffix.
+func registeredDomain(name string) string {
+	org, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(bare(name)))
+	if err != nil {
+		return ""
+	}
+	return org + "."
+}
+
+// ownMail says which mail records a name has of its own: "MX record", "SPF
+// record" or both. ok is false when the lookups failed, so nothing is known.
+func (m *emailRun) ownMail(domain string) (own []string, ok bool) {
+	q := m.e.ExchangeFirst(m.ctx, engine.Request{Name: domain, Type: dns.TypeMX}, m.system)
+	q.Resolver, q.Tags = "System resolver", []string{TagMX}
+	m.c.add(q)
+	if !q.OK() || (q.Rcode != "NOERROR" && q.Rcode != "NXDOMAIN") {
+		return nil, false
+	}
+	for _, r := range q.Answers {
+		if r.Type == "MX" {
+			own = append(own, "MX record")
+			break
+		}
+	}
+	spf, sq := m.spfRecords(domain)
+	if !sq.OK() {
+		return nil, false
+	}
+	if len(spf) > 0 {
+		own = append(own, "SPF record")
+	}
+	return own, true
 }
 
 // ValidateEmail checks a request without sending anything.
