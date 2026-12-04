@@ -23,9 +23,12 @@ const (
 
 // Tags the compare check puts on queries.
 const (
-	TagDiffers  = "differs"
-	TagFiltered = "filtered"
-	TagFailed   = "failed"
+	TagDiffers = "differs"
+	// TagOtherAddresses marks a resolver that returns the same alias as the
+	// rest but reaches different addresses through it.
+	TagOtherAddresses = "other-addresses"
+	TagFiltered       = "filtered"
+	TagFailed         = "failed"
 )
 
 const authPrefix = "Authoritative: "
@@ -151,9 +154,53 @@ func Compare(ctx context.Context, e *engine.Engine, req CompareRequest, emit fun
 	return res, nil
 }
 
-// signature reduces an answer to what matters when comparing: the response
-// code and the set of records of the type asked for, ignoring TTL and order.
-// When there are none of that type, every answer record counts.
+// splitAnswer divides an answer into what the name itself holds and, when that
+// is an alias, where the alias leads. A zone's own nameserver returns only
+// the alias when the target is in another zone, while a resolver follows it
+// and adds the final records, so the two parts are compared separately.
+//
+// head is the alias (the CNAME that starts the chain) when the question was
+// for another type and the answer has one; otherwise it is the records of
+// the type asked for, or every answer record when there are none of that
+// type. tail is the records of the type asked for behind an alias. TTL and
+// order are ignored.
+func splitAnswer(q engine.Query, qtype string) (head, tail []string, alias bool) {
+	var of, all []string
+	var cnames []engine.Record
+	targets := map[string]bool{}
+	for _, r := range q.Answers {
+		s := r.Type + " " + strings.ToLower(r.Data)
+		all = append(all, s)
+		if r.Type == qtype {
+			of = append(of, s)
+		}
+		if r.Type == "CNAME" {
+			cnames = append(cnames, r)
+			targets[strings.ToLower(strings.TrimSuffix(r.Data, "."))] = true
+		}
+	}
+	sort.Strings(of)
+	sort.Strings(all)
+	if qtype != "CNAME" && len(cnames) > 0 {
+		start := cnames[0]
+		for _, r := range cnames {
+			if !targets[strings.ToLower(strings.TrimSuffix(r.Name, "."))] {
+				start = r
+				break
+			}
+		}
+		return []string{"CNAME " + strings.ToLower(start.Data)}, of, true
+	}
+	if len(of) == 0 {
+		of = all
+	}
+	return of, nil, false
+}
+
+// signature reduces an answer to the response code and the set of records
+// of the type asked for, ignoring TTL and order. When there are none of that
+// type, every answer record counts. Propagation compares nameservers of one
+// zone with it; Compare uses headSignature.
 func signature(q engine.Query, qtype string) string {
 	var of, all []string
 	for _, r := range q.Answers {
@@ -170,8 +217,19 @@ func signature(q engine.Query, qtype string) string {
 	return q.Rcode + "\n" + strings.Join(of, "\n")
 }
 
-func summary(q engine.Query, qtype string) string {
-	lines := strings.Split(signature(q, qtype), "\n")
+// headSignature is what Compare matches between servers: the response code
+// and what the name itself holds, which for an alias is the alias alone.
+func headSignature(q engine.Query, qtype string) string {
+	head, _, _ := splitAnswer(q, qtype)
+	return q.Rcode + "\n" + strings.Join(head, "\n")
+}
+
+func summary(q engine.Query, qtype string) string { return describe(q, signature(q, qtype)) }
+
+func headSummary(q engine.Query, qtype string) string { return describe(q, headSignature(q, qtype)) }
+
+func describe(q engine.Query, sig string) string {
+	lines := strings.Split(sig, "\n")
 	if len(lines) == 1 || lines[1] == "" {
 		if q.Rcode == "NOERROR" {
 			return "no records"
@@ -224,7 +282,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			failures[q.Resolver] = q.Error
 			continue
 		}
-		s := signature(q, qtype)
+		s := headSignature(q, qtype)
 		sigs[i] = s
 		g := bySig[s]
 		if g == nil {
@@ -298,10 +356,53 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 		filtered = append(filtered, q.Resolver)
 	}
 
+	// Among the servers that return the reference alias, compare where it
+	// leads. A nameserver that returns the alias alone has nothing to compare.
+	var vary []string
+	aliasOnly := 0
+	aliasTarget := ""
+	{
+		tails := map[string]int{}
+		var order []string
+		tailOf := map[int]string{}
+		for i, q := range qs {
+			if !q.OK() || sigs[i] != ref.sig {
+				continue
+			}
+			head, tail, alias := splitAnswer(q, qtype)
+			if !alias {
+				continue
+			}
+			aliasTarget = strings.TrimPrefix(head[0], "CNAME ")
+			if len(tail) == 0 && isAuth(q) {
+				aliasOnly++
+				continue
+			}
+			t := strings.Join(tail, "\n")
+			if tails[t] == 0 {
+				order = append(order, t)
+			}
+			tails[t]++
+			tailOf[i] = t
+		}
+		common := ""
+		for _, t := range order {
+			if tails[t] > tails[common] {
+				common = t
+			}
+		}
+		for i, q := range qs {
+			if t, ok := tailOf[i]; ok && t != common {
+				qs[i].Tags = append(qs[i].Tags, TagOtherAddresses)
+				vary = append(vary, q.Resolver)
+			}
+		}
+	}
+
 	evGroups := []map[string]any{}
 	for _, g := range groups {
 		evGroups = append(evGroups, map[string]any{
-			"answer":    summary(qs[g.first], qtype),
+			"answer":    headSummary(qs[g.first], qtype),
 			"resolvers": g.resolvers,
 			"reference": g == ref,
 		})
@@ -340,13 +441,28 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 		}
 	}
 	differ = unexplained
+	aliasNote := ""
+	if aliasOnly > 0 {
+		aliasNote = " The zone's own nameservers return only the alias, because its target is in another zone; resolvers follow it and add the addresses."
+	}
 	switch {
-	case allDiffer == 0 && answered > 1:
+	case allDiffer == 0 && len(vary) == 0 && answered > 1:
 		findings = append(findings, engine.Finding{
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d resolvers that answered agree", answered),
-			Explanation: "Every resolver returned the same records for this question, ignoring TTLs and order.",
+			Explanation: "Every resolver returned the same records for this question, ignoring TTLs and order." + aliasNote,
 			Evidence:    map[string]any{"answers": evGroups},
+		})
+	case allDiffer == 0 && answered > 1:
+		verb := "reaches"
+		if len(vary) > 1 {
+			verb = "reach"
+		}
+		findings = append(findings, engine.Finding{
+			Severity:    SevOK,
+			Title:       fmt.Sprintf("All %d resolvers that answered return the same alias; %s %s other addresses through it", answered, join(vary), verb),
+			Explanation: "The name is an alias for " + aliasTarget + ", and every server agrees on that. Each resolver follows the alias itself, and the service behind it can give different addresses to different resolvers. That is normal for a CDN, which answers by location." + aliasNote,
+			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary, "answers": evGroups},
 		})
 	case len(differ) > 0:
 		verb := "gives"
@@ -358,6 +474,18 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Title:       join(differ) + " " + verb + " a different answer from " + basis,
 			Explanation: "Different answers are normal for names served through a CDN or geo-DNS, which answer by location, and while a change is still spreading. Otherwise they point at a stale cache or an override on that resolver.",
 			Evidence:    map[string]any{"answers": evGroups, "compared_with": basis},
+		})
+	}
+	if allDiffer > 0 && len(vary) > 0 {
+		verb := "reaches"
+		if len(vary) > 1 {
+			verb = "reach"
+		}
+		findings = append(findings, engine.Finding{
+			Severity:    SevInfo,
+			Title:       join(vary) + " " + verb + " other addresses through the same alias",
+			Explanation: "These resolvers return the same alias, " + aliasTarget + ", as the reference, but follow it to different addresses. That is normal for a CDN, which answers by location." + aliasNote,
+			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary},
 		})
 	}
 	return findings

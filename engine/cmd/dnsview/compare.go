@@ -135,8 +135,11 @@ func printCompare(w io.Writer, res *engine.Result) {
 	fmt.Fprintln(tw, "  \tRESOLVER\tSERVER\tVIA\tSTATUS\tTIME\tANSWER")
 	for _, q := range res.Queries {
 		mark := " "
-		if len(q.Tags) > 0 {
-			mark = "!"
+		for _, t := range q.Tags {
+			// Other addresses behind the same alias are expected, not a problem.
+			if t != checks.TagOtherAddresses {
+				mark = "!"
+			}
 		}
 		if !q.OK() {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\tFAILED\t\t%s\n", mark, clean(q.Resolver, false), orDash(q.Server), orDash(q.Transport), clean(q.Error, false))
@@ -151,7 +154,7 @@ func printCompare(w io.Writer, res *engine.Result) {
 			answer = emptyReason(q)
 		}
 		if len(q.Tags) > 0 {
-			answer += "  [" + strings.Join(q.Tags, ", ") + "]"
+			answer += "  [" + strings.ReplaceAll(strings.Join(q.Tags, ", "), checks.TagOtherAddresses, "same alias, other addresses") + "]"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s ms\t%s\n", mark, clean(q.Resolver, false), q.Server, q.Transport, q.Rcode, formatMS(q.RTTMS), answer)
 	}

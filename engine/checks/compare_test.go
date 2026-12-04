@@ -259,3 +259,58 @@ func TestCompareStreamsAndValidates(t *testing.T) {
 		t.Errorf("invalid requests sent %d queries", after-before)
 	}
 }
+
+// An alias is compared on its own. A nameserver that returns only the alias
+// agrees with resolvers that follow it, and a resolver that reaches other
+// addresses through the same alias is noted without being called different.
+func TestCompareAliasIsComparedSeparatelyFromItsAddresses(t *testing.T) {
+	alias := "cdn.example.test. 300 IN CNAME edge.other.test."
+	auth := testdns.Start(t)
+	auth.Set("cdn.example.test", alias) // the target is in another zone: alias only
+	follows := func(addrs ...string) *testdns.Server {
+		s := testdns.Start(t)
+		s.Set("cdn.example.test", alias)
+		var lines []string
+		for _, a := range addrs {
+			lines = append(lines, "edge.other.test. 30 IN A "+a)
+		}
+		s.Set("edge.other.test", lines...)
+		return s
+	}
+	near1, near2 := follows("192.0.2.50", "192.0.2.51"), follows("192.0.2.51", "192.0.2.50")
+	authoritative := engine.Profile{Name: "Authoritative", Kind: engine.KindAuthoritative}
+
+	res := compare(t, newEngine(auth), "cdn.example.test", "A", authoritative, resolver("Near1", near1), resolver("Near2", near2))
+	for r, tg := range tags(res) {
+		if tg != "" {
+			t.Errorf("%s tagged %q", r, tg)
+		}
+	}
+	f := finding(res, "ok", "All 4 resolvers that answered agree")
+	if f == nil || !strings.Contains(f.Explanation, "return only the alias") || len(res.Findings) != 1 {
+		t.Fatalf("findings %+v", res.Findings)
+	}
+
+	far := follows("192.0.2.60")
+	res = compare(t, newEngine(auth), "cdn.example.test", "A", authoritative, resolver("Near1", near1), resolver("Near2", near2), resolver("Far", far))
+	got := tags(res)
+	if got["Far"] != "other-addresses" || got["Near1"] != "" || got["Near2"] != "" || got["Authoritative: ns1.example.test"] != "" {
+		t.Errorf("tags %v", got)
+	}
+	f = finding(res, "ok", "All 5 resolvers that answered return the same alias; Far reaches other addresses through it")
+	if f == nil || f.Evidence["alias"] != "edge.other.test." || len(res.Findings) != 1 {
+		t.Fatalf("findings %+v", res.Findings)
+	}
+
+	// A different alias is a real difference.
+	moved := testdns.Start(t)
+	moved.Set("cdn.example.test", "cdn.example.test. 300 IN CNAME old.other.test.")
+	moved.Set("old.other.test", "old.other.test. 30 IN A 192.0.2.50")
+	res = compare(t, newEngine(auth), "cdn.example.test", "A", authoritative, resolver("Near1", near1), resolver("Moved", moved))
+	if got := tags(res); got["Moved"] != "differs" || got["Near1"] != "" {
+		t.Errorf("tags %v", got)
+	}
+	if finding(res, "info", "Moved gives a different answer from the authoritative servers") == nil {
+		t.Errorf("findings %+v", res.Findings)
+	}
+}

@@ -1270,9 +1270,8 @@ function renderCompare() {
   renderFindings(res.findings, root);
   if (!res.queries.length) return;
 
-  // Records missing from the first untagged answer are marked in rows that differ.
-  const refQ = res.queries.find(q => !q.error && !(q.tags || []).length);
-  const ref = new Set(refQ ? refQ.answers.map(recKey) : []);
+  // Records that no untagged answer has are marked in rows that differ.
+  const ref = new Set(res.queries.filter(q => !q.error && !(q.tags || []).length).flatMap(q => q.answers.map(recKey)));
   const tbody = h("tbody", {});
   for (const q of res.queries) {
     const tags = q.tags || [];
@@ -1280,6 +1279,7 @@ function renderCompare() {
     const pills = [];
     if (tags.includes("filtered")) pills.push(h("span", { class: "pill warn" }, "Looks filtered"));
     else if (tags.includes("differs")) pills.push(h("span", { class: "pill warn" }, "Differs"));
+    else if (tags.includes("other-addresses")) pills.push(h("span", { class: "pill idle", title: "Returns the same alias as the others, and follows it to different addresses. Normal for a CDN." }, "Same alias, other addresses"));
     const raw = h("tr", { class: "rawrow hidden" }, h("td", { colspan: 7 }, q.raw || q.error));
     const toggle = h("button", { class: "mini", type: "button", "aria-expanded": "false", onclick: () => {
       const open = raw.classList.toggle("hidden") === false;
