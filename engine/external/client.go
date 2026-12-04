@@ -54,6 +54,8 @@ type Options struct {
 	// WhoisAddr, if set, maps a WHOIS host name to the address to dial.
 	// Tests use it to reach stand-in servers on loopback.
 	WhoisAddr func(host string) string
+	// CertPause replaces the wait between tries when crt.sh is busy. Tests only.
+	CertPause time.Duration
 	// Transport replaces the HTTP transport. Tests only.
 	Transport http.RoundTripper
 }

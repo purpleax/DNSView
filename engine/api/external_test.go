@@ -140,7 +140,7 @@ func startWorld(t *testing.T) *world {
 	db := testStore(t)
 	app := api.New(eng, db, token, port, "test")
 	app.SetExternal(external.New(external.Options{Log: eng.Log(), AllowHTTP: true, RDAPBootstrap: srv.URL + "/iana/dns.json",
-		CrtSh: srv.URL + "/crt/", Globalping: srv.URL + "/gp", Porkbun: srv.URL + "/pb",
+		CrtSh: srv.URL + "/crt/", CertPause: time.Millisecond, Globalping: srv.URL + "/gp", Porkbun: srv.URL + "/pb",
 		WhoisRoot: "whois.root.test", WhoisAddr: func(string) string { return "127.0.0.1:1" }}))
 	w := &world{app: app, out: out, tree: tree}
 	app.SetCredentials(func() external.Credentials {

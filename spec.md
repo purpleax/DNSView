@@ -294,7 +294,7 @@ Confirmed on 4 December 2026:
 - Apple Silicon only; no universal build
 - Signing uses your own Apple Developer Program membership
 - Targets the current macOS release only; newest APIs are used freely, with no backward-compatibility work
-- Subdomain discovery uses the public crt.sh search service
+- Subdomain discovery uses the public crt.sh search service; a busy answer (HTTP 502, 503 or 504) is asked again, up to four requests a run
 - The Porkbun view is strictly read-only and hidden for anyone without a key
 
 ## Interfaces

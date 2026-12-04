@@ -286,7 +286,7 @@ func crtServer(t *testing.T, log *engine.RequestLog, names ...string) (*external
 		json.NewEncoder(w).Encode(out)
 	}))
 	t.Cleanup(srv.Close)
-	return external.New(external.Options{Log: log, CrtSh: srv.URL, AllowHTTP: true}), &hits
+	return external.New(external.Options{Log: log, CrtSh: srv.URL, CertPause: time.Millisecond, AllowHTTP: true}), &hits
 }
 
 func TestSubdomains(t *testing.T) {

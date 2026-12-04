@@ -279,6 +279,14 @@ func TestCertNames(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		query = r.URL.RawQuery
+		if r.URL.Query().Get("q") == "%.busy.test" && hits < 3 {
+			http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
+			return
+		}
+		if r.URL.Query().Get("q") == "%.refused.test" {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
 		if r.URL.Query().Get("q") == "%.down.test" {
 			http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
 			return
@@ -292,7 +300,7 @@ func TestCertNames(t *testing.T) {
 	}))
 	defer srv.Close()
 	log := engine.NewRequestLog(0)
-	c := New(Options{Log: log, CrtSh: srv.URL, AllowHTTP: true})
+	c := New(Options{Log: log, CrtSh: srv.URL, CertPause: time.Millisecond, AllowHTTP: true})
 
 	got, err := c.CertNames(context.Background(), "Example.TEST.")
 	if err != nil {
@@ -320,8 +328,22 @@ func TestCertNames(t *testing.T) {
 	}
 
 	var down *ErrCertSearchDown
+	hits = 0
 	if _, err := c.CertNames(context.Background(), "down.test"); !errors.As(err, &down) || !strings.Contains(err.Error(), "502") {
 		t.Errorf("service down: %v", err)
+	}
+	if hits != certTries {
+		t.Errorf("a busy service was asked %d times, want %d", hits, certTries)
+	}
+	// A busy answer is asked again, and the search succeeds once it clears.
+	hits = 0
+	if got, err := c.CertNames(context.Background(), "busy.test"); err != nil || hits != 3 {
+		t.Errorf("busy then fine: %v, %+v, %d requests", err, got, hits)
+	}
+	// Any other refusal is not asked again.
+	hits = 0
+	if _, err := c.CertNames(context.Background(), "refused.test"); !errors.As(err, &down) || hits != 1 {
+		t.Errorf("refused: %v, %d requests", err, hits)
 	}
 	// Nothing is sent for input that is not a domain.
 	before := hits

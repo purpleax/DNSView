@@ -41,6 +41,19 @@ type ErrCertSearchDown struct{ Why string }
 
 func (e *ErrCertSearchDown) Error() string { return "crt.sh is not answering: " + e.Why }
 
+// certTries is how many requests one search may send to crt.sh.
+const certTries = 4
+
+// certPause is the wait after the first busy answer; each later wait is one
+// certPause longer. Options.CertPause replaces it in tests.
+const certPause = 3 * time.Second
+
+// busyStatus reports whether an HTTP status means the service is
+// overloaded for the moment rather than refusing the question.
+func busyStatus(code int) bool {
+	return code == 502 || code == 503 || code == 504
+}
+
 type crtEntry struct {
 	NameValue string `json:"name_value"`
 	NotBefore string `json:"not_before"`
@@ -48,7 +61,9 @@ type crtEntry struct {
 }
 
 // CertNames searches the public certificate transparency logs, through
-// crt.sh, for names under a domain. It sends one request.
+// crt.sh, for names under a domain. crt.sh often answers 502, 503 or 504
+// for a moment while it is busy, so such an answer is asked again, up to
+// certTries requests in all with a growing pause between them.
 func (c *Client) CertNames(ctx context.Context, domain string) (*CertSearch, error) {
 	t, err := engine.ParseTarget(domain)
 	if err != nil {
@@ -64,11 +79,30 @@ func (c *Client) CertNames(ctx context.Context, domain string) (*CertSearch, err
 	if !strings.HasSuffix(base, "/") {
 		base += "/"
 	}
+	pause := c.o.CertPause
+	if pause <= 0 {
+		pause = certPause
+	}
 	var entries []crtEntry
-	_, err = c.getJSON(ctx, call{url: base + "?" + q.Encode(), limit: 48 << 20, timeout: 90 * time.Second}, &entries)
+	for try := 1; ; try++ {
+		entries = nil
+		_, err = c.getJSON(ctx, call{url: base + "?" + q.Encode(), limit: 48 << 20, timeout: 90 * time.Second}, &entries)
+		var se *StatusError
+		if err == nil || !errors.As(err, &se) || !busyStatus(se.Status) || try == certTries {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, &ErrCertSearchDown{Why: "the search was stopped"}
+		case <-time.After(time.Duration(try) * pause):
+		}
+	}
 	if err != nil {
 		var se *StatusError
 		if errors.As(err, &se) {
+			if busyStatus(se.Status) {
+				return nil, &ErrCertSearchDown{Why: fmt.Sprintf("it answered HTTP %d to each of %d tries", se.Status, certTries)}
+			}
 			return nil, &ErrCertSearchDown{Why: fmt.Sprintf("it answered HTTP %d", se.Status)}
 		}
 		return nil, &ErrCertSearchDown{Why: strings.TrimPrefix(err.Error(), "crt.sh: ")}

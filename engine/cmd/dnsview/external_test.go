@@ -75,7 +75,7 @@ func useServices(t *testing.T) *services {
 	t.Cleanup(srv.Close)
 	old := newExternal
 	newExternal = func(log *engine.RequestLog) *external.Client {
-		return external.New(external.Options{Log: log, AllowHTTP: true, RDAPBootstrap: srv.URL + "/iana/dns.json", CrtSh: srv.URL + "/crt/",
+		return external.New(external.Options{Log: log, AllowHTTP: true, RDAPBootstrap: srv.URL + "/iana/dns.json", CrtSh: srv.URL + "/crt/", CertPause: time.Millisecond,
 			Globalping: srv.URL + "/gp", Porkbun: srv.URL + "/pb", WhoisRoot: "whois.root.test", WhoisAddr: func(string) string { return "127.0.0.1:1" }})
 	}
 	t.Cleanup(func() { newExternal = old })
