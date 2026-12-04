@@ -402,11 +402,13 @@ func (s *Server) handleEmail(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 		// Selectors are DKIM selectors; empty means the common ones.
 		Selectors []string `json:"selectors"`
+		// Exact checks the name as entered and not its registered domain.
+		Exact bool `json:"exact"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	req := checks.EmailRequest{Name: body.Name, Selectors: body.Selectors}
+	req := checks.EmailRequest{Name: body.Name, Selectors: body.Selectors, Exact: body.Exact}
 	if err := checks.ValidateEmail(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

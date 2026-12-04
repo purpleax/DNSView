@@ -135,14 +135,14 @@ func health(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 }
 
 func email(in []string, stdout, stderr io.Writer, opts engine.Options) int {
-	a, err := parseArgs(in, map[string]string{"-s": "selector", "--selector": "selector"}, "--json")
+	a, err := parseArgs(in, map[string]string{"-s": "selector", "--selector": "selector"}, "--json", "--exact")
 	if err == nil && len(a.names) != 1 {
 		err = fmt.Errorf("give exactly one domain name")
 	}
 	if err != nil {
 		return usageError(stderr, err)
 	}
-	req := checks.EmailRequest{Name: a.names[0], Selectors: a.values["selector"]}
+	req := checks.EmailRequest{Name: a.names[0], Selectors: a.values["selector"], Exact: a.bools["--exact"]}
 	res, err := checks.Email(context.Background(), engine.New(opts), req, nil)
 	if err != nil {
 		return usageError(stderr, err)
@@ -155,7 +155,7 @@ func email(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 	// the name entered.
 	for _, f := range res.Findings {
 		if checked, ok := f.Evidence["checked"].(string); ok && checked != f.Evidence["entered"] {
-			fmt.Fprintf(stdout, "Email records of %s (%s has none of its own)\n\n", clean(checked, false), clean(fmt.Sprint(f.Evidence["entered"]), false))
+			fmt.Fprintf(stdout, "Email records of %s, the registered domain of %s (use --exact for the name as entered)\n\n", clean(checked, false), clean(fmt.Sprint(f.Evidence["entered"]), false))
 		}
 	}
 	for _, f := range res.Findings {

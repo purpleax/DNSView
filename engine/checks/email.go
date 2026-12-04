@@ -51,6 +51,10 @@ type EmailRequest struct {
 	Name string
 	// Selectors are DKIM selectors to look up. Empty means CommonSelectors.
 	Selectors []string
+	// Exact checks the name exactly as entered. Without it a name below a
+	// registered domain, such as www.example.com, is checked at the
+	// registered domain, where an organisation's mail is set up.
+	Exact bool
 }
 
 // SPFNode is one term of an SPF record. A term that pulls in another
@@ -102,23 +106,30 @@ func Email(ctx context.Context, e *engine.Engine, req EmailRequest, emit func(en
 	c := &collector{emit: emit}
 	m := &emailRun{ctx: ctx, e: e, c: c, system: system}
 	domain := target.Name
-	// Mail for www.example.com is almost always handled at example.com. A
-	// name below the registered domain that has no mail records of its own
-	// is checked at the registered domain instead, and the result says so.
+	// Mail for www.example.com is set up at example.com, so a name below a
+	// registered domain is checked at the registered domain unless the
+	// request asks for the name exactly as entered. The result says which
+	// was read, and whether the name entered has mail records of its own.
 	var moved *engine.Finding
 	if org := registeredDomain(domain); org != "" && org != domain {
-		switch own, ok := m.ownMail(domain); {
-		case ok && len(own) == 0:
-			moved = &engine.Finding{Severity: SevInfo,
-				Title:       fmt.Sprintf("Showing the email records of %s", bare(org)),
-				Explanation: fmt.Sprintf("%s has no MX or SPF record of its own, so it does not handle mail itself. Mail for this organisation is set up at its registered domain, %s, and that is what the checks below read.", bare(domain), bare(org)),
-				Evidence:    map[string]any{"entered": bare(domain), "checked": bare(org)}}
+		own, known := m.ownMail(domain)
+		ev := map[string]any{"entered": bare(domain), "registered_domain": bare(org), "own_records": own, "exact": req.Exact}
+		switch {
+		case req.Exact:
+			ev["checked"] = bare(domain)
+			expl := fmt.Sprintf("You asked for %s exactly as entered. Its registered domain is %s.", bare(domain), bare(org))
+			if known && len(own) == 0 {
+				expl += fmt.Sprintf(" %s has no MX or SPF record of its own, so it does not handle mail itself.", bare(domain))
+			}
+			moved = &engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Showing the email records of %s itself", bare(domain)), Explanation: expl, Evidence: ev}
+		default:
+			ev["checked"] = bare(org)
+			expl := fmt.Sprintf("Mail for an organisation is set up at its registered domain, so the checks below read %s and not %s.", bare(org), bare(domain))
+			if len(own) > 0 {
+				expl += fmt.Sprintf(" %s also has its own %s; check the name exactly as entered to see those.", bare(domain), join(own))
+			}
+			moved = &engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Showing the email records of %s", bare(org)), Explanation: expl, Evidence: ev}
 			domain = org
-		case ok:
-			moved = &engine.Finding{Severity: SevInfo,
-				Title:       fmt.Sprintf("Showing the email records of %s itself", bare(domain)),
-				Explanation: fmt.Sprintf("%s has its own %s, so it handles mail separately from its registered domain, %s. Enter %s to check that instead.", bare(domain), join(own), bare(org), bare(org)),
-				Evidence:    map[string]any{"entered": bare(domain), "checked": bare(domain), "registered_domain": bare(org), "own_records": own}}
 		}
 	}
 

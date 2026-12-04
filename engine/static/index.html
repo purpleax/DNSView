@@ -517,7 +517,7 @@ async function run() {
     state.benchTotal = ids.length * benchQuestions();
     return runFeature("bench", "/api/bench", { profiles: ids, names: [state.benchNames] }, ids.length + (ids.length === 1 ? " resolver" : " resolvers"));
   }
-  if (state.tab === "email") return runFeature("email", "/api/email", { name, selectors: selectorList() });
+  if (state.tab === "email") return runFeature("email", "/api/email", { name, selectors: selectorList(), exact: state.emailExact });
   if (state.tab === "lookup") {
     const pick = selectedTypes();
     return runFeature("lookup", "/api/lookup", { name, types: pick.types, all: pick.all, ...resolverChoice() });
@@ -941,8 +941,12 @@ function renderEmail() {
     oninput: () => { state.selector = input.value; },
     onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
   input.value = state.selector;
+  const exact = h("input", { type: "checkbox", onchange: () => { state.emailExact = exact.checked; } });
+  exact.checked = !!state.emailExact;
   root.append(h("div", { class: "set" }, h("div", { class: "formrow tight" }, h("label", {}, "DKIM selector"), input),
-    h("p", { class: "hint" }, "DKIM keys can only be fetched by selector name. Leave this empty to try the common ones; separate several with commas.")));
+    h("p", { class: "hint" }, "DKIM keys can only be fetched by selector name. Leave this empty to try the common ones; separate several with commas."),
+    h("div", { class: "formrow tight" }, h("label", {}, exact, " Check the name exactly as entered")),
+    h("p", { class: "hint" }, "Without this, a name such as www.example.com is checked at example.com, its registered domain, because that is where mail is set up.")));
   const res = state.email;
   if (!res) {
     root.append(h("p", { class: "empty" }, "Enter a domain and press Run to read its SPF, DKIM, DMARC, MTA-STS and BIMI records."));
@@ -953,10 +957,14 @@ function renderEmail() {
   // Say first which domain the records belong to, when it is not the name entered.
   const which = res.findings.find(f => f.evidence && f.evidence.checked);
   if (which) {
-    const ev = which.evidence, movedUp = ev.checked !== ev.entered;
+    const ev = which.evidence, own = ev.own_records || [];
+    const tick = () => { state.emailExact = ev.checked === ev.entered ? false : true; run(); };
     root.append(h("div", { class: "hero" }, h("div", { class: "big" }, h("span", { class: "what" }, "Email records of ", ev.checked)),
-      h("p", {}, movedUp ? "You entered " + ev.entered + ", which has no MX or SPF record of its own. Mail is set up at the registered domain, " + ev.checked + ", so that is what is shown."
-        : ev.entered + " has its own mail records, so it is shown as entered. Its registered domain is " + ev.registered_domain + "; enter that to check it instead.")));
+      h("p", {}, ev.checked !== ev.entered
+        ? "You entered " + ev.entered + ". Mail is set up at the registered domain, " + ev.checked + ", so that is what is shown." + (own.length ? " " + ev.entered + " also has its own " + own.join(" and ") + "." : "")
+        : "You asked for " + ev.entered + " exactly as entered. Its registered domain is " + ev.registered_domain + "." + (own.length ? "" : " " + ev.entered + " has no MX or SPF record of its own.")),
+      h("div", { class: "formrow tight" }, h("button", { class: "secondary", type: "button", onclick: tick },
+        ev.checked !== ev.entered ? "Check " + ev.entered + " instead" : "Check " + ev.registered_domain + " instead"))));
   }
   renderFindings(res.findings.filter(f => f !== which), root);
   const spf = (res.findings.find(f => f.evidence && f.evidence.tree) || {}).evidence;

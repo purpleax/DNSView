@@ -55,6 +55,16 @@ func email(t *testing.T, e *engine.Engine, name string, selectors ...string) *en
 	return res
 }
 
+// emailExact checks the name exactly as entered.
+func emailExact(t *testing.T, e *engine.Engine, name string) *engine.Result {
+	t.Helper()
+	res, err := checks.Email(context.Background(), e, checks.EmailRequest{Name: name, Exact: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
 func spfEvidence(t *testing.T, res *engine.Result) map[string]any {
 	t.Helper()
 	for _, f := range res.Findings {
@@ -292,9 +302,9 @@ func TestDMARC(t *testing.T) {
 		"inherited":        {"mail.sub.d.test", "v=DMARC1; p=reject; sp=quarantine; rua=mailto:r@d.test", checks.SevOK, "DMARC tells receivers to quarantine mail that fails", "mail.sub.d.test has no record of its own, so the one at d.test applies"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The subdomain has its own MX, so it is checked as entered.
-			_, e := mailEngine(t, fmt.Sprintf(`_dmarc.d.test. 300 IN TXT "%s"`, tc.record), "mail.sub.d.test. 300 IN MX 10 mx.d.test.")
-			res := email(t, e, tc.domain)
+			// A subdomain is checked as entered only when asked.
+			_, e := mailEngine(t, fmt.Sprintf(`_dmarc.d.test. 300 IN TXT "%s"`, tc.record))
+			res := emailExact(t, e, tc.domain)
 			f := finding(res, tc.sev, tc.title)
 			if f == nil {
 				t.Fatalf("want %s %q, got %v", tc.sev, tc.title, titles(res))
@@ -304,11 +314,11 @@ func TestDMARC(t *testing.T) {
 			}
 		})
 	}
-	_, e := mailEngine(t, `_dmarc.two.test. 300 IN TXT "v=DMARC1; p=none"`, `_dmarc.two.test. 300 IN TXT "v=DMARC1; p=reject"`, "a.b.none.test. 300 IN MX 10 mx.none.test.")
+	_, e := mailEngine(t, `_dmarc.two.test. 300 IN TXT "v=DMARC1; p=none"`, `_dmarc.two.test. 300 IN TXT "v=DMARC1; p=reject"`)
 	if finding(email(t, e, "two.test"), checks.SevError, "two.test has 2 DMARC records") == nil {
 		t.Error("two DMARC records not flagged")
 	}
-	res := email(t, e, "a.b.none.test")
+	res := emailExact(t, e, "a.b.none.test")
 	f := finding(res, checks.SevWarn, "a.b.none.test has no DMARC record")
 	if f == nil {
 		t.Fatalf("findings: %v", titles(res))
@@ -352,11 +362,12 @@ func TestMTASTSBIMIAndMX(t *testing.T) {
 	}
 }
 
-// A name below the registered domain with no mail records of its own is
-// checked at the registered domain; one with its own is checked as entered.
+// A name below a registered domain is checked at the registered domain,
+// whether or not it has mail records of its own, unless the request asks
+// for the name exactly as entered.
 func TestEmailUsesTheRegisteredDomain(t *testing.T) {
 	_, e := mailEngine(t, "www.example.test. 300 IN A 192.0.2.10",
-		"news.example.test. 300 IN MX 10 mx.news.example.test.", `_dmarc.co.uk. 300 IN TXT "v=DMARC1; p=none"`,
+		"news.example.test. 300 IN MX 10 mx.news.example.test.",
 		"shop.co.uk. 300 IN MX 10 mx.shop.co.uk.", "www.shop.co.uk. 300 IN A 192.0.2.11")
 
 	res := email(t, e, "www.example.test")
@@ -364,21 +375,33 @@ func TestEmailUsesTheRegisteredDomain(t *testing.T) {
 	if f == nil || res.Findings[0].Title != f.Title || f.Evidence["entered"] != "www.example.test" || f.Evidence["checked"] != "example.test" {
 		t.Fatalf("findings: %v", titles(res))
 	}
-	if !strings.Contains(f.Explanation, "www.example.test has no MX or SPF record of its own") {
+	if !strings.Contains(f.Explanation, "the checks below read example.test and not www.example.test") {
 		t.Errorf("explanation: %s", f.Explanation)
 	}
 	// The checks below are the registered domain's.
-	if finding(res, checks.SevOK, "DMARC tells receivers to reject mail that fails") == nil || finding(res, checks.SevInfo, "www.example.test has no MX") != nil {
+	if finding(res, checks.SevOK, "Mail for example.test goes to 1 server") == nil || finding(res, checks.SevOK, "DMARC tells receivers to reject mail that fails") == nil {
 		t.Errorf("findings: %v", titles(res))
 	}
 	if res.Target != "www.example.test" {
 		t.Errorf("target %q", res.Target)
 	}
 
-	// Its own MX: checked as entered, with a pointer to the registered domain.
+	// A subdomain with its own MX is still checked at the registered
+	// domain, and the note says it has records of its own.
 	res = email(t, e, "news.example.test")
+	f = finding(res, checks.SevInfo, "Showing the email records of example.test")
+	if f == nil || !strings.Contains(f.Explanation, "news.example.test also has its own MX record") || finding(res, checks.SevOK, "Mail for example.test goes to 1 server") == nil {
+		t.Fatalf("findings: %v", titles(res))
+	}
+
+	// Asked for exactly: the subdomain itself.
+	res = emailExact(t, e, "news.example.test")
 	f = finding(res, checks.SevInfo, "Showing the email records of news.example.test itself")
-	if f == nil || !strings.Contains(f.Explanation, "its own MX record") || f.Evidence["registered_domain"] != "example.test" {
+	if f == nil || f.Evidence["checked"] != "news.example.test" || f.Evidence["registered_domain"] != "example.test" || finding(res, checks.SevOK, "Mail for news.example.test goes to 1 server") == nil {
+		t.Fatalf("findings: %v", titles(res))
+	}
+	res = emailExact(t, e, "www.example.test")
+	if f = finding(res, checks.SevInfo, "Showing the email records of www.example.test itself"); f == nil || !strings.Contains(f.Explanation, "has no MX or SPF record of its own") {
 		t.Fatalf("findings: %v", titles(res))
 	}
 
@@ -387,8 +410,7 @@ func TestEmailUsesTheRegisteredDomain(t *testing.T) {
 	if res = email(t, e, "example.test"); finding(res, checks.SevInfo, "Showing the email records") != nil {
 		t.Errorf("findings: %v", titles(res))
 	}
-	res = email(t, e, "www.shop.co.uk")
-	if f = finding(res, checks.SevInfo, "Showing the email records of shop.co.uk"); f == nil {
+	if res = email(t, e, "www.shop.co.uk"); finding(res, checks.SevInfo, "Showing the email records of shop.co.uk") == nil {
 		t.Fatalf("findings: %v", titles(res))
 	}
 }

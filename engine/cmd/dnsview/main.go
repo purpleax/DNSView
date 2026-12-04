@@ -58,6 +58,8 @@ Compare flags:
 Email flags:
   -s, --selector NAME DKIM selector to look up; repeat or separate with commas
                       (default: the common selector names)
+      --exact         check the name exactly as entered; without it a name
+                      such as www.example.com is checked at example.com
       --json          print the same JSON the API returns
 
 Edge flags:
