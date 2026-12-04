@@ -73,6 +73,8 @@ func NewHierarchy(t testing.TB) *Hierarchy {
 	h.NS1, h.NS2 = StartZone(t, zone...), StartZone(t, zone...)
 
 	h.Resolver = StartZone(t,
+		"example.test. 300 IN A 192.0.2.10",
+		"mail.example.test. 300 IN A 192.0.2.25",
 		". 300 IN NS a.root.",
 		"a.root. 300 IN A "+RootIP,
 		"a.nic.test. 300 IN A "+TLDIP,
@@ -111,4 +113,18 @@ func (h *Hierarchy) AddrMap(addr string) string {
 		return addr
 	}
 	return "127.0.0.1:1"
+}
+
+// SignAll signs the root, the test zone and example.test, puts each zone's
+// DS record in its parent, and returns the trust anchor for the root: the
+// value for the engine's TrustAnchors option.
+func (h *Hierarchy) SignAll(t testing.TB) []string {
+	t.Helper()
+	h.Root.Sign(t, ".")
+	h.TLD.Sign(t, "test.")
+	h.NS1.Sign(t, "example.test.")
+	h.NS2.SignLike(h.NS1)
+	h.Root.Set("test", h.TLD.DS())
+	h.TLD.Set("example.test", h.NS1.DS())
+	return []string{h.Root.DS()}
 }

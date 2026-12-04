@@ -60,6 +60,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/compare", s.handleCompare)
 	mux.HandleFunc("POST /api/trace", s.handleTrace)
 	mux.HandleFunc("POST /api/propagation", s.handlePropagation)
+	mux.HandleFunc("POST /api/dnssec", s.handleDNSSEC)
+	mux.HandleFunc("POST /api/health", s.handleZoneHealth)
+	mux.HandleFunc("POST /api/email", s.handleEmail)
 	mux.HandleFunc("GET /api/profiles", s.handleProfilesGet)
 	mux.HandleFunc("POST /api/profiles", s.handleProfilesPost)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
@@ -274,6 +277,53 @@ func (s *Server) handlePropagation(w http.ResponseWriter, r *http.Request) {
 	}
 	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
 		return checks.Propagation(ctx, s.eng, checks.PropagationRequest{Name: body.Name, Type: body.Type}, emit)
+	})
+}
+
+func (s *Server) handleDNSSEC(w http.ResponseWriter, r *http.Request) {
+	body, ok := readQuestion(w, r)
+	if !ok {
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.DNSSEC(ctx, s.eng, checks.DNSSECRequest{Name: body.Name, Type: body.Type}, emit)
+	})
+}
+
+// handleZoneHealth serves /api/health, the zone health check. (The engine's
+// own status is GET /api/health.)
+func (s *Server) handleZoneHealth(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if _, err := engine.ParseTarget(body.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Health(ctx, s.eng, checks.HealthRequest{Name: body.Name}, emit)
+	})
+}
+
+func (s *Server) handleEmail(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+		// Selectors are DKIM selectors; empty means the common ones.
+		Selectors []string `json:"selectors"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	req := checks.EmailRequest{Name: body.Name, Selectors: body.Selectors}
+	if err := checks.ValidateEmail(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Email(ctx, s.eng, req, emit)
 	})
 }
 

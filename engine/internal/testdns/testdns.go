@@ -85,6 +85,10 @@ type Server struct {
 	names   map[string]bool
 	soa     dns.RR
 	cuts    map[string]cut // delegations to child zones, by child zone name
+	// RefuseTCP makes the server ignore questions that arrive over TCP.
+	RefuseTCP bool
+	sign      *signer
+	broken    string
 
 	active, peak atomic.Int32
 	mu           sync.Mutex
@@ -158,6 +162,15 @@ func (s *Server) serve(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	} else if _, ok := w.Conn().(*tls.Conn); ok {
 		transport = "dot"
 	}
+	s.mu.Lock()
+	drop := s.RefuseTCP && transport == "tcp"
+	s.mu.Unlock()
+	if drop {
+		return
+	}
+	// The server hands over a question with only its header and question
+	// read; the rest holds the EDNS flags, such as the DNSSEC one.
+	r.Unpack()
 	if m := s.answer(r, transport); m != nil {
 		io.Copy(w, m)
 	}
@@ -170,6 +183,8 @@ func (s *Server) SetBlackhole(on bool) { s.mu.Lock(); s.Blackhole = on; s.mu.Unl
 func (s *Server) SetRcode(rc uint16) { s.mu.Lock(); s.Rcode = rc; s.mu.Unlock() }
 
 func (s *Server) SetDelay(d time.Duration) { s.mu.Lock(); s.Delay = d; s.mu.Unlock() }
+
+func (s *Server) SetRefuseTCP(on bool) { s.mu.Lock(); s.RefuseTCP = on; s.mu.Unlock() }
 
 // Set replaces the records at one name and type, so two servers can be made
 // to disagree.
@@ -264,10 +279,19 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 				m.Answer = append(m.Answer, mustRR(fmt.Sprintf(`%s 300 IN TXT "record %02d %s"`, BigName, i, strings.Repeat("x", 60))))
 			}
 		}
+	case qtype == dns.TypeDNSKEY && s.sign != nil && name == s.sign.zone && s.broken != BreakNoKeys:
+		m.Answer = []dns.RR{s.sign.key}
+	case qtype == dns.TypeDNSKEY && s.sign != nil && name == s.sign.zone:
+		m.Ns = s.negative() // BreakNoKeys
+	case qtype == dns.TypeDS && s.isCut(name) && len(s.records[key(name, qtype)]) == 0:
+		// The parent answers for DS: here, that there is none.
+		m.Ns = s.negative()
 	case s.covered(name, qtype):
 		c, _ := s.referral(name)
 		m.Authoritative = false
 		m.Ns, m.Extra = c.ns, c.glue
+	case !s.names[name] && len(s.wild(name, qtype)) > 0:
+		m.Answer = s.wild(name, qtype)
 	case !s.names[name]:
 		m.Rcode = dns.RcodeNameError
 		m.Ns = s.negative()
@@ -285,10 +309,33 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 		}
 	}
 
+	if r.Security && s.sign != nil && m.Authoritative {
+		s.signReply(m, name)
+	}
 	if err := m.Pack(); err != nil {
 		return nil
 	}
 	return m
+}
+
+func (s *Server) isCut(name string) bool {
+	_, ok := s.cuts[name]
+	return ok
+}
+
+// wild returns the answer a wildcard record one level up gives for name.
+func (s *Server) wild(name string, qtype uint16) []dns.RR {
+	_, rest, ok := strings.Cut(name, ".")
+	if !ok {
+		return nil
+	}
+	var out []dns.RR
+	for _, rr := range s.records[key("*."+rest, qtype)] {
+		c := rr.Clone()
+		c.Header().Name = name
+		out = append(out, c)
+	}
+	return out
 }
 
 // negative is the authority section of an answer with no records: the

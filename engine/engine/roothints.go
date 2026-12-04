@@ -29,3 +29,15 @@ var RootHints = []RootServer{
 	{"l.root-servers.net", "199.7.83.42", "2001:500:9f::42"},
 	{"m.root-servers.net", "202.12.27.33", "2001:dc3::35"},
 }
+
+// RootAnchorsVersion says which copy of IANA's trust anchor file the list
+// below was taken from.
+const RootAnchorsVersion = "IANA root-anchors.xml, read 4 December 2026 (key tags 20326 and 38696)"
+
+// RootAnchors are the digests of the root zone's key-signing keys, as IANA
+// publishes them. DNSSEC validation starts here: a chain is only valid if it
+// leads back to one of these. Key 19036 was retired in 2019 and is left out.
+var RootAnchors = []string{
+	". 0 IN DS 20326 8 2 E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D",
+	". 0 IN DS 38696 8 2 683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16",
+}

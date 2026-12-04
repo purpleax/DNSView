@@ -37,7 +37,7 @@ input[type=text]:focus, select:focus, button:focus-visible { outline: 2px solid 
 .primary { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 7px; height: 32px; padding: 0 18px; font-weight: 600; cursor: pointer; }
 .primary:disabled, select:disabled, input:disabled { opacity: .5; cursor: default; }
 .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
-nav { display: flex; gap: 2px; margin-top: 10px; align-items: flex-end; }
+nav { display: flex; gap: 2px; margin-top: 10px; align-items: flex-end; flex-wrap: wrap; }
 nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--muted); }
 nav button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 nav .spacer { flex: 1; }
@@ -121,7 +121,21 @@ td.nowrap { white-space: nowrap; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .cols .card h3 { margin-bottom: 4px; }
 .card li.only { color: var(--warn); font-weight: 700; }
+.tally { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+td .rec .pill { margin: 2px 6px 0 0; }
+.treebox { margin-bottom: 14px; } .treebox .note { margin-bottom: 8px; }
+pre.raw.flat { border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; }
+ul.tree, ul.tree ul { list-style: none; margin: 0; padding: 0; }
+ul.tree ul { margin-left: 9px; padding-left: 16px; border-left: 1px solid var(--line); }
+ul.tree li { display: block; font-family: inherit; font-size: 13px; padding: 4px 0 0; }
+ul.tree li > code { font: 12.5px var(--mono); margin-right: 8px; overflow-wrap: anywhere; }
+ul.tree li > .pill { margin-right: 8px; }
+ul.tree li.off > code { text-decoration: line-through; color: var(--muted); }
+ul.tree li.bad > code { color: var(--bad); font-weight: 700; }
+ul.tree .why { display: block; color: var(--bad); font-size: 12.5px; }
+.formrow.tight { padding: 0; }
 details.all { margin-top: 6px; } details.all > summary { cursor: pointer; color: var(--accent); margin-bottom: 12px; }
+.zonecol { min-width: 11rem; }
 </style>
 </head>
 <body>
@@ -142,6 +156,9 @@ details.all { margin-top: 6px; } details.all > summary { cursor: pointer; color:
     <button role="tab" data-tab="compare" aria-selected="false">Compare</button>
     <button role="tab" data-tab="trace" aria-selected="false">Trace</button>
     <button role="tab" data-tab="propagation" aria-selected="false">Propagation</button>
+    <button role="tab" data-tab="dnssec" aria-selected="false">DNSSEC</button>
+    <button role="tab" data-tab="health" aria-selected="false">Health</button>
+    <button role="tab" data-tab="email" aria-selected="false">Email</button>
     <button role="tab" data-tab="system" aria-selected="false">This Mac</button>
     <span class="spacer"></span>
     <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
@@ -155,6 +172,9 @@ details.all { margin-top: 6px; } details.all > summary { cursor: pointer; color:
   <section id="compare" class="hidden"></section>
   <section id="trace" class="hidden"></section>
   <section id="propagation" class="hidden"></section>
+  <section id="dnssec" class="hidden"></section>
+  <section id="health" class="hidden"></section>
+  <section id="email" class="hidden"></section>
   <section id="system" class="hidden"></section>
   <section id="settings" class="hidden"></section>
   <section id="log" class="hidden"></section>
@@ -197,11 +217,12 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "trace", "propagation", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "system", "settings", "log"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
-  overview: null, lookup: null, compare: null, trace: null, propagation: null, system: null,
+  overview: null, lookup: null, compare: null, trace: null, propagation: null, dnssec: null, health: null, email: null, system: null,
+  summary: null, selector: "",
   profiles: [], compareSet: null, draft: null, saved: false,
 };
 
@@ -279,6 +300,10 @@ function updateHint() {
   if (state.tab === "compare") text = "Compare sends the name to every resolver ticked below.";
   else if (state.tab === "trace") text = "Trace asks the system resolver for the root servers, then sends the name to one nameserver of each zone on the way down, and to every nameserver of the last zone.";
   else if (state.tab === "propagation") text = "Propagation follows the delegations as Trace does, then sends the name to every nameserver of its zone.";
+  else if (state.tab === "dnssec") text = "DNSSEC follows the delegations as Trace does and asks the nameservers of each zone on the way for its keys and signatures.";
+  else if (state.tab === "health") text = "Health sends the name to the nameservers of its zone, and looks up the hosts its records point at through the system resolver.";
+  else if (state.tab === "email") text = "Email looks up the domain's mail records through the system resolver, including the domains its SPF record includes.";
+  else if (state.tab === "overview") text = "Overview sends the name to the resolver chosen here, then runs the DNSSEC, Health and Email checks, which also send it to the root servers, the nameservers of its zone and the system resolver.";
   else if (state.tab === "system") text = "Enter a name and press Run to see which of this Mac's resolvers it would use. Nothing is sent.";
   else if (p && p.operator) text = "The name you look up is sent to " + p.operator + ", a public resolver run by a third party.";
   else if ($("resolver").value === "CUSTOM") text = "The name you look up is sent to the address you enter. Use a scheme for other transports: tcp://, tls://, quic://, or a DNS over HTTPS address.";
@@ -348,9 +373,62 @@ async function run() {
     const pick = selectedTypes();
     return runFeature(state.tab, "/api/" + state.tab, { name, type: pick.all ? "A" : pick.types[0] });
   }
-  const tab = state.tab === "overview" ? "overview" : "lookup";
-  const pick = tab === "overview" ? { all: true, types: [] } : selectedTypes();
-  return runFeature(tab, "/api/lookup", { name, types: pick.types, all: pick.all, ...resolverChoice() });
+  if (state.tab === "dnssec") {
+    const pick = selectedTypes();
+    return runFeature("dnssec", "/api/dnssec", { name, type: pick.all ? "A" : pick.types[0] });
+  }
+  if (state.tab === "health") return runFeature("health", "/api/health", { name });
+  if (state.tab === "email") return runFeature("email", "/api/email", { name, selectors: selectorList() });
+  if (state.tab === "lookup") {
+    const pick = selectedTypes();
+    return runFeature("lookup", "/api/lookup", { name, types: pick.types, all: pick.all, ...resolverChoice() });
+  }
+  // Overview: the common lookups first, then the three checks side by side.
+  state.summary = null;
+  await runFeature("overview", "/api/lookup", { name, types: [], all: true, ...resolverChoice() });
+  if (!state.overview) return;
+  setRunning(true);
+  state.summary = {};
+  try {
+    await Promise.all([
+      runCheck("dnssec", { name, type: "A" }),
+      runCheck("health", { name }),
+      runCheck("email", { name, selectors: [] }),
+    ]);
+  } finally {
+    setRunning(false);
+  }
+}
+
+function selectorList() { return state.selector.split(/[\s,]+/).filter(Boolean); }
+
+function setRunning(on) {
+  state.running = on;
+  $("run").disabled = on;
+  $("run").textContent = on ? "Running…" : "Run";
+}
+
+// runCheck runs one check for the Overview summary. Its result also fills
+// that check's own tab, so the summary's link opens the full report.
+async function runCheck(tab, req) {
+  const live = { target: req.name, queries: [], findings: [], pending: true };
+  state[tab] = live;
+  state.summary[tab] = { pending: true };
+  render();
+  try {
+    const { run_id } = await apiJSON("/api/" + tab, { method: "POST", body: JSON.stringify(req) });
+    await streamRun(run_id, (name, data) => {
+      if (name === "query") live.queries.push(data);
+      else if (name === "result") state[tab] = data;
+      else if (name === "error") throw new Error(data.error);
+    });
+    if (state[tab] === live) throw new Error("The run ended without a result.");
+    state.summary[tab] = { done: true };
+  } catch (e) {
+    state[tab] = null;
+    state.summary[tab] = { error: e.message };
+  }
+  render();
 }
 
 function status(q) {
@@ -390,6 +468,7 @@ function renderOverview() {
     return;
   }
   root.append(summaryLine(res));
+  if (state.summary) root.append(renderSummary());
   const grid = h("div", { class: "grid" });
   for (const q of res.queries) {
     const st = status(q);
@@ -407,6 +486,40 @@ function renderOverview() {
     grid.append(card);
   }
   root.append(grid);
+}
+
+const SEV = { error: 0, warn: 1, info: 2, ok: 3 };
+const SEV_LABEL = { ok: "OK", info: "Note", warn: "Warning", error: "Problem" };
+const SEV_CLS = { ok: "ok", info: "idle", warn: "warn", error: "bad" };
+
+// counts says how many findings there are of each severity, worst first.
+function counts(findings) {
+  const n = { error: 0, warn: 0, info: 0, ok: 0 };
+  for (const f of findings) n[f.severity] = (n[f.severity] || 0) + 1;
+  const word = { error: ["problem", "problems"], warn: ["warning", "warnings"], info: ["note", "notes"], ok: ["OK", "OK"] };
+  return ["error", "warn", "info", "ok"].filter(k => n[k]).map(k => h("span", { class: "pill " + SEV_CLS[k] }, n[k] + " " + word[k][n[k] === 1 ? 0 : 1]));
+}
+
+// renderSummary is the Overview's health summary: one line per check, with
+// the finding that matters most and a link to the check's own tab.
+function renderSummary() {
+  const box = h("div", { class: "query" });
+  const tbody = h("tbody", {});
+  for (const [tab, title] of [["dnssec", "DNSSEC"], ["health", "Zone health"], ["email", "Email"]]) {
+    const st = state.summary[tab], res = state[tab];
+    let pill, text, open = null;
+    if (!st || st.pending) { pill = h("span", { class: "pill idle" }, "Checking…"); text = ""; }
+    else if (st.error) { pill = h("span", { class: "pill idle" }, "Not run"); text = st.error; }
+    else {
+      const worst = [...res.findings].sort((a, b) => SEV[a.severity] - SEV[b.severity])[0];
+      pill = h("span", { class: "pill " + SEV_CLS[worst.severity] }, SEV_LABEL[worst.severity]);
+      text = [h("span", { class: "rec" }, worst.title), h("span", { class: "rec" }, counts(res.findings))];
+      open = h("button", { class: "mini", type: "button", onclick: () => switchTab(tab) }, "Open " + title);
+    }
+    tbody.append(h("tr", {}, h("td", { class: "plain" }, h("b", {}, title)), h("td", {}, pill), h("td", { class: "plain data" }, text), h("td", { class: "act" }, open)));
+  }
+  box.append(h("table", {}, tbody));
+  return h("div", {}, h("h2", {}, "Health summary"), box, h("h2", {}, "Records"));
 }
 
 function rrLine(r) { return [r.name, r.ttl, r.class, r.type, r.data].join("\t"); }
@@ -509,12 +622,14 @@ async function renderLog() {
   root.append(h("div", { class: "query" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Time"), h("th", {}, "Destination"), h("th", {}, "Transport"), h("th", {}, "Question"))), tbody)));
 }
 
+// renderFindings is the one renderer every check's findings go through:
+// a count by severity, then each finding with its evidence underneath.
 function renderFindings(findings, root) {
-  const label = { ok: "OK", info: "Note", warn: "Warning", error: "Problem" };
-  const cls = { ok: "ok", info: "idle", warn: "warn", error: "bad" };
-  for (const f of findings || []) {
+  findings = findings || [];
+  if (findings.length > 1) root.append(h("p", { class: "tally" }, counts(findings)));
+  for (const f of findings) {
     root.append(h("div", { class: "finding " + f.severity },
-      h("h4", {}, h("span", { class: "pill " + (cls[f.severity] || "idle") }, label[f.severity] || f.severity), f.title),
+      h("h4", {}, h("span", { class: "pill " + (SEV_CLS[f.severity] || "idle") }, SEV_LABEL[f.severity] || f.severity), f.title),
       h("p", {}, f.explanation),
       f.evidence && Object.keys(f.evidence).length ? h("details", {}, h("summary", {}, "Evidence"), h("pre", {}, JSON.stringify(f.evidence, null, 2))) : null));
   }
@@ -606,6 +721,112 @@ function renderTrace() {
       tableBox(["Nameserver", "Server", "Status", "Time", "Detail", ""], checks));
   }
   if (!res.pending) root.append(allQueries(res));
+}
+
+function renderDNSSEC() {
+  const root = $("dnssec");
+  root.replaceChildren();
+  const res = state.dnssec;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name and press Run to check its DNSSEC signatures link by link, from the root's keys down to the answer."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  renderFindings(res.findings, root);
+  const chain = (res.findings[0] && res.findings[0].evidence && res.findings[0].evidence.chain) || [];
+  if (chain.length) {
+    const pill = { secure: ["ok", "Valid"], unsigned: ["idle", "Unsigned"], broken: ["bad", "Broken"] };
+    const tbody = h("tbody", {});
+    for (const l of chain) {
+      const p = pill[l.status] || ["idle", l.status];
+      const ds = (l.ds || []).map(d => h("span", { class: "rec" + (d.matches_key ? "" : " note0") }, "key " + d.key_tag + ", " + d.algorithm + ", " + d.digest + (d.matches_key ? "" : " (no matching key)")));
+      const keys = (l.keys || []).map(k => h("span", { class: "rec" }, k.key_tag + " " + (k.role ? k.role.replace(/^.*\((.*)\)$/, "$1") : "") + ", " + k.algorithm + (k.matches_ds ? " (matches DS)" : "")));
+      const sigs = (l.signatures || []).map(g => h("span", { class: "rec" + (g.valid ? "" : " diff") }, g.covers + " by key " + g.key_tag + (g.valid ? ", expires " + g.expires : ": " + g.problem)));
+      const notes = [l.no_ds_proof ? h("span", { class: "rec note0" }, "No DS record: " + l.no_ds_proof) : null, l.problem ? h("span", { class: "rec diff" }, l.problem) : null];
+      tbody.append(h("tr", { class: l.status === "broken" ? "failed" : "" },
+        h("td", { class: "zonecol" }, l.answer ? "Answer: " + l.answer : l.zone, l.vouched_for_by ? h("span", { class: "rec note0" }, "vouched for by " + l.vouched_for_by) : null),
+        h("td", {}, h("span", { class: "pill " + p[0] }, p[1])),
+        h("td", {}, ds.length ? ds : "–"), h("td", {}, keys.length ? keys : "–"), h("td", { class: "data" }, sigs, notes)));
+    }
+    root.append(h("h2", {}, "Chain of trust"), tableBox(["Zone", "Status", "DS record in the parent", "Keys in the zone", "Signatures"], tbody));
+  }
+  root.append(allQueries(res));
+}
+
+function renderHealth() {
+  const root = $("health");
+  root.replaceChildren();
+  const res = state.health;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name and press Run to check its zone: nameservers, SOA values, and records that are known to cause trouble."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  renderFindings(res.findings, root);
+  const over = (res.findings.find(f => f.evidence && f.evidence.servers) || {}).evidence;
+  if (over) {
+    const mark = v => h("span", { class: "pill " + (v === "ok" ? "ok" : v === "failed" ? "bad" : "idle") }, v === "ok" ? "Answers" : v === "failed" ? "No answer" : "Not tested");
+    const tbody = h("tbody", {});
+    for (const r of over.servers) {
+      tbody.append(h("tr", { class: r.udp !== "ok" || r.tcp === "failed" ? "failed" : "" },
+        h("td", { class: "plain" }, r.nameserver), h("td", {}, r.server || "–"), h("td", {}, mark(r.udp)), h("td", {}, mark(r.tcp)),
+        h("td", {}, r.serial || "–"), h("td", { class: "nowrap" }, r.rtt_ms !== undefined ? r.rtt_ms + " ms" : "–"), h("td", { class: "data" }, r.why || "")));
+    }
+    root.append(h("h2", {}, "Nameservers of " + over.zone), tableBox(["Nameserver", "Server", "UDP", "TCP", "SOA serial", "Time", "Detail"], tbody));
+  }
+  root.append(allQueries(res));
+}
+
+// spfTree draws SPF terms as a nested list, with what each one costs.
+function spfTree(nodes) {
+  return h("ul", { class: "tree" }, nodes.map(n => h("li", { class: n.problem ? "bad" : n.ignored ? "off" : "" },
+    h("code", {}, n.term),
+    n.total > 0 ? h("span", { class: "pill idle" }, n.total > n.lookups ? n.total + " lookups in all" : n.lookups === 1 ? "1 lookup" : n.lookups + " lookups") : null,
+    h("span", { class: "note0" }, n.meaning),
+    n.problem ? h("span", { class: "why" }, n.problem) : null,
+    n.children ? spfTree(n.children) : null)));
+}
+
+function renderEmail() {
+  const root = $("email");
+  root.replaceChildren();
+  const input = h("input", { type: "text", placeholder: "DKIM selector, such as google or selector1", "aria-label": "DKIM selector", spellcheck: "false",
+    oninput: () => { state.selector = input.value; },
+    onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
+  input.value = state.selector;
+  root.append(h("div", { class: "set" }, h("div", { class: "formrow tight" }, h("label", {}, "DKIM selector"), input),
+    h("p", { class: "hint" }, "DKIM keys can only be fetched by selector name. Leave this empty to try the common ones; separate several with commas.")));
+  const res = state.email;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a domain and press Run to read its SPF, DKIM, DMARC, MTA-STS and BIMI records."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  renderFindings(res.findings, root);
+  const spf = (res.findings.find(f => f.evidence && f.evidence.tree) || {}).evidence;
+  if (spf) {
+    const over = spf.lookups > spf.limit;
+    const copy = h("button", { class: "mini", type: "button", onclick: () => copyText(spf.record, copy) }, "Copy record");
+    root.append(h("h2", {}, "SPF record, term by term"),
+      h("div", { class: "card treebox" },
+        h("p", { class: "note" }, h("span", { class: "pill " + (over ? "bad" : "ok") }, spf.lookups + " of " + spf.limit + " DNS lookups"), " ", copy),
+        h("pre", { class: "raw flat" }, spf.record), spfTree(spf.tree)));
+  }
+  const dkim = (res.findings.find(f => f.evidence && f.evidence.selectors) || {}).evidence;
+  if (dkim) {
+    const tbody = h("tbody", {});
+    for (const r of dkim.selectors) {
+      const { raw, toggle } = rawToggle({ raw: r.record || "No record at " + r.name }, 5);
+      tbody.append(h("tr", {}, h("td", {}, r.selector), h("td", {}, r.name),
+        h("td", {}, h("span", { class: "pill " + (r.status === "found" ? "ok" : r.status === "failed" ? "bad" : "idle") }, r.status === "found" ? "Found" : r.status === "failed" ? "Failed" : "No record")),
+        h("td", { class: "data" }, r.key || r.why || "–"), h("td", { class: "act" }, r.record ? toggle : null)), raw);
+    }
+    root.append(h("h2", {}, "DKIM selectors tried"), tableBox(["Selector", "Name looked up", "Result", "Key", ""], tbody));
+  }
+  root.append(allQueries(res));
 }
 
 function mostCommon(values) {
@@ -813,7 +1034,7 @@ async function saveProfiles() {
 }
 
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
 }
 
 function switchTab(tab) {
@@ -823,8 +1044,8 @@ function switchTab(tab) {
   // The type picker applies to Lookup, Compare, Trace and Propagation;
   // Overview always runs the common set. The resolver picker applies to
   // Overview and Lookup.
-  const noResolver = tab === "compare" || tab === "system" || tab === "trace" || tab === "propagation";
-  const typed = tab === "lookup" || tab === "compare" || tab === "trace" || tab === "propagation" || tab === "settings" || tab === "log";
+  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email"].includes(tab);
+  const typed = ["lookup", "compare", "trace", "propagation", "dnssec", "settings", "log"].includes(tab);
   $("type").disabled = !typed;
   $("typenum").disabled = !typed;
   $("resolver").disabled = noResolver;

@@ -447,3 +447,94 @@ func TestPropagationCommand(t *testing.T) {
 		t.Errorf("bad name: code %d", code)
 	}
 }
+
+func TestDNSSECCommand(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	opts := treeOptions(h)
+	opts.TrustAnchors = h.SignAll(t)
+	var out, errb bytes.Buffer
+	if code := dnssec([]string{"example.test"}, &out, &errb, opts); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d stderr %q\n%s", code, errb.String(), out.String())
+	}
+	for _, want := range []string{
+		".  SECURE", "test  SECURE", "example.test  SECURE", "answer: example.test A  SECURE",
+		"vouched for by: the trust anchors built into dnsview",
+		"ECDSAP256SHA256 (13)", "(matches)", "over example.test DNSKEY by key", "valid",
+		"OK  example.test A is signed and validates from the root",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+	// A broken chain names the link and exits 1.
+	h.TLD.Set("example.test", "example.test. 300 IN DS 4242 13 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF")
+	out.Reset()
+	if code := dnssec([]string{"example.test"}, &out, &errb, opts); code != 1 {
+		t.Errorf("broken chain: code %d", code)
+	}
+	for _, want := range []string{"example.test  BROKEN", "ERROR  DNSSEC validation fails: the DS for example.test matches no DNSKEY in the zone"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	code := dnssec([]string{"example.test", "--json"}, &out, &errb, opts)
+	var res engine.Result
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 1 || res.Feature != "dnssec" {
+		t.Fatalf("json: code %d, %v", code, err)
+	}
+	if code := dnssec([]string{"bad name"}, &out, &errb, opts); code != 2 {
+		t.Errorf("bad name: code %d", code)
+	}
+}
+
+func TestHealthAndEmailCommands(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	h.NS1.Set("example.test", "example.test. 300 IN CNAME site.hosting.test.")
+	h.NS2.Set("example.test", "example.test. 300 IN CNAME site.hosting.test.")
+	h.NS2.SetRefuseTCP(true)
+	var out, errb bytes.Buffer
+	if code := health([]string{"example.test"}, &out, &errb, treeOptions(h)); code != 1 || errb.Len() != 0 {
+		t.Fatalf("code %d stderr %q\n%s", code, errb.String(), out.String())
+	}
+	for _, want := range []string{
+		"Nameservers of example.test",
+		"ns1.example.test  198.51.100.11:53  ok   ok      2026120401",
+		"!   ns2.example.test  198.51.100.12:53  ok   failed  2026120401",
+		"ERROR  example.test has a CNAME record at the top of the zone",
+		"WARN  ns2.example.test does not answer over TCP",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+
+	h.Resolver.Set("example.test", `example.test. 300 IN TXT "v=spf1 mx include:_spf.example.test -all"`)
+	h.Resolver.Set("_spf.example.test", `_spf.example.test. 300 IN TXT "v=spf1 a ip4:192.0.2.0/24 -all"`)
+	h.Resolver.Set("_dmarc.example.test", `_dmarc.example.test. 300 IN TXT "v=DMARC1; p=reject; rua=mailto:d@example.test"`)
+	out.Reset()
+	if code := email([]string{"example.test", "-s", "mysel"}, &out, &errb, treeOptions(h)); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d stderr %q\n%s", code, errb.String(), out.String())
+	}
+	for _, want := range []string{
+		"SPF  v=spf1 mx include:_spf.example.test -all",
+		"    include:_spf.example.test   [1 lookup, 2 with what it includes]",
+		"        a   [1 lookup]",
+		"    total: 3 of 10 DNS lookups",
+		"OK  SPF is valid and uses 3 of 10 DNS lookups",
+		"WARN  No DKIM key found for selector mysel",
+		"OK  DMARC tells receivers to reject mail that fails",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+	for _, bad := range [][]string{{}, {"192.0.2.1"}, {"example.test", "-s", "no!good"}, {"a.test", "b.test"}} {
+		if code := email(bad, &out, &errb, treeOptions(h)); code != 2 {
+			t.Errorf("email %v: code %d", bad, code)
+		}
+	}
+	if code := health([]string{"a.test", "b.test"}, &out, &errb, treeOptions(h)); code != 2 {
+		t.Errorf("health with two names: code %d", code)
+	}
+}

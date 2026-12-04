@@ -2,7 +2,11 @@
 // returns structured results. It holds no UI or storage code.
 package engine
 
-import "time"
+import (
+	"time"
+
+	"codeberg.org/miekg/dns"
+)
 
 // Result is the shape every feature returns, as fixed in SPEC.md (Interfaces).
 type Result struct {
@@ -55,7 +59,14 @@ type Query struct {
 	// or "filtered", so a UI can highlight it without re-deriving the logic.
 	Tags []string `json:"tags,omitempty"`
 	Raw  string   `json:"raw"`
+
+	msg *dns.Msg
 }
+
+// Message returns the parsed response, for checks that need more than the
+// text of each record, such as verifying signatures. It is nil when there
+// was no response.
+func (q Query) Message() *dns.Msg { return q.msg }
 
 // Record is one resource record from a response.
 type Record struct {

@@ -24,6 +24,9 @@ Usage:
   dnsview compare <name-or-ip> [flags]  ask several resolvers and show differences
   dnsview trace <name-or-ip> [flags]    follow the delegations from the root
   dnsview propagation <name-or-ip> [flags]  compare the zone's own nameservers
+  dnsview dnssec <name-or-ip> [flags]   validate the DNSSEC chain from the root
+  dnsview health <name>                 check the zone's nameservers and records
+  dnsview email <domain> [flags]        explain SPF, DKIM, DMARC, MTA-STS and BIMI
   dnsview system [name]                 this Mac's resolvers; which one a name would use
   dnsview profiles                      list the built-in resolvers
   dnsview serve                         run the local API for the app
@@ -44,7 +47,12 @@ Compare flags:
                       (default: system, authoritative, google, quad9, opendns)
       --json          print the same JSON the API returns
 
-Trace and propagation flags:
+Email flags:
+  -s, --selector NAME DKIM selector to look up; repeat or separate with commas
+                      (default: the common selector names)
+      --json          print the same JSON the API returns
+
+Health takes --json only. Trace, propagation and dnssec flags:
   -t, --type TYPE     one record type (default A)
       --json          print the same JSON the API returns
 
@@ -84,6 +92,12 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return trace(args[1:], stdout, stderr, engine.Options{})
 	case "propagation":
 		return propagation(args[1:], stdout, stderr, engine.Options{})
+	case "dnssec":
+		return dnssec(args[1:], stdout, stderr, engine.Options{})
+	case "health":
+		return health(args[1:], stdout, stderr, engine.Options{})
+	case "email":
+		return email(args[1:], stdout, stderr, engine.Options{})
 	case "system":
 		return system(args[1:], stdout, stderr)
 	case "profiles":

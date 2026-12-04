@@ -44,6 +44,9 @@ type Options struct {
 	// still show the address asked for. Used by tests, so a made-up public
 	// address in a referral can lead to a server on 127.0.0.1.
 	AddrMap func(addr string) string
+	// TrustAnchors overrides the DS records DNSSEC validation starts from.
+	// Empty means RootAnchors. Used by tests, whose root has its own key.
+	TrustAnchors []string
 }
 
 // Engine sends DNS queries. It is safe for concurrent use.
@@ -56,6 +59,7 @@ type Engine struct {
 	roots   *x509.CertPool
 	dnsPort string
 	addrMap func(string) string
+	anchors []string
 }
 
 // New returns an Engine.
@@ -87,11 +91,21 @@ func New(o Options) *Engine {
 		roots:   o.RootCAs,
 		dnsPort: o.DNSPort,
 		addrMap: o.AddrMap,
+		anchors: o.TrustAnchors,
 	}
 }
 
 // Log returns the engine's request log.
 func (e *Engine) Log() *RequestLog { return e.log }
+
+// TrustAnchors returns the DS records of the root keys DNSSEC validation
+// trusts, one per line.
+func (e *Engine) TrustAnchors() []string {
+	if len(e.anchors) > 0 {
+		return e.anchors
+	}
+	return RootAnchors
+}
 
 // DNSPort is the port used for servers found by name; "53" outside tests.
 func (e *Engine) DNSPort() string { return e.dnsPort }
@@ -292,6 +306,7 @@ func fill(q *Query, r *dns.Msg, rtt time.Duration) {
 	q.Authority = records(r.Ns)
 	q.Additional = records(r.Extra)
 	q.Raw = rawText(r, rtt, q.Server, q.Transport, q.Size)
+	q.msg = r
 }
 
 func rcodeName(rc uint16) string {

@@ -677,3 +677,84 @@ func TestTraceAndPropagationRejectBadInput(t *testing.T) {
 		t.Errorf("rejected requests sent %d queries", n)
 	}
 }
+
+func TestDNSSECEndpoint(t *testing.T) {
+	tree := testdns.NewHierarchy(t)
+	anchors := tree.SignAll(t)
+	eng := engine.New(engine.Options{Timeout: 300 * time.Millisecond, Retries: -1,
+		SystemServers: []string{tree.Resolver.Addr}, AddrMap: tree.AddrMap, TrustAnchors: anchors})
+	ln, err := api.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	srv := &http.Server{Handler: api.New(eng, token, port, "test").Handler()}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	h := &harness{base: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, dns: tree.Resolver, eng: eng}
+
+	res := h.result(t, "/api/dnssec", `{"name":"example.test","type":"A"}`)
+	if res.Feature != "dnssec" || res.Findings[0].Severity != "ok" || !strings.Contains(res.Findings[0].Title, "validates from the root") {
+		t.Fatalf("%+v", res.Findings)
+	}
+	if chain, _ := res.Findings[0].Evidence["chain"].([]any); len(chain) != 4 {
+		t.Errorf("chain: %v", res.Findings[0].Evidence["chain"])
+	}
+	tree.NS1.Break(testdns.BreakExpired, true)
+	tree.NS2.Break(testdns.BreakExpired, true)
+	res = h.result(t, "/api/dnssec", `{"name":"example.test"}`)
+	if f := res.Findings[0]; f.Severity != "error" || !strings.Contains(f.Title, "the A record set of example.test is not validly signed") {
+		t.Errorf("broken: %+v", f)
+	}
+}
+
+func TestHealthAndEmailEndpoints(t *testing.T) {
+	h, tree := startTree(t)
+	tree.NS1.Set("www.example.test", "www.example.test. 300 IN CNAME gone.hosting.test.")
+	tree.NS2.Set("www.example.test", "www.example.test. 300 IN CNAME gone.hosting.test.")
+	res := h.result(t, "/api/health", `{"name":"example.test"}`)
+	found := false
+	for _, f := range res.Findings {
+		found = found || (f.Severity == "error" && strings.HasPrefix(f.Title, "www.example.test is a dangling alias"))
+	}
+	if res.Feature != "health" || !found {
+		t.Errorf("health: %+v", res.Findings)
+	}
+	// The engine's own status still answers on GET at the same path.
+	if r, out := h.do(t, "GET", "/api/health", "", auth); r.StatusCode != 200 || !strings.Contains(out, "version") {
+		t.Errorf("GET /api/health: %d %s", r.StatusCode, out)
+	}
+
+	tree.Resolver.Set("example.test", `example.test. 300 IN TXT "v=spf1 mx include:_spf.example.test -all"`)
+	tree.Resolver.Set("_spf.example.test", `_spf.example.test. 300 IN TXT "v=spf1 a ip4:192.0.2.0/24 -all"`)
+	res = h.result(t, "/api/email", `{"name":"example.test","selectors":["mysel"]}`)
+	var spf, dkim bool
+	for _, f := range res.Findings {
+		spf = spf || f.Title == "SPF is valid and uses 3 of 10 DNS lookups"
+		dkim = dkim || f.Title == "No DKIM key found for selector mysel"
+	}
+	if res.Feature != "email" || !spf || !dkim {
+		t.Errorf("email: %+v", res.Findings)
+	}
+}
+
+func TestValidationEndpointsRejectBadInput(t *testing.T) {
+	h, _ := startTree(t)
+	for path, bodies := range map[string][]string{
+		"/api/dnssec": {`{"name":""}`, `{"name":"bad name"}`, `{"name":"example.test","type":"AXFR"}`, `not json`},
+		"/api/health": {`{"name":""}`, `{"name":"bad name"}`, `{"name":"example.test","type":"A"}`},
+		"/api/email":  {`{"name":""}`, `{"name":"192.0.2.1"}`, `{"name":"example.test","selectors":["no!good"]}`, `{"name":"example.test","selectors":"s1"}`},
+	} {
+		for _, body := range bodies {
+			if res, out := h.do(t, "POST", path, body, auth, jsonType); res.StatusCode != 400 {
+				t.Errorf("%s %s: status %d: %s", path, body, res.StatusCode, out)
+			}
+		}
+		if res, _ := h.do(t, "POST", path, `{"name":"example.test"}`, jsonType); res.StatusCode != 401 {
+			t.Errorf("%s without token: status %d", path, res.StatusCode)
+		}
+	}
+	if n := len(h.eng.Log().Entries()); n != 0 {
+		t.Errorf("rejected requests sent %d queries", n)
+	}
+}
