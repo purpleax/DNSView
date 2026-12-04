@@ -25,7 +25,14 @@ type Finding struct {
 
 // Query is one question sent to one server and what came back.
 type Query struct {
-	Server    string `json:"server"`
+	// Resolver is the name of the resolver profile the query went to, when
+	// the feature asks several, such as "Quad9" or "Authoritative: ns1.example.com".
+	Resolver string `json:"resolver,omitempty"`
+	Server   string `json:"server"`
+	// ServerName is the name the server's certificate was checked against,
+	// for the encrypted transports.
+	ServerName string `json:"server_name,omitempty"`
+	// Transport is "udp", "tcp", "dot", "doh" or "doq".
 	Transport string `json:"transport"`
 	Question  string `json:"question"`
 	Rcode     string `json:"rcode"`
@@ -44,7 +51,10 @@ type Query struct {
 	// and a TCP retry after truncation.
 	Attempts int    `json:"attempts"`
 	Error    string `json:"error,omitempty"`
-	Raw      string `json:"raw"`
+	// Tags mark what a check concluded about this query, such as "differs"
+	// or "filtered", so a UI can highlight it without re-deriving the logic.
+	Tags []string `json:"tags,omitempty"`
+	Raw  string   `json:"raw"`
 }
 
 // Record is one resource record from a response.

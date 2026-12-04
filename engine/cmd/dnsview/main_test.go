@@ -101,7 +101,14 @@ func TestErrorsAndExitCodes(t *testing.T) {
 		{"example.test", "--raw", "--json"},
 		{"bad name", "-s", srv.Addr},
 		{"example.test", "-t", "NOPE", "-s", srv.Addr},
-		{"example.test", "-s", "resolver.example"},
+		{"example.test", "-s", "bad resolver"},
+		{"example.test", "-s", "google", "--tcp"},
+		{"compare"},
+		{"compare", "example.test", "-r", "bad resolver"},
+		{"compare", "example.test", "-t", "A", "-t", "MX", "-r", srv.Addr},
+		{"compare", "bad name", "-r", srv.Addr},
+		{"system", "a.test", "b.test"},
+		{"profiles", "extra"},
 	} {
 		code, out, errb := cli(args...)
 		if code != 2 || errb == "" || out != "" {
@@ -309,5 +316,55 @@ func TestServeByHandPrintsAddress(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 200 {
 		t.Errorf("health with printed token: %d", res.StatusCode)
+	}
+}
+
+// compare asks each resolver given and marks the one that filters.
+func TestCompareCommand(t *testing.T) {
+	a, b := testdns.Start(t), testdns.Start(t)
+	filter := testdns.Start(t)
+	filter.Blackhole = true
+	code, out, errb := cli("compare", "example.test", "-r", a.Addr, "-r", "tcp://"+b.Addr, "-r", filter.Addr)
+	if code != 0 || errb != "" {
+		t.Fatalf("code %d stderr %q", code, errb)
+	}
+	for _, want := range []string{"example.test A across 3 resolvers", a.Addr, "tcp://" + b.Addr, "A 192.0.2.10", "A 0.0.0.0  [differs, filtered]", "WARN  " + filter.Addr + " looks filtered"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	code, out, _ = cli("compare", "example.test", "-t", "MX", "-r", a.Addr, "-r", b.Addr, "--json")
+	var res engine.Result
+	if err := json.Unmarshal([]byte(out), &res); err != nil || code != 0 {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if res.Feature != "compare" || len(res.Queries) != 2 || len(res.Findings) != 1 || res.Findings[0].Severity != "ok" {
+		t.Errorf("%+v", res)
+	}
+	// Every resolver failing exits 1.
+	if code, _, _ := cli("compare", "example.test", "-r", "tcp://"+testdns.Closed(t)); code != 1 {
+		t.Errorf("all failed: code %d", code)
+	}
+}
+
+func TestProfilesAndSystemCommands(t *testing.T) {
+	code, out, _ := cli("profiles")
+	if code != 0 {
+		t.Fatal(code)
+	}
+	for _, want := range []string{"quad9-doq", "dns.quad9.net", "8.8.8.8, 8.8.4.4", "opendns-dot", "this Mac's resolver", "not set"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("profiles output is missing %q:\n%s", want, out)
+		}
+	}
+	// system reads this Mac's configuration with scutil and sends nothing.
+	code, out, errb := cli("system", "www.example.test")
+	if code != 0 {
+		t.Fatalf("system: code %d %s", code, errb)
+	}
+	for _, want := range []string{"www.example.test", "USED FOR", "sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("system output is missing %q:\n%s", want, out)
+		}
 	}
 }

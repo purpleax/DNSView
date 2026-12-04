@@ -31,7 +31,8 @@ header { background: var(--panel); border-bottom: 1px solid var(--line); padding
 input[type=text], select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; height: 32px; }
 input[type=text]:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #name { flex: 1 1 260px; min-width: 180px; font-family: var(--mono); }
-#server { flex: 0 1 190px; font-family: var(--mono); }
+#resolver { flex: 0 1 200px; }
+#server { flex: 0 1 210px; font-family: var(--mono); }
 #typenum { width: 90px; }
 .primary { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 7px; height: 32px; padding: 0 18px; font-weight: 600; cursor: pointer; }
 .primary:disabled, select:disabled, input:disabled { opacity: .5; cursor: default; }
@@ -87,6 +88,34 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
 .tools .summary { margin: 0; }
 #log table td { font-size: 12px; }
 #log .tools p { margin: 0; color: var(--muted); }
+.finding { background: var(--panel); border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; }
+.finding.ok { border-left-color: var(--ok); } .finding.info { border-left-color: var(--idle); }
+.finding.warn { border-left-color: var(--warn); } .finding.error { border-left-color: var(--bad); }
+.finding h4 { margin: 0 0 3px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+.finding p { margin: 0; color: var(--muted); }
+.finding details { margin-top: 6px; } .finding summary { cursor: pointer; color: var(--accent); font-size: 12.5px; }
+.finding pre { margin: 6px 0 0; padding: 8px 10px; background: var(--code); border-radius: 6px; font: 12px/1.45 var(--mono); overflow-x: auto; }
+.set { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
+.set .chips { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.set label { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.set .hint { margin: 8px 0 0; }
+tr.differs td { background: var(--warn-bg); }
+tr.failed td { background: var(--bad-bg); }
+td .rec { display: block; } td .rec.diff { font-weight: 700; color: var(--warn); }
+td.plain, th.plain { font-family: inherit; font-size: 13px; }
+td .pill { margin-left: 6px; }
+h2 { font-size: 15px; margin: 22px 0 8px; } h2:first-child { margin-top: 0; }
+.note { color: var(--muted); margin: 0 0 12px; }
+.cmd { display: flex; gap: 10px; align-items: center; background: var(--code); border-radius: 8px; padding: 10px 14px; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.cmd span { flex: 1; }
+.formrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; }
+.formrow input[type=text] { flex: 1 1 150px; min-width: 120px; }
+td input[type=text], td select { height: 28px; width: 100%; min-width: 110px; }
+.secondary { background: none; border: 1px solid var(--line); border-radius: 7px; height: 32px; padding: 0 14px; cursor: pointer; }
+.saved { color: var(--ok); margin-left: 10px; }
+.formrow .spacer { flex: 1; }
+td.nowrap { white-space: nowrap; }
+#compare td.data { width: 38%; }
 </style>
 </head>
 <body>
@@ -96,18 +125,18 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
     <input type="text" id="name" placeholder="Name or IP address, such as example.com" aria-label="Name or IP address" spellcheck="false" autocapitalize="off" autofocus>
     <select id="type" aria-label="Record type"></select>
     <input type="text" id="typenum" class="hidden" placeholder="Type no." aria-label="Record type number" inputmode="numeric">
-    <input type="text" id="server" placeholder="System resolver" aria-label="Resolver IP address" spellcheck="false">
-    <select id="transport" aria-label="Transport">
-      <option value="udp">UDP</option>
-      <option value="tcp">TCP</option>
-    </select>
+    <select id="resolver" aria-label="Resolver"></select>
+    <input type="text" id="server" class="hidden" placeholder="9.9.9.9 or tls://dns.quad9.net" aria-label="Custom resolver address" spellcheck="false">
     <button class="primary" id="run" type="submit">Run</button>
   </form>
-  <p class="hint">The name you look up is sent to the resolver shown here and nowhere else. Leave the resolver empty to use this Mac's own.</p>
+  <p class="hint" id="hint"></p>
   <nav role="tablist">
     <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
     <button role="tab" data-tab="lookup" aria-selected="false">Lookup</button>
+    <button role="tab" data-tab="compare" aria-selected="false">Compare</button>
+    <button role="tab" data-tab="system" aria-selected="false">This Mac</button>
     <span class="spacer"></span>
+    <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
     <button role="tab" data-tab="log" aria-selected="false">Request log</button>
   </nav>
 </header>
@@ -115,11 +144,15 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
   <div id="banner" class="banner hidden" role="alert"></div>
   <section id="overview"></section>
   <section id="lookup" class="hidden"></section>
+  <section id="compare" class="hidden"></section>
+  <section id="system" class="hidden"></section>
+  <section id="settings" class="hidden"></section>
   <section id="log" class="hidden"></section>
 </main>
 
 <script nonce="__NONCE__">
 "use strict";
+
 
 const LISTED = ["A","AAAA","CNAME","MX","TXT","NS","SOA","CAA","SRV","PTR","HTTPS","SVCB","DS","DNSKEY","TLSA"];
 const $ = id => document.getElementById(id);
@@ -154,7 +187,13 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const state = { tab: "overview", view: "table", overview: null, lookup: null, running: false };
+const TABS = ["overview", "lookup", "compare", "system", "settings", "log"];
+const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
+const state = {
+  tab: "overview", view: "table", running: false,
+  overview: null, lookup: null, compare: null, system: null,
+  profiles: [], compareSet: null, draft: null, saved: false,
+};
 
 async function api(path, opts = {}) {
   const headers = { Authorization: "Bearer " + token };
@@ -214,26 +253,57 @@ function selectedTypes() {
   return { all: false, types: [v] };
 }
 
-async function runLookup() {
-  if (state.running) return;
-  const tab = state.tab === "log" ? "lookup" : state.tab;
-  const pick = tab === "overview" ? { all: true, types: [] } : selectedTypes();
-  const req = {
-    name: $("name").value.trim(),
-    types: pick.types,
-    all: pick.all,
-    server: $("server").value.trim(),
-    transport: $("transport").value,
-  };
+function usable(p) { return p.kind !== "server" || p.addresses.length > 0; }
+
+// resolverChoice is what the input bar's resolver picker adds to a lookup.
+function resolverChoice() {
+  const v = $("resolver").value;
+  if (v === "CUSTOM") return { server: $("server").value.trim() };
+  if (v === "system") return {};
+  return { profile: v };
+}
+
+function updateHint() {
+  const p = state.profiles.find(x => x.id === $("resolver").value);
+  let text = "The name you look up is sent to the resolver chosen here and nowhere else.";
+  if (state.tab === "compare") text = "Compare sends the name to every resolver ticked below.";
+  else if (state.tab === "system") text = "Enter a name and press Run to see which of this Mac's resolvers it would use. Nothing is sent.";
+  else if (p && p.operator) text = "The name you look up is sent to " + p.operator + ", a public resolver run by a third party.";
+  else if ($("resolver").value === "CUSTOM") text = "The name you look up is sent to the address you enter. Use a scheme for other transports: tcp://, tls://, quic://, or a DNS over HTTPS address.";
+  $("hint").textContent = text;
+}
+
+function fillResolverPicker() {
+  const sel = $("resolver"), keep = sel.value;
+  sel.replaceChildren();
+  for (const p of state.profiles) {
+    if (p.kind === "authoritative" || !usable(p)) continue;
+    sel.append(h("option", { value: p.id }, p.kind === "system" ? "System resolver" : p.name));
+  }
+  sel.append(h("option", { value: "CUSTOM" }, "Custom address…"));
+  sel.value = [...sel.options].some(o => o.value === keep) ? keep : "system";
+  $("server").classList.toggle("hidden", sel.value !== "CUSTOM");
+}
+
+async function loadProfiles() {
+  state.profiles = (await apiJSON("/api/profiles")).profiles;
+  if (!state.compareSet) state.compareSet = new Set(state.profiles.filter(p => p.default).map(p => p.id));
+  fillResolverPicker();
+  updateHint();
+}
+
+// runFeature posts a request, follows its event stream and keeps the tab's
+// result up to date as answers arrive.
+async function runFeature(tab, path, req) {
   showBanner("");
   state.running = true;
   $("run").disabled = true;
   $("run").textContent = "Running…";
-  const live = { target: req.name, queries: [], pending: true };
+  const live = { target: req.name, queries: [], findings: [], pending: true };
   state[tab] = live;
   switchTab(tab);
   try {
-    const { run_id } = await apiJSON("/api/" + "lookup", { method: "POST", body: JSON.stringify(req) });
+    const { run_id } = await apiJSON(path, { method: "POST", body: JSON.stringify(req) });
     await streamRun(run_id, (name, data) => {
       if (name === "query") { live.queries.push(data); render(); }
       else if (name === "result") { state[tab] = data; render(); }
@@ -249,6 +319,22 @@ async function runLookup() {
     $("run").disabled = false;
     $("run").textContent = "Run";
   }
+}
+
+async function run() {
+  if (state.running) return;
+  const name = $("name").value.trim();
+  if (state.tab === "system") { state.system = null; return renderSystem(name); }
+  if (state.tab === "compare") {
+    const pick = selectedTypes();
+    return runFeature("compare", "/api/compare", {
+      name, type: pick.all ? "A" : pick.types[0],
+      profiles: state.profiles.filter(p => state.compareSet.has(p.id) && usable(p)).map(p => p.id),
+    });
+  }
+  const tab = state.tab === "overview" ? "overview" : "lookup";
+  const pick = tab === "overview" ? { all: true, types: [] } : selectedTypes();
+  return runFeature(tab, "/api/lookup", { name, types: pick.types, all: pick.all, ...resolverChoice() });
 }
 
 function status(q) {
@@ -270,7 +356,8 @@ function emptyReason(q) {
 
 function summaryLine(res) {
   if (res.pending) return h("p", { class: "summary" }, "Running: ", h("b", {}, res.target), ", ", res.queries.length, " answered so far…");
-  const servers = [...new Set(res.queries.map(q => q.server))].join(", ");
+  const all = [...new Set(res.queries.map(q => q.server).filter(Boolean))];
+  const servers = all.length > 2 ? all.length + " servers" : all.join(", ");
   const failed = res.queries.filter(q => q.error).length;
   return h("p", { class: "summary" },
     h("b", {}, res.target), " · ", res.queries.length, res.queries.length === 1 ? " query" : " queries",
@@ -349,7 +436,7 @@ function renderQuery(q) {
   const fact = (k, v) => h("div", {}, h("dt", {}, k), h("dd", {}, v));
   box.append(h("dl", { class: "facts" },
     fact("Status", q.rcode), fact("Flags", q.flags.join(" ") || "none"), fact("Lowest TTL", minTTL),
-    fact("Time", q.rtt_ms + " ms"), fact("Server", q.server), fact("Transport", q.transport.toUpperCase()),
+    fact("Time", q.rtt_ms + " ms"), fact("Server", q.server + (q.server_name ? " as " + q.server_name : "")), fact("Transport", VIA[q.transport] || q.transport),
     fact("Size", q.size + " bytes"),
     fact("Truncated", q.truncated ? "yes over UDP; answer shown is the TCP retry" : "no")));
   if (state.view === "raw") {
@@ -401,41 +488,222 @@ async function renderLog() {
   const tbody = h("tbody", {});
   for (const e of entries.slice().reverse()) {
     tbody.append(h("tr", {}, h("td", {}, new Date(e.time).toLocaleTimeString([], { hour12: false }) + "." + String(new Date(e.time).getMilliseconds()).padStart(3, "0")),
-      h("td", {}, e.destination), h("td", {}, e.transport.toUpperCase()), h("td", { class: "data" }, e.question)));
+      h("td", {}, e.destination), h("td", {}, VIA[e.transport] || e.transport), h("td", { class: "data" }, e.question)));
   }
   root.append(h("div", { class: "query" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Time"), h("th", {}, "Destination"), h("th", {}, "Transport"), h("th", {}, "Question"))), tbody)));
 }
 
+function renderFindings(findings, root) {
+  const label = { ok: "OK", info: "Note", warn: "Warning", error: "Problem" };
+  const cls = { ok: "ok", info: "idle", warn: "warn", error: "bad" };
+  for (const f of findings || []) {
+    root.append(h("div", { class: "finding " + f.severity },
+      h("h4", {}, h("span", { class: "pill " + (cls[f.severity] || "idle") }, label[f.severity] || f.severity), f.title),
+      h("p", {}, f.explanation),
+      f.evidence && Object.keys(f.evidence).length ? h("details", {}, h("summary", {}, "Evidence"), h("pre", {}, JSON.stringify(f.evidence, null, 2))) : null));
+  }
+}
+
+function recKey(r) { return r.type + " " + r.data.toLowerCase(); }
+
+function renderCompare() {
+  const root = $("compare");
+  root.replaceChildren();
+  const chips = h("div", { class: "chips" });
+  for (const p of state.profiles) {
+    const box = h("input", { type: "checkbox", onchange: () => { box.checked ? state.compareSet.add(p.id) : state.compareSet.delete(p.id); } });
+    box.checked = state.compareSet.has(p.id) && usable(p);
+    box.disabled = !usable(p);
+    chips.append(h("label", { title: usable(p) ? "" : "Add an address in Settings to use this resolver" }, box, p.name + (usable(p) ? "" : " (not set)")));
+  }
+  const ops = [...new Set(state.profiles.filter(p => p.operator).map(p => p.operator))];
+  root.append(h("div", { class: "set" }, chips,
+    h("p", { class: "hint" }, "The name is sent to every resolver ticked. " + ops.join(", ") + " are public resolvers run by third parties.")));
+
+  const res = state.compare;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name, choose one record type and press Run to ask every ticked resolver at once."));
+    return;
+  }
+  root.append(summaryLine(res));
+  renderFindings(res.findings, root);
+  if (!res.queries.length) return;
+
+  // Records missing from the first untagged answer are marked in rows that differ.
+  const refQ = res.queries.find(q => !q.error && !(q.tags || []).length);
+  const ref = new Set(refQ ? refQ.answers.map(recKey) : []);
+  const tbody = h("tbody", {});
+  for (const q of res.queries) {
+    const tags = q.tags || [];
+    const st = status(q);
+    const pills = [];
+    if (tags.includes("filtered")) pills.push(h("span", { class: "pill warn" }, "Looks filtered"));
+    else if (tags.includes("differs")) pills.push(h("span", { class: "pill warn" }, "Differs"));
+    const raw = h("tr", { class: "rawrow hidden" }, h("td", { colspan: 7 }, q.raw || q.error));
+    const toggle = h("button", { class: "mini", type: "button", "aria-expanded": "false", onclick: () => {
+      const open = raw.classList.toggle("hidden") === false;
+      toggle.textContent = open ? "Hide raw" : "Show raw";
+      toggle.setAttribute("aria-expanded", String(open));
+    } }, "Show raw");
+    const text = q.error || q.answers.map(r => r.data).join("\n");
+    const copy = h("button", { class: "mini", type: "button", onclick: () => copyText(text, copy) }, "Copy");
+    let answer;
+    if (q.error) answer = q.error;
+    else if (!q.answers.length) answer = emptyReason(q);
+    else answer = q.answers.map(r => h("span", { class: "rec" + (tags.includes("differs") && !ref.has(recKey(r)) ? " diff" : "") }, r.type + " " + r.data));
+    tbody.append(h("tr", { class: q.error ? "failed" : tags.includes("differs") || tags.includes("filtered") ? "differs" : "" },
+      h("td", { class: "plain" }, q.resolver, pills),
+      h("td", {}, q.server || "–"), h("td", { class: "plain" }, VIA[q.transport] || "–"),
+      h("td", {}, h("span", { class: "pill " + st.cls }, st.text)),
+      h("td", { class: "nowrap" }, q.error ? "–" : q.rtt_ms + " ms"), h("td", { class: "data" }, answer),
+      h("td", { class: "act" }, copy, toggle)), raw);
+  }
+  root.append(h("div", { class: "query" }, h("table", {}, h("thead", {}, h("tr", {},
+    ["Resolver", "Server", "Via", "Status", "Time", "Answer", ""].map(t => h("th", {}, t)))), tbody)));
+}
+
+async function renderSystem(name) {
+  const root = $("system");
+  if (!state.system || name !== undefined) {
+    try {
+      state.system = await apiJSON("/api/system" + (name ? "?name=" + encodeURIComponent(name) : ""));
+      showBanner("");
+    } catch (e) {
+      showBanner(e.message);
+      return;
+    }
+  }
+  const info = state.system;
+  root.replaceChildren();
+  if (info.match) root.append(h("div", { class: "finding info" }, h("h4", {}, "Which resolver " + info.match.name + " would use"), h("p", {}, info.match.explanation)));
+  else root.append(h("p", { class: "note" }, "Enter a name above and press Run to see which of these resolvers it would use, including VPN and tailnet rules."));
+
+  root.append(h("h2", {}, "Resolvers"));
+  const tbody = h("tbody", {});
+  for (const r of info.resolvers) {
+    const used = r.scoped ? "Traffic bound to " + (r.interface || "its interface") : r.domain ? "Names under " + r.domain : "Everything else (default)";
+    const notes = [];
+    if ((r.options || "").includes("mdns")) notes.push("Multicast DNS (Bonjour)");
+    if (!r.reachable) notes.push("Not reachable");
+    if (r.port) notes.push("Port " + r.port);
+    const mine = info.match && info.match.resolver && info.match.resolver.number === r.number && !r.scoped;
+    tbody.append(h("tr", { class: mine ? "differs" : "" },
+      h("td", { class: "plain" }, used, mine ? h("span", { class: "pill ok" }, "Used for this name") : null),
+      h("td", {}, r.nameservers.join(", ") || "–"), h("td", {}, r.interface || "–"),
+      h("td", {}, r.search_domains.join(", ") || "–"), h("td", { class: "plain" }, notes.join("; "))));
+  }
+  root.append(h("div", { class: "query" }, h("table", {}, h("thead", {}, h("tr", {},
+    ["Used for", "Nameservers", "Interface", "Search domains", "Notes"].map(t => h("th", {}, t)))), tbody)));
+  if (!info.resolvers.length) root.append(h("p", { class: "empty" }, "This Mac reports no resolvers; it may be offline."));
+
+  root.append(h("h2", {}, "Clear the DNS cache"));
+  root.append(h("p", { class: "note" }, "dnsview does not run this for you, because it needs an administrator password. Copy it into Terminal."));
+  const copy = h("button", { class: "mini", type: "button", onclick: () => copyText(info.flush_command, copy) }, "Copy");
+  root.append(h("div", { class: "cmd" }, h("span", {}, info.flush_command), copy));
+}
+
+function renderSettings() {
+  const root = $("settings");
+  root.replaceChildren();
+  if (!state.draft) state.draft = JSON.parse(JSON.stringify(state.profiles));
+  const draft = state.draft;
+  root.append(h("h2", {}, "Resolvers"));
+  root.append(h("p", { class: "note" }, "Built-in resolvers cannot be removed. Give Home the address of your own resolver, such as your router. Changes last until you quit dnsview."));
+
+  const transportSelect = (p) => {
+    const sel = h("select", { "aria-label": "Transport for " + p.name, onchange: () => { p.transport = sel.value; } },
+      Object.entries(VIA).map(([v, t]) => h("option", { value: v }, t)));
+    sel.value = p.transport;
+    return sel;
+  };
+  const textInput = (label, value, placeholder, set) => {
+    const el = h("input", { type: "text", "aria-label": label, placeholder, spellcheck: "false", oninput: () => set(el.value) });
+    el.value = value || "";
+    return el;
+  };
+  const tbody = h("tbody", {});
+  for (const p of draft) {
+    const editable = !p.builtin || p.id === "home";
+    const def = h("input", { type: "checkbox", "aria-label": "Include " + p.name + " in the default comparison", onchange: () => { p.default = def.checked; } });
+    def.checked = p.default;
+    let where = p.kind === "system" ? "This Mac's own resolver" : p.kind === "authoritative" ? "The zone's own nameservers, found for each name" : p.addresses.join(", ");
+    tbody.append(h("tr", {},
+      h("td", { class: "plain" }, p.builtin ? p.name : textInput("Name of this resolver", p.name, "Name", v => { p.name = v; }), p.operator ? h("span", { class: "pill idle" }, "Public: " + p.operator) : null),
+      h("td", { class: "plain" }, editable ? transportSelect(p) : (p.kind === "server" ? VIA[p.transport] : "UDP")),
+      h("td", {}, editable ? textInput("Addresses for " + p.name, p.addresses.join(", "), "192.168.1.1", v => { p.addresses = v.split(",").map(x => x.trim()).filter(Boolean); }) : where),
+      h("td", {}, editable ? textInput("Certificate name for " + p.name, p.server_name, "optional", v => { p.server_name = v.trim(); }) : (p.server_name || "–")),
+      h("td", {}, def),
+      h("td", { class: "act" }, p.builtin ? null : h("button", { class: "mini", type: "button", onclick: () => { state.draft = draft.filter(x => x !== p); renderSettings(); } }, "Remove"))));
+  }
+  root.append(h("div", { class: "query" },
+    h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Via", "Addresses", "Certificate name", "In default comparison", ""].map(t => h("th", {}, t)))), tbody),
+    h("div", { class: "formrow" },
+      h("button", { class: "secondary", type: "button", onclick: () => { draft.push({ id: "", name: "", kind: "server", transport: "udp", addresses: [], builtin: false, default: false }); renderSettings(); } }, "Add resolver"),
+      h("span", { class: "spacer" }),
+      state.saved ? h("span", { class: "saved", role: "status" }, "Saved") : null,
+      h("button", { class: "primary", type: "button", onclick: saveProfiles }, "Save changes"))));
+  root.append(h("p", { class: "note" }, "A resolver left without a name is named after its first address. Addresses can be IPs or hostnames, with an optional port. The certificate name is only needed for an encrypted transport reached by IP address."));
+}
+
+async function saveProfiles() {
+  const list = state.draft.map(p => (!p.builtin && !p.name.trim() && p.addresses.length) ? { ...p, name: p.addresses[0] } : p);
+  try {
+    const res = await apiJSON("/api/profiles", { method: "POST", body: JSON.stringify({ profiles: list }) });
+    state.profiles = res.profiles;
+    state.draft = null;
+    state.saved = true;
+    for (const id of [...state.compareSet]) if (!state.profiles.some(p => p.id === id)) state.compareSet.delete(id);
+    fillResolverPicker();
+    showBanner("");
+    renderSettings();
+    setTimeout(() => { state.saved = false; if (state.tab === "settings") renderSettings(); }, 2500);
+  } catch (e) {
+    showBanner(e.message);
+  }
+}
+
 function render() {
-  if (state.tab === "overview") renderOverview();
-  else if (state.tab === "lookup") renderLookup();
-  else renderLog();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
 }
 
 function switchTab(tab) {
   state.tab = tab;
   for (const b of document.querySelectorAll("nav [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  for (const id of ["overview", "lookup", "log"]) $(id).classList.toggle("hidden", id !== tab);
-  // The type picker only applies to Lookup; Overview always runs the common set.
-  $("type").disabled = tab === "overview";
-  $("typenum").disabled = tab === "overview";
+  for (const id of TABS) $(id).classList.toggle("hidden", id !== tab);
+  // The type picker applies to Lookup and Compare; Overview always runs the
+  // common set. The resolver picker applies to Overview and Lookup.
+  const typed = tab === "lookup" || tab === "compare" || tab === "settings" || tab === "log";
+  $("type").disabled = !typed;
+  $("typenum").disabled = !typed;
+  $("resolver").disabled = tab === "compare" || tab === "system";
+  $("server").disabled = tab === "compare" || tab === "system";
+  updateHint();
   render();
 }
 
-function init() {
+// A token arriving in the fragment of an already open page needs a reload to take effect.
+window.addEventListener("hashchange", () => { if (/token=/.test(location.hash)) location.reload(); });
+
+async function init() {
   const sel = $("type");
   sel.append(h("option", { value: "ALL" }, "All common types"));
   for (const t of LISTED) sel.append(h("option", { value: t }, t));
   sel.append(h("option", { value: "OTHER" }, "Other, by number…"));
   sel.value = "A";
   sel.addEventListener("change", () => $("typenum").classList.toggle("hidden", sel.value !== "OTHER"));
-  $("form").addEventListener("submit", e => { e.preventDefault(); runLookup(); });
+  $("resolver").addEventListener("change", () => { $("server").classList.toggle("hidden", $("resolver").value !== "CUSTOM"); updateHint(); });
+  $("form").addEventListener("submit", e => { e.preventDefault(); run(); });
   for (const b of document.querySelectorAll("nav [data-tab]")) b.addEventListener("click", () => switchTab(b.dataset.tab));
 
   if (!token) {
     $("form").querySelectorAll("input, select, button").forEach(el => { el.disabled = true; });
     showBanner("This page needs the launch token. Open dnsview from the app, or use the address that “dnsview serve” printed in the terminal.");
     return;
+  }
+  try {
+    await loadProfiles();
+  } catch (e) {
+    showBanner(e.message);
   }
   switchTab("overview");
 }

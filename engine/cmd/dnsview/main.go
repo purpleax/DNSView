@@ -21,6 +21,9 @@ const usage = `dnsview looks up DNS records and shows the full response.
 Usage:
   dnsview <name-or-ip> [flags]          same as "dnsview lookup"
   dnsview lookup <name-or-ip> [flags]
+  dnsview compare <name-or-ip> [flags]  ask several resolvers and show differences
+  dnsview system [name]                 this Mac's resolvers; which one a name would use
+  dnsview profiles                      list the built-in resolvers
   dnsview serve                         run the local API for the app
   dnsview version
 
@@ -28,10 +31,20 @@ Lookup flags:
   -t, --type TYPE     record type by name or number; repeat or separate with
                       commas (default A; an IP address is looked up in reverse)
       --all           all common types: %s
-  -s, --server ADDR   resolver IP, optionally with :port (default: system resolver)
+  -s, --server RESOLVER  resolver to ask (default: system resolver)
       --tcp           use TCP instead of UDP
       --raw           print dig-style text
       --json          print the same JSON the API returns
+
+Compare flags:
+  -t, --type TYPE     one record type (default A)
+  -r, --resolver RESOLVER  resolver to include; repeat for more
+                      (default: system, authoritative, google, quad9, opendns)
+      --json          print the same JSON the API returns
+
+A RESOLVER is a built-in ID from "dnsview profiles", or an address:
+  9.9.9.9   9.9.9.9:5353   tcp://9.9.9.9   tls://dns.quad9.net
+  https://dns.quad9.net/dns-query   quic://dns.quad9.net
 
 Named types: %s
 `
@@ -59,6 +72,12 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return serve(args[1:], stdin, stdout, stderr)
 	case "lookup":
 		return lookup(args[1:], stdout, stderr, engine.Options{})
+	case "compare":
+		return compare(args[1:], stdout, stderr, engine.Options{})
+	case "system":
+		return system(args[1:], stdout, stderr)
+	case "profiles":
+		return profiles(args[1:], stdout, stderr)
 	}
 	return lookup(args, stdout, stderr, engine.Options{})
 }
@@ -145,8 +164,15 @@ func lookup(args []string, stdout, stderr io.Writer, opts engine.Options) int {
 		return 2
 	}
 	req := engine.LookupRequest{Name: f.names[0], Types: f.types, All: f.all, Server: f.server}
+	if p, ok := builtin(f.server); ok {
+		req.Server, req.Profile = "", &p
+	}
 	if f.tcp {
 		req.Transport = "tcp"
+		if req.Profile != nil {
+			fmt.Fprintln(stderr, "dnsview: --tcp cannot be combined with a built-in resolver; use its -tcp profile, such as google-tcp")
+			return 2
+		}
 	}
 	eng := engine.New(opts)
 	res, err := eng.Lookup(context.Background(), req, nil)

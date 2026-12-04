@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"math"
@@ -32,6 +33,12 @@ type Options struct {
 	Log         *RequestLog
 	// SystemServers overrides the system resolver list. Used by tests.
 	SystemServers []string
+	// RootCAs overrides the certificate authorities trusted for DNS over
+	// TLS, HTTPS and QUIC. Nil means the system's. Used by tests.
+	RootCAs *x509.CertPool
+	// DNSPort overrides port 53 for servers found by name, such as a zone's
+	// authoritative nameservers. Used by tests.
+	DNSPort string
 }
 
 // Engine sends DNS queries. It is safe for concurrent use.
@@ -41,6 +48,8 @@ type Engine struct {
 	sem     chan struct{}
 	log     *RequestLog
 	system  []string
+	roots   *x509.CertPool
+	dnsPort string
 }
 
 // New returns an Engine.
@@ -60,24 +69,83 @@ func New(o Options) *Engine {
 	if o.Log == nil {
 		o.Log = NewRequestLog(0)
 	}
+	if o.DNSPort == "" {
+		o.DNSPort = "53"
+	}
 	return &Engine{
 		timeout: o.Timeout,
 		retries: o.Retries,
 		sem:     make(chan struct{}, o.Concurrency),
 		log:     o.Log,
 		system:  o.SystemServers,
+		roots:   o.RootCAs,
+		dnsPort: o.DNSPort,
 	}
 }
 
 // Log returns the engine's request log.
 func (e *Engine) Log() *RequestLog { return e.log }
 
+// DNSPort is the port used for servers found by name; "53" outside tests.
+func (e *Engine) DNSPort() string { return e.dnsPort }
+
+// Upstream is one server reached one way.
+type Upstream struct {
+	// Transport is "udp", "tcp", "dot" (DNS over TLS), "doh" (DNS over
+	// HTTPS) or "doq" (DNS over QUIC).
+	Transport string
+	// Addr is the IP address and port to connect to.
+	Addr string
+	// TLSName is the name the server's certificate must match, for the
+	// encrypted transports. Empty means the IP address in Addr.
+	TLSName string
+	// Path is the DNS over HTTPS path. Empty means /dns-query.
+	Path string
+}
+
+// Display describes the upstream for logs and results: the address, with
+// the certificate name or URL where there is one.
+func (u Upstream) Display() string {
+	switch {
+	case u.Transport == "doh":
+		return fmt.Sprintf("%s (%s)", u.url(), u.Addr)
+	case u.TLSName != "":
+		return fmt.Sprintf("%s (%s)", u.Addr, u.TLSName)
+	}
+	return u.Addr
+}
+
+func (u Upstream) tlsName() string {
+	if u.TLSName != "" {
+		return u.TLSName
+	}
+	host, _, err := net.SplitHostPort(u.Addr)
+	if err != nil {
+		return u.Addr
+	}
+	return host
+}
+
+func (u Upstream) url() string {
+	path := u.Path
+	if path == "" {
+		path = "/dns-query"
+	}
+	host := u.tlsName()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if _, port, err := net.SplitHostPort(u.Addr); err == nil && port != "443" {
+		host += ":" + port
+	}
+	return "https://" + host + path
+}
+
 // Request is one question for one server.
 type Request struct {
-	Name      string // fully qualified
-	Type      uint16
-	Server    string // host:port
-	Transport string // "udp" or "tcp"
+	Name string // fully qualified
+	Type uint16
+	Upstream
 	// NoRecursion clears the RD flag, as needed when asking authoritative servers.
 	NoRecursion bool
 	// DNSSEC sets the DO flag so signatures are returned.
@@ -88,8 +156,12 @@ type Request struct {
 // Go error: a failure is reported in Query.Error so results always have the
 // same shape. A truncated UDP response is retried over TCP.
 func (e *Engine) Exchange(ctx context.Context, req Request) Query {
+	if req.Transport == "" {
+		req.Transport = "udp"
+	}
 	q := Query{
-		Server:     req.Server,
+		Server:     req.Addr,
+		ServerName: req.TLSName,
 		Transport:  req.Transport,
 		Question:   displayName(req.Name) + " " + TypeName(req.Type),
 		Answers:    []Record{},
@@ -106,20 +178,22 @@ func (e *Engine) Exchange(ctx context.Context, req Request) Query {
 		return q
 	}
 
-	r, rtt, err := e.send(ctx, req, req.Transport, &q)
+	r, rtt, err := e.send(ctx, req, &q)
 	if err == nil && r.Truncated && req.Transport == "udp" {
 		q.Truncated = true
 		fill(&q, r, rtt)
-		rt, rttT, errT := e.send(ctx, req, "tcp", &q)
+		tcp := req
+		tcp.Transport = "tcp"
+		rt, rttT, errT := e.send(ctx, tcp, &q)
 		if errT != nil {
-			q.Error = "the UDP answer was truncated and the TCP retry failed: " + explain(errT, req.Server, "tcp", e.timeout)
+			q.Error = "the UDP answer was truncated and the TCP retry failed: " + explain(errT, tcp.Upstream, e.timeout)
 			return q
 		}
 		q.Transport = "tcp"
 		r, rtt = rt, rttT
 	}
 	if err != nil {
-		q.Error = explain(err, req.Server, req.Transport, e.timeout)
+		q.Error = explain(err, req.Upstream, e.timeout)
 		if q.Attempts > 1 {
 			q.Error += fmt.Sprintf(" (%d attempts)", q.Attempts)
 		}
@@ -130,7 +204,7 @@ func (e *Engine) Exchange(ctx context.Context, req Request) Query {
 }
 
 // send makes up to 1+retries attempts over one transport, logging each.
-func (e *Engine) send(ctx context.Context, req Request, transport string, q *Query) (*dns.Msg, time.Duration, error) {
+func (e *Engine) send(ctx context.Context, req Request, q *Query) (*dns.Msg, time.Duration, error) {
 	var lastErr error
 	for attempt := 0; attempt <= e.retries; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -140,8 +214,8 @@ func (e *Engine) send(ctx context.Context, req Request, transport string, q *Que
 			break
 		}
 		q.Attempts++
-		e.log.Add(LogEntry{Time: time.Now().UTC(), Destination: req.Server, Transport: transport, Question: q.Question})
-		r, rtt, err := e.attempt(ctx, req, transport)
+		e.log.Add(LogEntry{Time: time.Now().UTC(), Destination: req.Display(), Transport: req.Transport, Question: q.Question})
+		r, rtt, err := e.attempt(ctx, req)
 		if err == nil {
 			return r, rtt, nil
 		}
@@ -153,24 +227,27 @@ func (e *Engine) send(ctx context.Context, req Request, transport string, q *Que
 	return nil, 0, lastErr
 }
 
-// attempt sends the question once. The library's client waits out its read
-// timeout whatever happens to the context, so the connection is dialled here
-// and closed when the context ends; that is what makes cancelling prompt.
-func (e *Engine) attempt(ctx context.Context, req Request, transport string) (*dns.Msg, time.Duration, error) {
+// attempt sends the question once over the request's transport, bounded by
+// the per-query timeout and the caller's context.
+func (e *Engine) attempt(ctx context.Context, req Request) (*dns.Msg, time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 
-	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
-	conn, err := d.DialContext(ctx, transport, req.Server)
-	if err != nil {
-		return nil, 0, err
+	var (
+		r   *dns.Msg
+		rtt time.Duration
+		err error
+	)
+	switch req.Transport {
+	case "udp", "tcp", "dot":
+		r, rtt, err = e.attemptClassic(ctx, req)
+	case "doh":
+		r, rtt, err = e.attemptDoH(ctx, req)
+	case "doq":
+		r, rtt, err = e.attemptDoQ(ctx, req)
+	default:
+		return nil, 0, fmt.Errorf("unknown transport %q", req.Transport)
 	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-
-	c := &dns.Client{Transport: &dns.Transport{Dialer: d, ReadTimeout: e.timeout, WriteTimeout: e.timeout}}
-	r, rtt, err := c.ExchangeWithConn(ctx, buildMsg(req), conn)
 	if err != nil {
 		// A connection closed by the context reports "use of closed
 		// connection"; the context's own error says what really happened.
@@ -286,9 +363,14 @@ func isTimeout(err error) bool {
 }
 
 // retryable reports whether sending again could help. A machine with no
-// route to the server will not gain one in the next three seconds.
+// route to the server will not gain one in the next three seconds, and a
+// certificate that fails to verify will fail again.
 func retryable(err error) bool {
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || isCertError(err) {
+		return false
+	}
+	var he *httpStatusError
+	if errors.As(err, &he) {
 		return false
 	}
 	for _, e := range []error{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN, syscall.EADDRNOTAVAIL} {
@@ -299,19 +381,62 @@ func retryable(err error) bool {
 	return true
 }
 
+func isCertError(err error) bool {
+	var (
+		a x509.UnknownAuthorityError
+		b x509.HostnameError
+		c x509.CertificateInvalidError
+		d *x509.UnknownAuthorityError
+		f *x509.HostnameError
+		g *x509.CertificateInvalidError
+	)
+	return errors.As(err, &a) || errors.As(err, &b) || errors.As(err, &c) ||
+		errors.As(err, &d) || errors.As(err, &f) || errors.As(err, &g) ||
+		strings.Contains(err.Error(), "x509:") || strings.Contains(err.Error(), "certificate")
+}
+
+// TransportLabel is the name of a transport as shown to people.
+func TransportLabel(t string) string {
+	switch t {
+	case "dot":
+		return "DNS over TLS"
+	case "doh":
+		return "DNS over HTTPS"
+	case "doq":
+		return "DNS over QUIC"
+	}
+	return strings.ToUpper(t)
+}
+
 // explain turns a network error into one clear sentence.
-func explain(err error, server, transport string, timeout time.Duration) string {
+func explain(err error, u Upstream, timeout time.Duration) string {
+	server, how := u.Addr, TransportLabel(u.Transport)
+	var he *httpStatusError
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "the query was cancelled"
+	case errors.As(err, &he):
+		return fmt.Sprintf("%s answered HTTP %d instead of a DNS response; it may not offer DNS over HTTPS at that address", u.url(), he.status)
+	case isCertError(err):
+		return fmt.Sprintf("the certificate from %s could not be verified for %q: %v", server, u.tlsName(), rootCause(err))
 	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.ENETDOWN), errors.Is(err, syscall.EADDRNOTAVAIL):
 		return fmt.Sprintf("cannot reach %s: the network is unreachable; check that this Mac is online", server)
 	case errors.Is(err, syscall.EHOSTUNREACH):
 		return fmt.Sprintf("cannot reach %s: there is no route to that host", server)
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return fmt.Sprintf("%s refused the connection: nothing is answering DNS over %s there", server, strings.ToUpper(transport))
+		return fmt.Sprintf("%s refused the connection: nothing is answering %s there", server, how)
 	case isTimeout(err):
-		return fmt.Sprintf("no response from %s over %s within %s", server, strings.ToUpper(transport), timeout)
+		return fmt.Sprintf("no response from %s over %s within %s", server, how, timeout)
 	}
-	return fmt.Sprintf("query to %s over %s failed: %v", server, strings.ToUpper(transport), err)
+	return fmt.Sprintf("query to %s over %s failed: %v", server, how, err)
+}
+
+func rootCause(err error) error {
+	for {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return err
+		}
+		err = next
+	}
 }

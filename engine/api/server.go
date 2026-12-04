@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"dnsview/checks"
 	"dnsview/engine"
 	"dnsview/static"
 )
@@ -33,13 +34,14 @@ type Server struct {
 	version string
 	started time.Time
 	runs    *runStore
+	profs   *profileStore
 }
 
 // New returns a Server for the given engine. token is the per-launch secret
 // and port the localhost port the server will be reached on; the port is
 // needed to check the Host and Origin headers.
 func New(eng *engine.Engine, token string, port int, version string) *Server {
-	return &Server{eng: eng, token: token, port: port, version: version, started: time.Now(), runs: newRunStore()}
+	return &Server{eng: eng, token: token, port: port, version: version, started: time.Now(), runs: newRunStore(), profs: newProfileStore()}
 }
 
 // Listen opens the listener on 127.0.0.1 only. Port 0 picks a free port.
@@ -55,6 +57,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/lookup", s.handleLookup)
 	mux.HandleFunc("GET /api/runs/{id}/events", s.handleEvents)
 	mux.HandleFunc("GET /api/log", s.handleLog)
+	mux.HandleFunc("POST /api/compare", s.handleCompare)
+	mux.HandleFunc("GET /api/profiles", s.handleProfilesGet)
+	mux.HandleFunc("POST /api/profiles", s.handleProfilesPost)
+	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint")
 	})
@@ -120,27 +126,48 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"entries": s.eng.Log().Entries()})
 }
 
+// lookupBody is the JSON accepted by /api/lookup: the engine's request plus
+// the ID of a saved resolver profile.
+type lookupBody struct {
+	engine.LookupRequest
+	ProfileID string `json:"profile"`
+}
+
 // handleLookup validates the request, starts the run and returns its ID at
 // once. Results arrive on the run's event stream.
 func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
-	var req engine.LookupRequest
-	if !readJSON(w, r, &req) {
+	var body lookupBody
+	if !readJSON(w, r, &body) {
 		return
+	}
+	req := body.LookupRequest
+	if body.ProfileID != "" {
+		p, ok := s.profs.get(body.ProfileID)
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("there is no resolver with ID %q", body.ProfileID))
+			return
+		}
+		req.Profile = &p
 	}
 	// Validate before starting so a bad request fails here with a 400
 	// rather than inside the stream.
-	if err := validateLookup(s.eng, req); err != nil {
+	if err := engine.ValidateLookup(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return s.eng.Lookup(ctx, req, emit)
+	})
+}
+
+// start runs a feature in the background and answers with its run ID.
+func (s *Server) start(w http.ResponseWriter, fn func(context.Context, func(engine.Query)) (*engine.Result, error)) {
 	id, run := s.runs.create()
 	go func() {
 		defer run.finish()
 		ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 		defer cancel()
-		res, err := s.eng.Lookup(ctx, req, func(q engine.Query) {
-			run.publish("query", mustJSON(q))
-		})
+		res, err := fn(ctx, func(q engine.Query) { run.publish("query", mustJSON(q)) })
 		if err != nil {
 			run.publish("error", mustJSON(map[string]string{"error": err.Error()}))
 			return
@@ -150,24 +177,92 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"run_id": id})
 }
 
-func validateLookup(eng *engine.Engine, req engine.LookupRequest) error {
-	if _, err := engine.ParseTarget(req.Name); err != nil {
-		return err
+// compareBody is the JSON accepted by /api/compare.
+type compareBody struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	// Profiles are saved resolver IDs. Empty, with no Custom, means the default set.
+	Profiles []string `json:"profiles"`
+	// Custom are extra resolvers written on one line each, such as
+	// "9.9.9.9" or "tls://dns.quad9.net".
+	Custom []string `json:"custom"`
+}
+
+func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
+	var body compareBody
+	if !readJSON(w, r, &body) {
+		return
 	}
-	if _, err := engine.ParseTransport(req.Transport); err != nil {
-		return err
+	if _, err := engine.ParseTarget(body.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	for _, t := range req.Types {
-		if _, err := engine.ParseType(t); err != nil {
-			return err
+	if body.Type != "" {
+		if _, err := engine.ParseType(body.Type); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
 		}
 	}
-	if req.Server != "" {
-		if _, err := engine.ParseServer(req.Server); err != nil {
-			return err
+	var profiles []engine.Profile
+	for _, id := range body.Profiles {
+		p, ok := s.profs.get(id)
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("there is no resolver with ID %q", id))
+			return
 		}
+		profiles = append(profiles, p)
 	}
-	return nil
+	for _, spec := range body.Custom {
+		p, err := engine.ParseResolverSpec(spec)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		profiles = append(profiles, p)
+	}
+	if len(body.Profiles) == 0 && len(body.Custom) == 0 {
+		profiles = s.profs.defaults()
+	}
+	req := checks.CompareRequest{Name: body.Name, Type: body.Type, Profiles: profiles}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Compare(ctx, s.eng, req, emit)
+	})
+}
+
+func (s *Server) handleProfilesGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": s.profs.all()})
+}
+
+// handleProfilesPost replaces the profile list with the one sent. Built-in
+// profiles cannot be removed or re-addressed, apart from Home.
+func (s *Server) handleProfilesPost(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Profiles []engine.Profile `json:"profiles"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	list, err := s.profs.replace(body.Profiles)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": list})
+}
+
+// handleSystem returns the This Mac view. With ?name= it also says which
+// resolver that name would use.
+func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
+	info, err := s.eng.System(r.Context(), r.URL.Query().Get("name"))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if _, perr := engine.ParseTarget(r.URL.Query().Get("name")); perr != nil && r.URL.Query().Get("name") != "" {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 // handleEvents streams a run as server-sent events: one "query" event per

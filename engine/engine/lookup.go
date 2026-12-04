@@ -3,13 +3,11 @@ package engine
 import (
 	"context"
 	"fmt"
-	"net"
-	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
 	"codeberg.org/miekg/dns"
-	"codeberg.org/miekg/dns/dnsconf"
 )
 
 // CommonTypes is the set run by "All common types" and the Overview tab.
@@ -34,26 +32,53 @@ type LookupRequest struct {
 	Types []string `json:"types"`
 	// All runs every type in CommonTypes and ignores Types.
 	All bool `json:"all"`
-	// Server is a resolver IP with optional port. Empty means the system resolver.
+	// Server is a resolver on one line, as ParseResolverSpec reads it, such
+	// as "9.9.9.9" or "tls://dns.quad9.net". Empty means the system resolver.
 	Server string `json:"server"`
-	// Transport is "udp" (default) or "tcp".
+	// Transport overrides the transport of a Server given without a scheme.
 	Transport string `json:"transport"`
+	// Profile, when set, is the resolver to use instead of Server. The API
+	// fills it in from a saved profile's ID.
+	Profile *Profile `json:"-"`
 }
 
-// Lookup validates the request, runs its queries in parallel and returns the
-// shared result shape. emit, if not nil, is called as each query finishes so
-// callers can stream partial results. An error is returned only when the
-// request is invalid; no query is sent in that case.
-func (e *Engine) Lookup(ctx context.Context, req LookupRequest, emit func(Query)) (*Result, error) {
+// resolver works out which profile a lookup request points at.
+func (req LookupRequest) resolver() (Profile, error) {
+	if req.Profile != nil {
+		if req.Profile.Kind == KindAuthoritative {
+			return Profile{}, fmt.Errorf("a lookup needs one resolver; use Compare to ask the authoritative servers")
+		}
+		return *req.Profile, nil
+	}
+	if strings.TrimSpace(req.Server) == "" {
+		return Profile{ID: "system", Name: "System", Kind: KindSystem}, nil
+	}
+	p, err := ParseResolverSpec(req.Server)
+	if err != nil {
+		return p, err
+	}
+	if req.Transport != "" && !strings.Contains(req.Server, "://") {
+		if p.Transport, err = ParseTransport(req.Transport); err != nil {
+			return p, err
+		}
+	}
+	return p, nil
+}
+
+// ValidateLookup checks a request without sending anything.
+func ValidateLookup(req LookupRequest) error {
+	_, _, _, err := req.parse()
+	return err
+}
+
+func (req LookupRequest) parse() (Target, []uint16, Profile, error) {
 	target, err := ParseTarget(req.Name)
 	if err != nil {
-		return nil, err
+		return target, nil, Profile{}, err
 	}
-	transport, err := ParseTransport(req.Transport)
-	if err != nil {
-		return nil, err
+	if _, err := ParseTransport(req.Transport); err != nil {
+		return target, nil, Profile{}, err
 	}
-
 	var types []uint16
 	switch {
 	case target.IsIP:
@@ -67,7 +92,7 @@ func (e *Engine) Lookup(ctx context.Context, req LookupRequest, emit func(Query)
 		for _, s := range req.Types {
 			t, err := ParseType(s)
 			if err != nil {
-				return nil, err
+				return target, nil, Profile{}, err
 			}
 			if !seen[t] {
 				seen[t] = true
@@ -76,20 +101,29 @@ func (e *Engine) Lookup(ctx context.Context, req LookupRequest, emit func(Query)
 		}
 	}
 	if len(types) > 64 {
-		return nil, fmt.Errorf("too many record types in one lookup (%d); the limit is 64", len(types))
+		return target, nil, Profile{}, fmt.Errorf("too many record types in one lookup (%d); the limit is 64", len(types))
 	}
+	p, err := req.resolver()
+	return target, types, p, err
+}
 
-	var servers []string
-	if req.Server != "" {
-		s, err := ParseServer(req.Server)
-		if err != nil {
-			return nil, err
-		}
-		servers = []string{s}
-	} else {
-		servers, err = e.SystemServers()
-		if err != nil {
-			return nil, err
+// Lookup validates the request, runs its queries in parallel and returns the
+// shared result shape. emit, if not nil, is called as each query finishes so
+// callers can stream partial results. An error is returned when the request
+// is invalid, in which case nothing is sent, or when the resolver's own
+// hostname cannot be looked up.
+func (e *Engine) Lookup(ctx context.Context, req LookupRequest, emit func(Query)) (*Result, error) {
+	target, types, profile, err := req.parse()
+	if err != nil {
+		return nil, err
+	}
+	upstreams, err := e.Resolve(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	if t, _ := ParseTransport(req.Transport); t == "tcp" && profile.Kind == KindSystem {
+		for i := range upstreams {
+			upstreams[i].Transport = "tcp"
 		}
 	}
 
@@ -107,7 +141,7 @@ func (e *Engine) Lookup(ctx context.Context, req LookupRequest, emit func(Query)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			q := e.exchangeFirst(ctx, Request{Name: target.Name, Type: t, Transport: transport}, servers)
+			q := e.ExchangeFirst(ctx, Request{Name: target.Name, Type: t}, upstreams)
 			res.Queries[i] = q
 			if emit != nil {
 				emitMu.Lock()
@@ -121,12 +155,12 @@ func (e *Engine) Lookup(ctx context.Context, req LookupRequest, emit func(Query)
 	return res, nil
 }
 
-// exchangeFirst asks each server in turn and returns the first response. If
-// none responds, the failure from the first server is returned.
-func (e *Engine) exchangeFirst(ctx context.Context, req Request, servers []string) Query {
+// ExchangeFirst asks each upstream in turn and returns the first response.
+// If none responds, the failure from the first is returned.
+func (e *Engine) ExchangeFirst(ctx context.Context, req Request, upstreams []Upstream) Query {
 	var first Query
-	for i, s := range servers {
-		req.Server = s
+	for i, u := range upstreams {
+		req.Upstream = u
 		q := e.Exchange(ctx, req)
 		if q.OK() {
 			return q
@@ -139,31 +173,4 @@ func (e *Engine) exchangeFirst(ctx context.Context, req Request, servers []strin
 		}
 	}
 	return first
-}
-
-// SystemServers returns the system resolver addresses as host:port, read
-// from /etc/resolv.conf.
-func (e *Engine) SystemServers() ([]string, error) {
-	if len(e.system) > 0 {
-		return e.system, nil
-	}
-	conf, err := dnsconf.FromFile("/etc/resolv.conf")
-	if err != nil {
-		return nil, fmt.Errorf("cannot read the system resolver from /etc/resolv.conf: %v", err)
-	}
-	port := conf.Port
-	if port == "" {
-		port = "53"
-	}
-	var out []string
-	for _, s := range conf.Servers {
-		if _, err := netip.ParseAddr(s); err != nil {
-			continue
-		}
-		out = append(out, net.JoinHostPort(s, port))
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("this Mac has no system resolver configured; it may be offline. Enter a server address to query one directly")
-	}
-	return out, nil
 }

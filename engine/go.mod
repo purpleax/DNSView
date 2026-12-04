@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	codeberg.org/miekg/dns v0.6.153
+	github.com/quic-go/quic-go v0.66.0
 	golang.org/x/net v0.63.0
 )
 

@@ -4,9 +4,18 @@ package testdns
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +25,7 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnstest"
 	"codeberg.org/miekg/dns/dnsutil"
+	"github.com/quic-go/quic-go"
 )
 
 // Zone is the test data: one record of every type dnsview lists, plus the
@@ -24,6 +34,8 @@ var Zone = []string{
 	"example.test. 300 IN SOA ns1.example.test. hostmaster.example.test. 2026120401 7200 3600 1209600 300",
 	"example.test. 300 IN NS ns1.example.test.",
 	"example.test. 300 IN NS ns2.example.test.",
+	"ns1.example.test. 300 IN A 127.0.0.1",
+	"ns2.example.test. 300 IN A 127.0.0.1",
 	"example.test. 300 IN A 192.0.2.10",
 	"example.test. 300 IN AAAA 2001:db8::10",
 	"example.test. 300 IN MX 10 mail.example.test.",
@@ -60,6 +72,14 @@ type Server struct {
 	Addr string
 	// Delay is how long SlowName takes to answer.
 	Delay time.Duration
+	// Blackhole makes the server answer every A question with 0.0.0.0, as a
+	// filtering resolver does.
+	Blackhole bool
+	// Rcode, when not zero, is returned for every question.
+	Rcode uint16
+
+	cert  tls.Certificate
+	roots *x509.CertPool
 
 	records map[string][]dns.RR // key: lowercase name + "|" + type
 	names   map[string]bool
@@ -121,6 +141,38 @@ func (s *Server) Seen() []string {
 }
 
 func (s *Server) serve(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+	_, udp := w.Conn().(*net.UDPConn)
+	transport := "tcp"
+	if udp {
+		transport = "udp"
+	} else if _, ok := w.Conn().(*tls.Conn); ok {
+		transport = "dot"
+	}
+	if m := s.answer(r, transport); m != nil {
+		io.Copy(w, m)
+	}
+}
+
+// Set replaces the records at one name and type, so two servers can be made
+// to disagree.
+func (s *Server) Set(name string, lines ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var typ uint16
+	var rrs []dns.RR
+	for _, l := range lines {
+		rr := mustRR(l)
+		typ = dns.RRToType(rr)
+		rrs = append(rrs, rr)
+	}
+	name = strings.ToLower(strings.TrimSuffix(name, ".")) + "."
+	s.records[key(name, typ)] = rrs
+	s.names[name] = true
+}
+
+// answer builds the packed reply to r, or nil when there is none to send.
+func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
+	udp := transport == "udp"
 	n := s.active.Add(1)
 	for {
 		p := s.peak.Load()
@@ -131,16 +183,11 @@ func (s *Server) serve(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	defer s.active.Add(-1)
 
 	if len(r.Question) != 1 {
-		return
+		return nil
 	}
 	q := r.Question[0]
 	name := strings.ToLower(q.Header().Name)
 	qtype := dns.RRToType(q)
-	_, udp := w.Conn().(*net.UDPConn)
-	transport := "tcp"
-	if udp {
-		transport = "udp"
-	}
 	s.mu.Lock()
 	s.seen = append(s.seen, fmt.Sprintf("%s %s %s", name, dnsutil.TypeToString(qtype), transport))
 	s.mu.Unlock()
@@ -148,11 +195,19 @@ func (s *Server) serve(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	m := dnsutil.SetReply(r)
 	m.Authoritative = true
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	switch {
+	case s.Rcode != 0:
+		m.Rcode = s.Rcode
+	case s.Blackhole && qtype == dns.TypeA:
+		m.Answer = []dns.RR{mustRR(name + " 60 IN A 0.0.0.0")}
 	case name == RefusedName:
 		m.Rcode = dns.RcodeRefused
 	case name == SlowName:
+		s.mu.Unlock()
 		time.Sleep(s.Delay)
+		s.mu.Lock()
 		m.Answer = []dns.RR{mustRR(SlowName + " 300 IN A 192.0.2.99")}
 	case name == BigName:
 		if udp {
@@ -180,9 +235,147 @@ func (s *Server) serve(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	}
 
 	if err := m.Pack(); err != nil {
+		return nil
+	}
+	return m
+}
+
+// Roots returns a pool that trusts the server's certificate. The
+// certificate is valid for 127.0.0.1, dns.test and ns1.example.test.
+func (s *Server) Roots() *x509.CertPool {
+	s.ensureCert()
+	return s.roots
+}
+
+func (s *Server) ensureCert() {
+	if s.roots != nil {
 		return
 	}
-	io.Copy(w, m)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "dnsview test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"dns.test", "ns1.example.test"},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		panic(err)
+	}
+	leaf, _ := x509.ParseCertificate(der)
+	s.cert = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv, Leaf: leaf}
+	s.roots = x509.NewCertPool()
+	s.roots.AddCert(leaf)
+}
+
+// DoT starts DNS over TLS for this server's zone and returns its address.
+func (s *Server) DoT(t testing.TB) string {
+	t.Helper()
+	s.ensureCert()
+	stop, addr, err := dnstest.TCPServer("127.0.0.1:0", func(srv *dns.Server) {
+		srv.Handler = dns.HandlerFunc(s.serve)
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{s.cert}, NextProtos: []string{"dot"}}
+	})
+	if err != nil {
+		t.Fatalf("testdns: dot: %v", err)
+	}
+	t.Cleanup(stop)
+	return addr
+}
+
+// DoH starts DNS over HTTPS at /dns-query and returns its address. Status,
+// when not zero, is returned instead of answering.
+func (s *Server) DoH(t testing.TB, status int) string {
+	t.Helper()
+	s.ensureCert()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /dns-query", func(w http.ResponseWriter, r *http.Request) {
+		if status != 0 {
+			http.Error(w, "no DNS here", status)
+			return
+		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 65535))
+		q := &dns.Msg{Data: body}
+		if r.Header.Get("Content-Type") != "application/dns-message" || q.Unpack() != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		m := s.answer(q, "doh")
+		if m == nil {
+			http.Error(w, "no answer", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/dns-message")
+		w.Write(m.Data)
+	})
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{s.cert}, NextProtos: []string{"h2", "http/1.1"}})
+	if err != nil {
+		t.Fatalf("testdns: doh: %v", err)
+	}
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return ln.Addr().String()
+}
+
+// DoQ starts DNS over QUIC and returns its address.
+func (s *Server) DoQ(t testing.TB) string {
+	t.Helper()
+	s.ensureCert()
+	ln, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{s.cert}, NextProtos: []string{"doq"}}, nil)
+	if err != nil {
+		t.Fatalf("testdns: doq: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			go func() {
+				for {
+					stream, err := conn.AcceptStream(context.Background())
+					if err != nil {
+						return
+					}
+					go func() {
+						defer stream.Close()
+						var size [2]byte
+						if _, err := io.ReadFull(stream, size[:]); err != nil {
+							return
+						}
+						body := make([]byte, binary.BigEndian.Uint16(size[:]))
+						if _, err := io.ReadFull(stream, body); err != nil {
+							return
+						}
+						q := &dns.Msg{Data: body}
+						if q.Unpack() != nil {
+							return
+						}
+						m := s.answer(q, "doq")
+						if m == nil {
+							return
+						}
+						out := make([]byte, 2+len(m.Data))
+						binary.BigEndian.PutUint16(out, uint16(len(m.Data)))
+						copy(out[2:], m.Data)
+						stream.Write(out)
+					}()
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
 }
 
 func mustRR(s string) dns.RR {

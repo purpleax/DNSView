@@ -276,8 +276,12 @@ func TestInvalidInputSendsNothing(t *testing.T) {
 		{Name: "example.test", Types: []string{"0"}, Server: srv.Addr},
 		{Name: "example.test", Types: []string{"70000"}, Server: srv.Addr},
 		{Name: "example.test", Types: []string{"AXFR"}, Server: srv.Addr},
-		{Name: "example.test", Server: "ns1.example.test"},
+		{Name: "example.test", Server: "ns1 example.test"},
+		{Name: "example.test", Server: "ftp://9.9.9.9"},
+		{Name: "example.test", Server: "tls://"},
+		{Name: "example.test", Server: "_bad.example.test"},
 		{Name: "example.test", Server: "9.9.9.9:0"},
+		{Name: "example.test", Server: "9.9.9.9:99999"},
 		{Name: "example.test", Server: srv.Addr, Transport: "carrier-pigeon"},
 	}
 	for _, req := range bad {
@@ -314,19 +318,6 @@ func TestValidNames(t *testing.T) {
 		got, err := engine.ParseTarget(in)
 		if err != nil || got.Name != want {
 			t.Errorf("ParseTarget(%q) = %q, %v; want %q", in, got.Name, err, want)
-		}
-	}
-}
-
-func TestParseServer(t *testing.T) {
-	for in, want := range map[string]string{
-		"9.9.9.9":           "9.9.9.9:53",
-		"9.9.9.9:5353":      "9.9.9.9:5353",
-		"2620:fe::fe":       "[2620:fe::fe]:53",
-		"[2620:fe::fe]:853": "[2620:fe::fe]:853",
-	} {
-		if got, err := engine.ParseServer(in); err != nil || got != want {
-			t.Errorf("ParseServer(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
 }

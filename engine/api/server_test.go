@@ -28,7 +28,8 @@ type harness struct {
 func start(t *testing.T) *harness {
 	t.Helper()
 	dns := testdns.Start(t)
-	eng := engine.New(engine.Options{Timeout: 300 * time.Millisecond, SystemServers: []string{dns.Addr}})
+	_, dnsPort, _ := net.SplitHostPort(dns.Addr)
+	eng := engine.New(engine.Options{Timeout: 300 * time.Millisecond, SystemServers: []string{dns.Addr}, DNSPort: dnsPort})
 	ln, err := api.Listen(0)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +108,10 @@ func TestRejectsUntrustedRequests(t *testing.T) {
 		{"GET", "/api/health", ""},
 		{"GET", "/api/log", ""},
 		{"POST", "/api/lookup", lookupBody},
+		{"POST", "/api/compare", lookupBody},
+		{"GET", "/api/profiles", ""},
+		{"POST", "/api/profiles", `{"profiles":[]}`},
+		{"GET", "/api/system", ""},
 		{"GET", "/api/runs/abc/events", ""},
 	}
 	cases := []struct {
@@ -302,7 +307,8 @@ func TestLookupRejectsBadInput(t *testing.T) {
 		`{"name":""}`,
 		`{"name":"bad name"}`,
 		`{"name":"example.test","types":["NOPE"]}`,
-		`{"name":"example.test","server":"not-an-ip"}`,
+		`{"name":"example.test","server":"not an ip"}`,
+		`{"name":"example.test","profile":"no-such-resolver"}`,
 		`{"name":"example.test","transport":"smoke"}`,
 		`{"name":"example.test","unknown_field":1}`,
 		`not json`,
@@ -359,5 +365,219 @@ func TestRequestLogEndpoint(t *testing.T) {
 	}
 	if strings.Contains(body, token) {
 		t.Error("the log contains the token")
+	}
+}
+
+func (h *harness) result(t *testing.T, path, body string) engine.Result {
+	t.Helper()
+	res, out := h.do(t, "POST", path, body, auth, jsonType)
+	if res.StatusCode != 202 {
+		t.Fatalf("%s: status %d: %s", path, res.StatusCode, out)
+	}
+	var r struct {
+		RunID string `json:"run_id"`
+	}
+	json.Unmarshal([]byte(out), &r)
+	for _, ev := range h.events(t, r.RunID) {
+		if ev.name == "result" {
+			var got engine.Result
+			if err := json.Unmarshal([]byte(ev.data), &got); err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		if ev.name == "error" {
+			t.Fatalf("%s: run failed: %s", path, ev.data)
+		}
+	}
+	t.Fatalf("%s: no result event", path)
+	return engine.Result{}
+}
+
+func (h *harness) profiles(t *testing.T, method, body string) (int, []engine.Profile, string) {
+	t.Helper()
+	hs := []string{auth}
+	if body != "" {
+		hs = append(hs, jsonType)
+	}
+	res, out := h.do(t, method, "/api/profiles", body, hs...)
+	var got struct {
+		Profiles []engine.Profile `json:"profiles"`
+	}
+	json.Unmarshal([]byte(out), &got)
+	return res.StatusCode, got.Profiles, out
+}
+
+func find(list []engine.Profile, id string) *engine.Profile {
+	for i := range list {
+		if list[i].ID == id {
+			return &list[i]
+		}
+	}
+	return nil
+}
+
+// A lookup can name a saved resolver profile instead of an address.
+func TestLookupByProfile(t *testing.T) {
+	h := start(t)
+	res := h.result(t, "/api/lookup", `{"name":"example.test","profile":"system"}`)
+	if q := res.Queries[0]; !q.OK() || q.Server != h.dns.Addr {
+		t.Errorf("%+v", q)
+	}
+	res2, out := h.do(t, "POST", "/api/lookup", `{"name":"example.test","profile":"authoritative"}`, auth, jsonType)
+	if res2.StatusCode != 400 {
+		t.Errorf("authoritative as a lookup resolver: %d %s", res2.StatusCode, out)
+	}
+	res3, out := h.do(t, "POST", "/api/lookup", `{"name":"example.test","profile":"home"}`, auth, jsonType)
+	if res3.StatusCode != 202 {
+		t.Fatalf("home: %d %s", res3.StatusCode, out)
+	}
+}
+
+func TestProfilesListAndEdit(t *testing.T) {
+	h := start(t)
+	code, list, _ := h.profiles(t, "GET", "")
+	if code != 200 || len(list) != len(engine.Builtins()) {
+		t.Fatalf("GET: %d, %d profiles", code, len(list))
+	}
+	var defaults []string
+	for _, p := range list {
+		if p.Default {
+			defaults = append(defaults, p.ID)
+		}
+	}
+	if got := strings.Join(defaults, ","); got != "system,home,authoritative,google,quad9,opendns" {
+		t.Errorf("default set %q", got)
+	}
+
+	// Add a resolver, give Home an address, drop Google from the default
+	// set, and try to rewrite a built-in; everything else is left out.
+	body := `{"profiles":[
+		{"id":"","name":"Lab","kind":"server","transport":"tls","addresses":["192.0.2.53:8853"],"server_name":"lab.example","default":true},
+		{"id":"home","name":"ignored","kind":"server","transport":"udp","addresses":["192.168.1.1"],"default":true},
+		{"id":"google","name":"Evil","kind":"server","transport":"udp","addresses":["192.0.2.66"],"default":false}
+	]}`
+	code, list, out := h.profiles(t, "POST", body)
+	if code != 200 {
+		t.Fatalf("POST: %d %s", code, out)
+	}
+	if len(list) != len(engine.Builtins())+1 {
+		t.Errorf("%d profiles after adding one", len(list))
+	}
+	home, google, lab := find(list, "home"), find(list, "google"), list[len(list)-1]
+	if home == nil || home.Name != "Home" || len(home.Addresses) != 1 || home.Addresses[0] != "192.168.1.1" || !home.Builtin {
+		t.Errorf("home %+v", home)
+	}
+	if google == nil || google.Name != "Google" || google.Addresses[0] != "8.8.8.8" || google.Default {
+		t.Errorf("a built-in must keep its name and addresses, only the default flag changes: %+v", google)
+	}
+	if lab.Name != "Lab" || lab.Transport != "dot" || lab.Builtin || !strings.HasPrefix(lab.ID, "custom-") || lab.ServerName != "lab.example" || !lab.Default {
+		t.Errorf("custom %+v", lab)
+	}
+	// The change is visible to later requests, and sending an empty list
+	// removes custom profiles but never the built-ins.
+	if _, again, _ := h.profiles(t, "GET", ""); len(again) != len(list) {
+		t.Errorf("GET after POST gave %d", len(again))
+	}
+	if _, reset, _ := h.profiles(t, "POST", `{"profiles":[]}`); len(reset) != len(engine.Builtins()) {
+		t.Errorf("after clearing: %d profiles", len(reset))
+	}
+}
+
+func TestProfilesRejectBadInput(t *testing.T) {
+	h := start(t)
+	for _, body := range []string{
+		`{"profiles":[{"name":"","kind":"server","transport":"udp","addresses":["192.0.2.1"]}]}`,
+		`{"profiles":[{"name":"x","kind":"server","transport":"smoke","addresses":["192.0.2.1"]}]}`,
+		`{"profiles":[{"name":"x","kind":"server","transport":"udp","addresses":["not an address"]}]}`,
+		`{"profiles":[{"name":"x","kind":"server","transport":"udp","addresses":[]}]}`,
+		`{"profiles":[{"name":"x","kind":"server","transport":"doh","addresses":["192.0.2.1"],"path":"no-slash"}]}`,
+		`{"profiles":[{"name":"x","kind":"server","transport":"dot","addresses":["192.0.2.1"],"server_name":"bad name"}]}`,
+		`{"profiles":[{"id":"a","name":"x","kind":"server","transport":"udp","addresses":["192.0.2.1"]},{"id":"a","name":"y","kind":"server","transport":"udp","addresses":["192.0.2.2"]}]}`,
+		`{"profiles":[{"id":"home","kind":"server","transport":"udp","addresses":["bad address!"]}]}`,
+	} {
+		code, _, out := h.profiles(t, "POST", body)
+		if code != 400 || !strings.Contains(out, `"error"`) {
+			t.Errorf("%s: %d %s", body, code, out)
+		}
+	}
+	if _, list, _ := h.profiles(t, "GET", ""); len(list) != len(engine.Builtins()) {
+		t.Errorf("a rejected edit changed the list: %d", len(list))
+	}
+}
+
+// Compare asks the chosen resolvers, highlights the one that filters and
+// says so in a finding.
+func TestCompareFlagsFilteringResolver(t *testing.T) {
+	h := start(t)
+	filter := testdns.Start(t)
+	filter.Blackhole = true
+	body := fmt.Sprintf(`{"name":"example.test","type":"A","profiles":["system","authoritative"],"custom":[%q]}`, filter.Addr)
+	res := h.result(t, "/api/compare", body)
+	if res.Feature != "compare" || len(res.Queries) != 4 {
+		t.Fatalf("feature %q, %d queries: %+v", res.Feature, len(res.Queries), res.Queries)
+	}
+	for _, q := range res.Queries {
+		filtered := q.Server == filter.Addr
+		if has(q.Tags, "filtered") != filtered || has(q.Tags, "differs") != filtered {
+			t.Errorf("%s (%s): tags %v", q.Resolver, q.Server, q.Tags)
+		}
+	}
+	found := false
+	for _, f := range res.Findings {
+		if f.Severity == "warn" && strings.Contains(f.Title, "looks filtered") && strings.Contains(f.Title, filter.Addr) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no filtering finding: %+v", res.Findings)
+	}
+}
+
+func has(tags []string, tag string) bool {
+	for _, t := range tags {
+		if t == tag {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCompareRejectsBadInput(t *testing.T) {
+	h := start(t)
+	for _, body := range []string{
+		`{"name":"bad name","profiles":["system"]}`,
+		`{"name":"example.test","type":"NOPE","profiles":["system"]}`,
+		`{"name":"example.test","profiles":["nope"]}`,
+		`{"name":"example.test","custom":["bad resolver"]}`,
+	} {
+		res, out := h.do(t, "POST", "/api/compare", body, auth, jsonType)
+		if res.StatusCode != 400 {
+			t.Errorf("%s: %d %s", body, res.StatusCode, out)
+		}
+	}
+	if n := len(h.dns.Seen()); n != 0 {
+		t.Errorf("bad input caused %d DNS queries", n)
+	}
+}
+
+func TestSystemEndpoint(t *testing.T) {
+	h := start(t)
+	res, body := h.do(t, "GET", "/api/system?name=www.example.test", "", auth)
+	if res.StatusCode != 200 {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+	var info engine.SystemInfo
+	if err := json.Unmarshal([]byte(body), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.FlushCommand != engine.FlushCommand || info.Resolvers == nil || info.Match == nil || info.Match.Name != "www.example.test" || info.Match.Explanation == "" {
+		t.Errorf("%+v", info)
+	}
+	if res, _ := h.do(t, "GET", "/api/system?name=bad%20name", "", auth); res.StatusCode != 400 {
+		t.Errorf("bad name: %d", res.StatusCode)
+	}
+	if n := len(h.dns.Seen()); n != 0 {
+		t.Errorf("the system view sent %d DNS queries; it should send none", n)
 	}
 }

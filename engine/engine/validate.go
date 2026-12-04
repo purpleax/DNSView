@@ -121,32 +121,66 @@ func ParseType(s string) (uint16, error) {
 // TypeName returns the text form of a record type, "TYPE<n>" when unknown.
 func TypeName(t uint16) string { return dnsutil.TypeToString(t) }
 
-// ParseServer validates a resolver address given as an IP with an optional
-// port and returns it as host:port. The default port is 53.
-func ParseServer(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", fmt.Errorf("server address is empty")
-	}
-	if ip, err := netip.ParseAddr(s); err == nil {
-		return net.JoinHostPort(ip.String(), "53"), nil
-	}
-	if ap, err := netip.ParseAddrPort(s); err == nil {
-		if ap.Port() == 0 {
-			return "", fmt.Errorf("server port 0 is not valid")
-		}
-		return ap.String(), nil
-	}
-	return "", fmt.Errorf("server %q must be an IP address, optionally with a port, such as 9.9.9.9 or 9.9.9.9:53", s)
-}
-
 // ParseTransport validates a transport name. An empty string means UDP.
+// "tls", "https" and "quic" are accepted for dot, doh and doq.
 func ParseTransport(s string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "udp":
 		return "udp", nil
 	case "tcp":
 		return "tcp", nil
+	case "dot", "tls":
+		return "dot", nil
+	case "doh", "https":
+		return "doh", nil
+	case "doq", "quic":
+		return "doq", nil
 	}
-	return "", fmt.Errorf("unknown transport %q; use udp or tcp", s)
+	return "", fmt.Errorf("unknown transport %q; use udp, tcp, dot, doh or doq", s)
+}
+
+// defaultPort is the standard port for each transport.
+func defaultPort(transport string) string {
+	switch transport {
+	case "dot", "doq":
+		return "853"
+	case "doh":
+		return "443"
+	}
+	return "53"
+}
+
+// splitHostPort separates an address into host and port. The host may be an
+// IPv4 or IPv6 address, bracketed or not, or a hostname. The port is empty
+// when none was given.
+func splitHostPort(s string) (host, port string, err error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", "", fmt.Errorf("server address is empty")
+	}
+	if ip, err := netip.ParseAddr(strings.Trim(s, "[]")); err == nil {
+		return ip.Unmap().String(), "", nil
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		host, port = ap.Addr().Unmap().String(), strconv.Itoa(int(ap.Port()))
+	} else if strings.Contains(s, ":") {
+		if host, port, err = net.SplitHostPort(s); err != nil {
+			return "", "", fmt.Errorf("server %q is not an address; use an IP or hostname, optionally with :port", s)
+		}
+	} else {
+		host = s
+	}
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", "", fmt.Errorf("server port %q is not valid", port)
+		}
+	}
+	if _, err := netip.ParseAddr(host); err != nil {
+		t, err := ParseTarget(host)
+		if err != nil || t.IsIP || t.Name == "." || strings.Contains(host, "*") || strings.Contains(host, "_") {
+			return "", "", fmt.Errorf("server %q is not an IP address or hostname", s)
+		}
+		host = strings.TrimSuffix(t.Name, ".")
+	}
+	return host, port, nil
 }
