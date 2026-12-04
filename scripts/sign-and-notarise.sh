@@ -1,7 +1,7 @@
 #!/bin/bash
 # Signs DNSView.app with Developer ID and the hardened runtime, has Apple
-# notarise it, and staples the ticket so it opens on another Mac with no
-# Gatekeeper warning.
+# notarise it, staples the ticket, and packs it into a signed and notarised
+# disk image, so it opens on another Mac with no Gatekeeper warning.
 #
 # Usage:
 #     NOTARY_PROFILE=<profile name> scripts/sign-and-notarise.sh build/DNSView.app
@@ -59,6 +59,23 @@ xcrun stapler staple "$APP"
 xcrun stapler validate "$APP"
 spctl --assess --type execute --verbose=2 "$APP"
 
-# The copy to hand to someone else.
-ditto -c -k --keepParent "$APP" "$OUT/DNSView.zip"
-echo "Notarised and stapled. Share $OUT/DNSView.zip"
+# The copy to hand to someone else: a disk image holding the app, a
+# shortcut to the Applications folder and the licences. The image is itself
+# signed, notarised and stapled, so it opens cleanly after a download.
+VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
+DMG="$OUT/DNSView-$VERSION.dmg"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+ditto "$APP" "$STAGE/DNSView.app"
+ln -s /Applications "$STAGE/Applications"
+cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
+cp "$ROOT/THIRD-PARTY-LICENSES.txt" "$STAGE/THIRD-PARTY-LICENSES.txt"
+rm -f "$DMG"
+hdiutil create -volname "DNSView $VERSION" -srcfolder "$STAGE" -format UDZO -ov "$DMG"
+codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun stapler staple "$DMG"
+xcrun stapler validate "$DMG"
+spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+echo "Notarised and stapled. Share $DMG"

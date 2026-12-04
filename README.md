@@ -1,0 +1,53 @@
+# dnsview
+
+dnsview is a local macOS tool that answers three questions about any name on one screen: what DNS says, which servers say it, and why they differ.
+
+It is a native Mac app with a window and a menu bar icon, and the same program is a full command-line tool.
+
+## What it does
+
+- Looks up every common record type and shows the full response
+- Compares answers side by side across resolvers and a zone's own nameservers
+- Traces delegation from the root, checks propagation and validates the DNSSEC chain
+- Checks zone health, email records (SPF, DKIM, DMARC, MTA-STS, BIMI) and edge/CDN aliases
+- Benchmarks resolvers on request
+- Shows registration data (RDAP, with WHOIS as fallback) and subdomains seen in certificate transparency logs
+- Compares zones held at Porkbun against live answers, read-only
+- Watches names and notifies you when an answer changes
+
+## Install
+
+dnsview needs macOS 27 or later on an Apple Silicon Mac.
+
+1. Download `DNSView-<version>.dmg` from the [latest release](../../releases/latest).
+2. Open it and drag DNSView to Applications.
+3. Open DNSView. The app is signed and notarised, so macOS opens it without a warning.
+
+To use it from Terminal as well, choose **Install Command-Line Tool…** from the DNSView menu, then run `dnsview --help`.
+
+## Privacy
+
+- The engine listens on `127.0.0.1` only, on a random port, and every request needs a token made fresh at each launch.
+- There is no telemetry, no update check and nothing loaded from a CDN.
+- DNS queries go to the resolvers and nameservers you ask about. Five features contact other services, and only when you run them: regional propagation, network-owner lookup, subdomain discovery, registration data and the provider view. [spec.md](spec.md) lists every service and address under "Defaults and external services".
+- Every query the app sends appears in its request log.
+- Porkbun keys and the optional Globalping token are kept in the macOS Keychain and handed to the engine in memory. dnsview never writes to a provider.
+
+## Build from source
+
+You need Go 1.27 and Xcode 27.
+
+```bash
+make build      # the engine and CLI, at bin/dnsview
+make test       # Go tests; they pass offline
+make app        # build/DNSView.app, signed for this Mac only
+make app-test   # Swift tests
+```
+
+`make sign` produces the signed, notarised disk image. It needs your own Developer ID certificate and a `notarytool` keychain profile; see [scripts/sign-and-notarise.sh](scripts/sign-and-notarise.sh).
+
+The engine is Go, in `engine/`. The Mac shell is Swift, in `app/`. [spec.md](spec.md) is the specification the project was built from.
+
+## Licence
+
+dnsview is released under the [MIT licence](LICENSE). The licences of the libraries compiled into it are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

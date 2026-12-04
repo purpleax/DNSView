@@ -7,7 +7,7 @@ GOENV := GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
 XCODE ?= /Applications/Xcode.app/Contents/Developer
 XCB := DEVELOPER_DIR=$(XCODE) xcodebuild -project app/DNSView.xcodeproj -scheme DNSView -derivedDataPath build/xcode
 
-.PHONY: build test app app-test icon sign clean
+.PHONY: build test app app-test icon licences sign clean
 
 # Builds the engine binary, which is also the CLI, to bin/dnsview.
 build:
@@ -32,7 +32,13 @@ app-test: build
 icon:
 	swift scripts/make-icon.swift app/DNSView/Assets.xcassets/AppIcon.appiconset
 
-# Signs build/DNSView.app with Developer ID, notarises and staples it.
+# Rewrites THIRD-PARTY-LICENSES.txt from the Go modules the engine is built
+# from. Run it after changing a dependency.
+licences:
+	scripts/third-party-licences.sh > THIRD-PARTY-LICENSES.txt
+
+# Signs build/DNSView.app with Developer ID, notarises and staples it, and
+# packs it into build/DNSView-<version>.dmg.
 # Needs NOTARY_PROFILE; see scripts/sign-and-notarise.sh.
 sign: app
 	scripts/sign-and-notarise.sh build/DNSView.app
