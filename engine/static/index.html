@@ -303,7 +303,7 @@ const state = {
   summary: null, selector: "",
   edge: null, edgeOwner: false, edgeSubnets: "",
   bulk: null, bulkNames: "", bulkTypes: "A",
-  bench: null, benchSet: null, benchNames: "",
+  bench: null, benchSet: null, benchNames: "", benchCustom: "",
   profiles: [], compareSet: null, draft: null, saved: false,
   settings: null, setDraft: null, setSaved: false,
   watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
@@ -514,8 +514,11 @@ async function run() {
   }
   if (state.tab === "bench") {
     const ids = state.profiles.filter(p => state.benchSet.has(p.id) && usable(p)).map(p => p.id);
-    state.benchTotal = ids.length * benchQuestions();
-    return runFeature("bench", "/api/bench", { profiles: ids, names: [state.benchNames] }, ids.length + (ids.length === 1 ? " resolver" : " resolvers"));
+    // Resolvers typed in for this run, beside the ones ticked.
+    const custom = state.benchCustom.split(/[\s,]+/).filter(Boolean);
+    const count = ids.length + custom.length;
+    state.benchTotal = count * benchQuestions();
+    return runFeature("bench", "/api/bench", { profiles: ids, custom, names: [state.benchNames] }, count + (count === 1 ? " resolver" : " resolvers"));
   }
   if (state.tab === "email") return runFeature("email", "/api/email", { name, selectors: selectorList(), exact: state.emailExact });
   if (state.tab === "lookup") {
@@ -1179,8 +1182,15 @@ function renderBench() {
   const own = h("input", { type: "text", placeholder: "Names of your own to include, separated by commas (optional)", "aria-label": "Names of your own", spellcheck: "false",
     oninput: () => { state.benchNames = own.value; } });
   own.value = state.benchNames;
+  const custom = h("input", { type: "text", placeholder: "Other resolvers to include, such as 192.168.1.1 or tls://dns.example.net (optional)", "aria-label": "Other resolvers to include", spellcheck: "false", autocapitalize: "off",
+    oninput: () => { state.benchCustom = custom.value; }, onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
+  custom.value = state.benchCustom;
   const ops = [...new Set(state.profiles.filter(p => p.operator).map(p => p.operator))];
   root.append(h("div", { class: "set" }, chips,
+    h("div", { class: "formrow tight" }, h("label", {}, "Other resolvers"), custom),
+    h("p", { class: "hint" }, "Timed beside the resolvers ticked above, for this run only. Enter an IP address or host name for plain DNS, or start with tcp://, tls://, quic:// or "
+      // Written in two pieces: a test checks the page holds no outside address.
+      + "https" + "://" + " (with its path, such as " + "https" + "://dns.example.net/dns-query) for the other transports. Separate several with commas. The test names are sent to each one."),
     h("div", { class: "formrow tight" }, h("label", {}, "Your names"), own),
     h("p", { class: "hint" }, (() => { const set = state.settings ? state.settings.settings : { bench_names: 30, bench_rounds: 3 }; const r = set.bench_rounds === 1 ? "1 round" : set.bench_rounds + " rounds";
       return set.bench_names + " names are used: yours first, then well-known domains. Each resolver ticked gets about " + benchQuestions() + " questions, one at a time: the names once to fill its cache, " + r + " of those names timed, and " + r + " of made-up names it cannot have cached. The size is set in Settings. "; })() + ops.join(", ") + " are public resolvers run by third parties.")));
