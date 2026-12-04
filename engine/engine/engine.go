@@ -39,6 +39,11 @@ type Options struct {
 	// DNSPort overrides port 53 for servers found by name, such as a zone's
 	// authoritative nameservers. Used by tests.
 	DNSPort string
+	// AddrMap, when set, rewrites the address a UDP, TCP or DNS over TLS
+	// query is sent to, just before connecting. Results and the request log
+	// still show the address asked for. Used by tests, so a made-up public
+	// address in a referral can lead to a server on 127.0.0.1.
+	AddrMap func(addr string) string
 }
 
 // Engine sends DNS queries. It is safe for concurrent use.
@@ -50,6 +55,7 @@ type Engine struct {
 	system  []string
 	roots   *x509.CertPool
 	dnsPort string
+	addrMap func(string) string
 }
 
 // New returns an Engine.
@@ -80,6 +86,7 @@ func New(o Options) *Engine {
 		system:  o.SystemServers,
 		roots:   o.RootCAs,
 		dnsPort: o.DNSPort,
+		addrMap: o.AddrMap,
 	}
 }
 

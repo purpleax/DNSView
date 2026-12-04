@@ -22,6 +22,8 @@ Usage:
   dnsview <name-or-ip> [flags]          same as "dnsview lookup"
   dnsview lookup <name-or-ip> [flags]
   dnsview compare <name-or-ip> [flags]  ask several resolvers and show differences
+  dnsview trace <name-or-ip> [flags]    follow the delegations from the root
+  dnsview propagation <name-or-ip> [flags]  compare the zone's own nameservers
   dnsview system [name]                 this Mac's resolvers; which one a name would use
   dnsview profiles                      list the built-in resolvers
   dnsview serve                         run the local API for the app
@@ -40,6 +42,10 @@ Compare flags:
   -t, --type TYPE     one record type (default A)
   -r, --resolver RESOLVER  resolver to include; repeat for more
                       (default: system, authoritative, google, quad9, opendns)
+      --json          print the same JSON the API returns
+
+Trace and propagation flags:
+  -t, --type TYPE     one record type (default A)
       --json          print the same JSON the API returns
 
 A RESOLVER is a built-in ID from "dnsview profiles", or an address:
@@ -74,6 +80,10 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return lookup(args[1:], stdout, stderr, engine.Options{})
 	case "compare":
 		return compare(args[1:], stdout, stderr, engine.Options{})
+	case "trace":
+		return trace(args[1:], stdout, stderr, engine.Options{})
+	case "propagation":
+		return propagation(args[1:], stdout, stderr, engine.Options{})
 	case "system":
 		return system(args[1:], stdout, stderr)
 	case "profiles":

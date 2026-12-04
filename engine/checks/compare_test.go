@@ -78,7 +78,7 @@ func TestCompareAllAgree(t *testing.T) {
 // One resolver pointed at a filtering DNS server is highlighted and named.
 func TestCompareFlagsBlackholeAnswer(t *testing.T) {
 	a, b, filter := testdns.Start(t), testdns.Start(t), testdns.Start(t)
-	filter.Blackhole = true
+	filter.SetBlackhole(true)
 	res := compare(t, newEngine(a), "example.test", "", resolver("One", a), resolver("Two", b), resolver("Filter", filter))
 	got := tags(res)
 	if got["One"] != "" || got["Two"] != "" || got["Filter"] != "differs,filtered" {
@@ -103,8 +103,8 @@ func TestCompareFlagsBlackholeAnswer(t *testing.T) {
 func TestCompareFlagsLoneRefusal(t *testing.T) {
 	a, b := testdns.Start(t), testdns.Start(t)
 	refuser, denier := testdns.Start(t), testdns.Start(t)
-	refuser.Rcode = dns.RcodeRefused
-	denier.Rcode = dns.RcodeNameError
+	refuser.SetRcode(dns.RcodeRefused)
+	denier.SetRcode(dns.RcodeNameError)
 	e := newEngine(a)
 	res := compare(t, e, "example.test", "A", resolver("One", a), resolver("Two", b), resolver("Refuser", refuser))
 	if got := tags(res); got["Refuser"] != "differs,filtered" || got["One"] != "" {

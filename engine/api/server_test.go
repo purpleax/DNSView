@@ -511,7 +511,7 @@ func TestProfilesRejectBadInput(t *testing.T) {
 func TestCompareFlagsFilteringResolver(t *testing.T) {
 	h := start(t)
 	filter := testdns.Start(t)
-	filter.Blackhole = true
+	filter.SetBlackhole(true)
 	body := fmt.Sprintf(`{"name":"example.test","type":"A","profiles":["system","authoritative"],"custom":[%q]}`, filter.Addr)
 	res := h.result(t, "/api/compare", body)
 	if res.Feature != "compare" || len(res.Queries) != 4 {
@@ -579,5 +579,101 @@ func TestSystemEndpoint(t *testing.T) {
 	}
 	if n := len(h.dns.Seen()); n != 0 {
 		t.Errorf("the system view sent %d DNS queries; it should send none", n)
+	}
+}
+
+// startTree is the harness with the engine pointed at a local copy of the
+// DNS tree, for the features that walk down from the root.
+func startTree(t *testing.T) (*harness, *testdns.Hierarchy) {
+	t.Helper()
+	tree := testdns.NewHierarchy(t)
+	eng := engine.New(engine.Options{Timeout: 300 * time.Millisecond, Retries: -1,
+		SystemServers: []string{tree.Resolver.Addr}, AddrMap: tree.AddrMap})
+	ln, err := api.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	srv := &http.Server{Handler: api.New(eng, token, port, "test").Handler()}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return &harness{base: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, dns: tree.Resolver, eng: eng}, tree
+}
+
+func TestTraceEndpoint(t *testing.T) {
+	h, tree := startTree(t)
+	tree.NS2.SetRcode(5)
+	res := h.result(t, "/api/trace", `{"name":"example.test","type":"A"}`)
+	if res.Feature != "trace" || res.Target != "example.test" || len(res.Findings) < 2 {
+		t.Fatalf("%+v", res)
+	}
+	if f := res.Findings[0]; f.Severity != "ok" || !strings.Contains(f.Title, "answered by ns1.example.test") {
+		t.Errorf("outcome: %+v", f)
+	}
+	path, _ := res.Findings[0].Evidence["path"].([]any)
+	if len(path) != 4 {
+		t.Errorf("path has %d steps: %v", len(path), path)
+	}
+	if f := res.Findings[1]; f.Severity != "warn" || f.Title != "ns2.example.test is lame for example.test" {
+		t.Errorf("lame: %+v", f)
+	}
+	var hops, lame int
+	for _, q := range res.Queries {
+		if has(q.Tags, "hop") {
+			hops++
+		}
+		if has(q.Tags, "lame") {
+			lame++
+		}
+	}
+	if hops != 3 || lame != 1 {
+		t.Errorf("hops %d lame %d", hops, lame)
+	}
+	// The request log names every server the trace spoke to.
+	_, log := h.do(t, "GET", "/api/log", "", auth)
+	for _, want := range []string{testdns.RootIP + ":53", testdns.TLDIP + ":53", testdns.NS1IP + ":53", testdns.NS2IP + ":53", "example.test SOA"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log is missing %s", want)
+		}
+	}
+}
+
+func TestPropagationEndpoint(t *testing.T) {
+	h, tree := startTree(t)
+	tree.NS2.Set("example.test", "example.test. 300 IN SOA ns1.example.test. hostmaster.example.test. 2026120302 7200 3600 1209600 300")
+	res := h.result(t, "/api/propagation", `{"name":"example.test"}`)
+	if res.Feature != "propagation" {
+		t.Fatalf("%+v", res)
+	}
+	rows, _ := res.Findings[0].Evidence["servers"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("servers: %v", res.Findings[0].Evidence)
+	}
+	found := false
+	for _, f := range res.Findings {
+		if f.Severity == "warn" && f.Title == "The nameservers have different SOA serials" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no serial warning: %+v", res.Findings)
+	}
+}
+
+func TestTraceAndPropagationRejectBadInput(t *testing.T) {
+	h, _ := startTree(t)
+	for _, path := range []string{"/api/trace", "/api/propagation"} {
+		for _, body := range []string{`{"name":""}`, `{"name":"bad name"}`, `{"name":"example.test","type":"AXFR"}`,
+			`{"name":"example.test","server":"9.9.9.9"}`, `not json`} {
+			if res, out := h.do(t, "POST", path, body, auth, jsonType); res.StatusCode != 400 {
+				t.Errorf("%s %s: status %d: %s", path, body, res.StatusCode, out)
+			}
+		}
+		if res, _ := h.do(t, "POST", path, `{"name":"example.test"}`, jsonType); res.StatusCode != 401 {
+			t.Errorf("%s without token: status %d", path, res.StatusCode)
+		}
+	}
+	if n := len(h.eng.Log().Entries()); n != 0 {
+		t.Errorf("rejected requests sent %d queries", n)
 	}
 }

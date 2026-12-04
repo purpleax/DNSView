@@ -58,6 +58,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/runs/{id}/events", s.handleEvents)
 	mux.HandleFunc("GET /api/log", s.handleLog)
 	mux.HandleFunc("POST /api/compare", s.handleCompare)
+	mux.HandleFunc("POST /api/trace", s.handleTrace)
+	mux.HandleFunc("POST /api/propagation", s.handlePropagation)
 	mux.HandleFunc("GET /api/profiles", s.handleProfilesGet)
 	mux.HandleFunc("POST /api/profiles", s.handleProfilesPost)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
@@ -226,6 +228,52 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 	req := checks.CompareRequest{Name: body.Name, Type: body.Type, Profiles: profiles}
 	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
 		return checks.Compare(ctx, s.eng, req, emit)
+	})
+}
+
+// questionBody is the JSON accepted by /api/trace and /api/propagation.
+type questionBody struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// readQuestion reads and validates a name and record type, so a bad request
+// fails with a 400 before anything is sent.
+func readQuestion(w http.ResponseWriter, r *http.Request) (questionBody, bool) {
+	var body questionBody
+	if !readJSON(w, r, &body) {
+		return body, false
+	}
+	if _, err := engine.ParseTarget(body.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return body, false
+	}
+	if body.Type != "" {
+		if _, err := engine.ParseType(body.Type); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return body, false
+		}
+	}
+	return body, true
+}
+
+func (s *Server) handleTrace(w http.ResponseWriter, r *http.Request) {
+	body, ok := readQuestion(w, r)
+	if !ok {
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Trace(ctx, s.eng, checks.TraceRequest{Name: body.Name, Type: body.Type}, emit)
+	})
+}
+
+func (s *Server) handlePropagation(w http.ResponseWriter, r *http.Request) {
+	body, ok := readQuestion(w, r)
+	if !ok {
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Propagation(ctx, s.eng, checks.PropagationRequest{Name: body.Name, Type: body.Type}, emit)
 	})
 }
 

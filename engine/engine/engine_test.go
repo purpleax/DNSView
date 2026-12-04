@@ -348,7 +348,7 @@ func TestAllCommonTypes(t *testing.T) {
 
 func TestQueriesRunInParallel(t *testing.T) {
 	srv := testdns.Start(t)
-	srv.Delay = 150 * time.Millisecond
+	srv.SetDelay(150 * time.Millisecond)
 	e := engine.New(engine.Options{})
 	types := []string{"A", "AAAA", "MX", "TXT", "NS", "SOA", "CAA", "DS"}
 	start := time.Now()

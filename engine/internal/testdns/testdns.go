@@ -84,17 +84,27 @@ type Server struct {
 	records map[string][]dns.RR // key: lowercase name + "|" + type
 	names   map[string]bool
 	soa     dns.RR
+	cuts    map[string]cut // delegations to child zones, by child zone name
 
 	active, peak atomic.Int32
 	mu           sync.Mutex
 	seen         []string
 }
 
-// Start runs a server on a free port for the life of the test.
+// cut is a delegation: the child zone's NS records and any glue addresses.
+type cut struct{ ns, glue []dns.RR }
+
+// Start runs a server holding Zone on a free port for the life of the test.
 func Start(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{records: map[string][]dns.RR{}, names: map[string]bool{}, Delay: 60 * time.Millisecond}
-	for _, line := range Zone {
+	return StartZone(t, Zone...)
+}
+
+// StartZone runs a server holding the records given, one per line.
+func StartZone(t testing.TB, lines ...string) *Server {
+	t.Helper()
+	s := &Server{records: map[string][]dns.RR{}, names: map[string]bool{}, cuts: map[string]cut{}, Delay: 60 * time.Millisecond}
+	for _, line := range lines {
 		rr, err := dns.New(line)
 		if err != nil {
 			t.Fatalf("testdns: bad zone line %q: %v", line, err)
@@ -153,6 +163,14 @@ func (s *Server) serve(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	}
 }
 
+// SetBlackhole, SetRcode and SetDelay change the server's behaviour while
+// it is running.
+func (s *Server) SetBlackhole(on bool) { s.mu.Lock(); s.Blackhole = on; s.mu.Unlock() }
+
+func (s *Server) SetRcode(rc uint16) { s.mu.Lock(); s.Rcode = rc; s.mu.Unlock() }
+
+func (s *Server) SetDelay(d time.Duration) { s.mu.Lock(); s.Delay = d; s.mu.Unlock() }
+
 // Set replaces the records at one name and type, so two servers can be made
 // to disagree.
 func (s *Server) Set(name string, lines ...string) {
@@ -168,6 +186,34 @@ func (s *Server) Set(name string, lines ...string) {
 	name = strings.ToLower(strings.TrimSuffix(name, ".")) + "."
 	s.records[key(name, typ)] = rrs
 	s.names[name] = true
+}
+
+// Delegate makes the server answer questions at or below child with a
+// referral, as a parent zone does. The lines are the child's NS records and
+// any glue address records.
+func (s *Server) Delegate(child string, lines ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var c cut
+	for _, l := range lines {
+		rr := mustRR(l)
+		if dns.RRToType(rr) == dns.TypeNS {
+			c.ns = append(c.ns, rr)
+		} else {
+			c.glue = append(c.glue, rr)
+		}
+	}
+	s.cuts[strings.ToLower(strings.TrimSuffix(child, "."))+"."] = c
+}
+
+// referral returns the delegation that covers name, if there is one.
+func (s *Server) referral(name string) (cut, bool) {
+	for child, c := range s.cuts {
+		if name == child || strings.HasSuffix(name, "."+child) {
+			return c, true
+		}
+	}
+	return cut{}, false
 }
 
 // answer builds the packed reply to r, or nil when there is none to send.
@@ -205,8 +251,9 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 	case name == RefusedName:
 		m.Rcode = dns.RcodeRefused
 	case name == SlowName:
+		delay := s.Delay
 		s.mu.Unlock()
-		time.Sleep(s.Delay)
+		time.Sleep(delay)
 		s.mu.Lock()
 		m.Answer = []dns.RR{mustRR(SlowName + " 300 IN A 192.0.2.99")}
 	case name == BigName:
@@ -217,9 +264,13 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 				m.Answer = append(m.Answer, mustRR(fmt.Sprintf(`%s 300 IN TXT "record %02d %s"`, BigName, i, strings.Repeat("x", 60))))
 			}
 		}
+	case s.covered(name, qtype):
+		c, _ := s.referral(name)
+		m.Authoritative = false
+		m.Ns, m.Extra = c.ns, c.glue
 	case !s.names[name]:
 		m.Rcode = dns.RcodeNameError
-		m.Ns = []dns.RR{s.soa}
+		m.Ns = s.negative()
 	default:
 		m.Answer = s.records[key(name, qtype)]
 		if len(m.Answer) == 0 && qtype != dns.TypeCNAME {
@@ -230,7 +281,7 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 			}
 		}
 		if len(m.Answer) == 0 {
-			m.Ns = []dns.RR{s.soa}
+			m.Ns = s.negative()
 		}
 	}
 
@@ -238,6 +289,25 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 		return nil
 	}
 	return m
+}
+
+// negative is the authority section of an answer with no records: the
+// zone's SOA, when it has one.
+func (s *Server) negative() []dns.RR {
+	if s.soa == nil {
+		return nil
+	}
+	return []dns.RR{s.soa}
+}
+
+// covered reports whether a question belongs to a delegated child zone. A
+// name the server holds records for itself is answered from those.
+func (s *Server) covered(name string, qtype uint16) bool {
+	if len(s.records[key(name, qtype)]) > 0 {
+		return false
+	}
+	_, ok := s.referral(name)
+	return ok
 }
 
 // Roots returns a pool that trusts the server's certificate. The

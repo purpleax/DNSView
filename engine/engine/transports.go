@@ -39,11 +39,15 @@ func (e *Engine) attemptClassic(ctx context.Context, req Request) (*dns.Msg, tim
 		conn net.Conn
 		err  error
 	)
+	addr := req.Addr
+	if e.addrMap != nil {
+		addr = e.addrMap(addr)
+	}
 	if req.Transport == "dot" {
 		td := &tls.Dialer{NetDialer: d, Config: e.tlsConfig(req.Upstream, "dot")}
-		conn, err = td.DialContext(ctx, "tcp", req.Addr)
+		conn, err = td.DialContext(ctx, "tcp", addr)
 	} else {
-		conn, err = d.DialContext(ctx, req.Transport, req.Addr)
+		conn, err = d.DialContext(ctx, req.Transport, addr)
 	}
 	if err != nil {
 		return nil, 0, err

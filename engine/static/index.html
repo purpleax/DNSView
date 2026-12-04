@@ -116,6 +116,12 @@ td input[type=text], td select { height: 28px; width: 100%; min-width: 110px; }
 .formrow .spacer { flex: 1; }
 td.nowrap { white-space: nowrap; }
 #compare td.data { width: 38%; }
+#trace td.data { width: 44%; } #propagation td.data { width: 34%; }
+.note0 { color: var(--muted); font-size: 12.5px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.cols .card h3 { margin-bottom: 4px; }
+.card li.only { color: var(--warn); font-weight: 700; }
+details.all { margin-top: 6px; } details.all > summary { cursor: pointer; color: var(--accent); margin-bottom: 12px; }
 </style>
 </head>
 <body>
@@ -134,6 +140,8 @@ td.nowrap { white-space: nowrap; }
     <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
     <button role="tab" data-tab="lookup" aria-selected="false">Lookup</button>
     <button role="tab" data-tab="compare" aria-selected="false">Compare</button>
+    <button role="tab" data-tab="trace" aria-selected="false">Trace</button>
+    <button role="tab" data-tab="propagation" aria-selected="false">Propagation</button>
     <button role="tab" data-tab="system" aria-selected="false">This Mac</button>
     <span class="spacer"></span>
     <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
@@ -145,6 +153,8 @@ td.nowrap { white-space: nowrap; }
   <section id="overview"></section>
   <section id="lookup" class="hidden"></section>
   <section id="compare" class="hidden"></section>
+  <section id="trace" class="hidden"></section>
+  <section id="propagation" class="hidden"></section>
   <section id="system" class="hidden"></section>
   <section id="settings" class="hidden"></section>
   <section id="log" class="hidden"></section>
@@ -166,7 +176,7 @@ function h(tag, props, ...kids) {
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (v !== false && v != null) el.setAttribute(k, v);
   }
-  for (const kid of kids.flat()) {
+  for (const kid of kids.flat(Infinity)) {
     if (kid == null || kid === false) continue;
     el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   }
@@ -187,11 +197,11 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "system", "settings", "log"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
-  overview: null, lookup: null, compare: null, system: null,
+  overview: null, lookup: null, compare: null, trace: null, propagation: null, system: null,
   profiles: [], compareSet: null, draft: null, saved: false,
 };
 
@@ -267,6 +277,8 @@ function updateHint() {
   const p = state.profiles.find(x => x.id === $("resolver").value);
   let text = "The name you look up is sent to the resolver chosen here and nowhere else.";
   if (state.tab === "compare") text = "Compare sends the name to every resolver ticked below.";
+  else if (state.tab === "trace") text = "Trace asks the system resolver for the root servers, then sends the name to one nameserver of each zone on the way down, and to every nameserver of the last zone.";
+  else if (state.tab === "propagation") text = "Propagation follows the delegations as Trace does, then sends the name to every nameserver of its zone.";
   else if (state.tab === "system") text = "Enter a name and press Run to see which of this Mac's resolvers it would use. Nothing is sent.";
   else if (p && p.operator) text = "The name you look up is sent to " + p.operator + ", a public resolver run by a third party.";
   else if ($("resolver").value === "CUSTOM") text = "The name you look up is sent to the address you enter. Use a scheme for other transports: tcp://, tls://, quic://, or a DNS over HTTPS address.";
@@ -331,6 +343,10 @@ async function run() {
       name, type: pick.all ? "A" : pick.types[0],
       profiles: state.profiles.filter(p => state.compareSet.has(p.id) && usable(p)).map(p => p.id),
     });
+  }
+  if (state.tab === "trace" || state.tab === "propagation") {
+    const pick = selectedTypes();
+    return runFeature(state.tab, "/api/" + state.tab, { name, type: pick.all ? "A" : pick.types[0] });
   }
   const tab = state.tab === "overview" ? "overview" : "lookup";
   const pick = tab === "overview" ? { all: true, types: [] } : selectedTypes();
@@ -427,7 +443,7 @@ function renderQuery(q) {
   const st = status(q);
   const box = h("div", { class: "query" });
   const copyAll = h("button", { class: "mini", type: "button", onclick: () => copyText(q.raw || q.error, copyAll) }, "Copy raw");
-  box.append(h("div", { class: "head" }, h("h3", {}, q.question), h("span", { class: "pill " + st.cls }, st.text), q.raw ? copyAll : null));
+  box.append(h("div", { class: "head" }, h("h3", {}, q.question), q.resolver ? h("span", { class: "note0" }, "asked of " + q.resolver) : null, h("span", { class: "pill " + st.cls }, st.text), q.raw ? copyAll : null));
   if (q.error) {
     box.append(h("p", { class: "msg err" }, q.error));
     return box;
@@ -502,6 +518,140 @@ function renderFindings(findings, root) {
       h("p", {}, f.explanation),
       f.evidence && Object.keys(f.evidence).length ? h("details", {}, h("summary", {}, "Evidence"), h("pre", {}, JSON.stringify(f.evidence, null, 2))) : null));
   }
+}
+
+// rawToggle returns a "Show raw" button and the hidden row it opens.
+function rawToggle(q, cols) {
+  const raw = h("tr", { class: "rawrow hidden" }, h("td", { colspan: cols }, q.raw || q.error));
+  const toggle = h("button", { class: "mini", type: "button", "aria-expanded": "false", onclick: () => {
+    const open = raw.classList.toggle("hidden") === false;
+    toggle.textContent = open ? "Hide raw" : "Show raw";
+    toggle.setAttribute("aria-expanded", String(open));
+  } }, "Show raw");
+  return { raw, toggle };
+}
+
+function tableBox(heads, tbody) {
+  return h("div", { class: "query" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map(t => h("th", {}, t)))), tbody));
+}
+
+function allQueries(res) {
+  return h("details", { class: "all" }, h("summary", {}, "Every query sent (" + res.queries.length + ")"), res.queries.map(renderQuery));
+}
+
+function serialOf(q) {
+  const soa = q.answers.find(r => r.type === "SOA");
+  return soa ? soa.data.split(/\s+/)[2] || "–" : "–";
+}
+
+function renderTrace() {
+  const root = $("trace");
+  root.replaceChildren();
+  const res = state.trace;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name and press Run to follow the delegations from the root servers down to the zone that holds it."));
+    return;
+  }
+  root.append(summaryLine(res));
+  renderFindings(res.findings, root);
+  if (!res.queries.length) return;
+
+  const zones = {};
+  for (const f of res.findings || []) for (const st of (f.evidence && f.evidence.path) || []) if (st.query !== undefined) zones[st.query] = st.zone;
+  const steps = h("tbody", {}), checks = h("tbody", {});
+  let n = 0;
+  res.queries.forEach((q, i) => {
+    const tags = q.tags || [];
+    const { raw, toggle } = rawToggle(q, tags.includes("check") ? 6 : 8);
+    if (tags.includes("check")) {
+      const lame = tags.includes("lame");
+      checks.append(h("tr", { class: lame ? "failed" : "" },
+        h("td", { class: "plain" }, q.resolver), h("td", {}, q.server || "–"),
+        h("td", {}, h("span", { class: "pill " + (lame ? "bad" : "ok") }, lame ? "Lame" : "Authoritative")),
+        h("td", { class: "nowrap" }, q.error ? "–" : q.rtt_ms + " ms"),
+        h("td", { class: "data" }, lame ? (q.error || q.rcode + ", flags: " + (q.flags.join(" ") || "none")) : "serial " + serialOf(q)),
+        h("td", { class: "act" }, toggle)), raw);
+      return;
+    }
+    n++;
+    const ns = q.authority.filter(r => r.type === "NS");
+    let result, st = status(q);
+    if (q.error) result = q.error;
+    else if (tags.includes("roots")) {
+      const roots = q.answers.filter(r => r.type === "NS");
+      st = { cls: roots.length ? "ok" : "warn", text: roots.length ? "Root servers" : "No root servers" };
+      result = roots.length ? roots.map(r => r.data.replace(/\.$/, "")).sort().join(", ") : "The answer listed no root servers, so the built-in list is used.";
+    } else if (tags.includes("lame")) {
+      st = { cls: "bad", text: "Lame" };
+      result = ns.length ? "Pointed to " + ns[0].name + " instead of answering" : "Answered " + q.rcode;
+    } else if (q.answers.length) {
+      st = { cls: "ok", text: "Answer" };
+      result = q.answers.map(r => h("span", { class: "rec" }, r.type + " " + r.data));
+    } else if (ns.length && q.rcode === "NOERROR") {
+      st = { cls: "idle", text: "Referral" };
+      result = [h("span", { class: "rec" }, "to " + ns[0].name + " (" + ns.length + (ns.length === 1 ? " nameserver)" : " nameservers)")),
+        h("span", { class: "rec note0" }, ns.map(r => r.data.replace(/\.$/, "")).join(", "))];
+    } else result = emptyReason(q);
+    steps.append(h("tr", { class: q.error || tags.includes("lame") ? "failed" : "" },
+      h("td", {}, n), h("td", {}, zones[i] !== undefined ? zones[i] : "–"),
+      h("td", { class: "plain" }, q.resolver), h("td", {}, q.server || "–"),
+      h("td", {}, h("span", { class: "pill " + st.cls }, st.text)),
+      h("td", { class: "nowrap" }, q.error ? "–" : q.rtt_ms + " ms"), h("td", { class: "data" }, result),
+      h("td", { class: "act" }, toggle)), raw);
+  });
+  root.append(h("h2", {}, "Path from the root"), tableBox(["Step", "Zone", "Asked", "Server", "Result", "Time", "Response", ""], steps));
+  if (checks.children.length) {
+    root.append(h("h2", {}, "Nameservers at the last delegation"),
+      h("p", { class: "note" }, "Each was asked for the zone's SOA record with recursion off. One that does not answer authoritatively is lame."),
+      tableBox(["Nameserver", "Server", "Status", "Time", "Detail", ""], checks));
+  }
+  if (!res.pending) root.append(allQueries(res));
+}
+
+function mostCommon(values) {
+  const count = {};
+  let best;
+  for (const v of values) { count[v] = (count[v] || 0) + 1; if (best === undefined || count[v] > count[best]) best = v; }
+  return best;
+}
+
+function renderPropagation() {
+  const root = $("propagation");
+  root.replaceChildren();
+  const res = state.propagation;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name, choose one record type and press Run to ask every nameserver of its zone directly."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  const over = (res.findings.find(f => f.evidence && f.evidence.servers) || {}).evidence;
+  renderFindings(res.findings.filter(f => !(f.evidence && f.evidence.servers)), root);
+  if (over) {
+    const ok = over.servers.filter(r => r.status === "ok");
+    const serial = mostCommon(ok.map(r => r.serial)), answer = mostCommon(ok.map(r => r.answer));
+    const tbody = h("tbody", {});
+    for (const r of over.servers) {
+      const listed = r.in_parent && r.in_child ? "Parent and zone" : r.in_parent ? "Parent only" : r.in_child ? "Zone only" : "–";
+      const bad = r.status !== "ok";
+      const differs = !bad && (r.serial !== serial || r.answer !== answer);
+      tbody.append(h("tr", { class: bad ? "failed" : differs ? "differs" : "" },
+        h("td", { class: "plain" }, r.nameserver), h("td", {}, r.server || "–"),
+        h("td", { class: "plain" }, listed),
+        h("td", {}, bad ? h("span", { class: "pill bad" }, "No answer") : h("span", { class: "rec" + (r.serial !== serial ? " diff" : "") }, r.serial)),
+        h("td", { class: "nowrap" }, bad ? "–" : r.rtt_ms + " ms"),
+        h("td", { class: "data" }, bad ? r.why : h("span", { class: "rec" + (r.answer !== answer ? " diff" : "") }, r.answer))));
+    }
+    root.append(h("h2", {}, "Each nameserver of " + over.zone),
+      tableBox(["Nameserver", "Server", "Listed by", "SOA serial", "Time", "Answer for " + over.question], tbody));
+    if (over.parent_ns) {
+      const list = (title, mine, other) => h("div", { class: "card" }, h("h3", {}, title),
+        mine.length ? h("ul", {}, mine.map(n => h("li", { class: other.includes(n) ? "" : "only" }, n + (other.includes(n) ? "" : "  (only here)")))) : h("p", { class: "none" }, "None found"));
+      root.append(h("h2", {}, "Nameserver lists"), h("div", { class: "cols" },
+        list("The parent zone lists", over.parent_ns, over.child_ns), list("The zone itself lists", over.child_ns, over.parent_ns)));
+    }
+  }
+  root.append(allQueries(res));
 }
 
 function recKey(r) { return r.type + " " + r.data.toLowerCase(); }
@@ -663,20 +813,22 @@ async function saveProfiles() {
 }
 
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
 }
 
 function switchTab(tab) {
   state.tab = tab;
   for (const b of document.querySelectorAll("nav [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
   for (const id of TABS) $(id).classList.toggle("hidden", id !== tab);
-  // The type picker applies to Lookup and Compare; Overview always runs the
-  // common set. The resolver picker applies to Overview and Lookup.
-  const typed = tab === "lookup" || tab === "compare" || tab === "settings" || tab === "log";
+  // The type picker applies to Lookup, Compare, Trace and Propagation;
+  // Overview always runs the common set. The resolver picker applies to
+  // Overview and Lookup.
+  const noResolver = tab === "compare" || tab === "system" || tab === "trace" || tab === "propagation";
+  const typed = tab === "lookup" || tab === "compare" || tab === "trace" || tab === "propagation" || tab === "settings" || tab === "log";
   $("type").disabled = !typed;
   $("typenum").disabled = !typed;
-  $("resolver").disabled = tab === "compare" || tab === "system";
-  $("server").disabled = tab === "compare" || tab === "system";
+  $("resolver").disabled = noResolver;
+  $("server").disabled = noResolver;
   updateHint();
   render();
 }

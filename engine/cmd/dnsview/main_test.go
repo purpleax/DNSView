@@ -323,7 +323,7 @@ func TestServeByHandPrintsAddress(t *testing.T) {
 func TestCompareCommand(t *testing.T) {
 	a, b := testdns.Start(t), testdns.Start(t)
 	filter := testdns.Start(t)
-	filter.Blackhole = true
+	filter.SetBlackhole(true)
 	code, out, errb := cli("compare", "example.test", "-r", a.Addr, "-r", "tcp://"+b.Addr, "-r", filter.Addr)
 	if code != 0 || errb != "" {
 		t.Fatalf("code %d stderr %q", code, errb)
@@ -366,5 +366,84 @@ func TestProfilesAndSystemCommands(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("system output is missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func treeOptions(h *testdns.Hierarchy) engine.Options {
+	return engine.Options{Timeout: 300 * time.Millisecond, Retries: -1, SystemServers: []string{h.Resolver.Addr}, AddrMap: h.AddrMap}
+}
+
+func TestTraceCommand(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	h.NS2.SetRcode(5)
+	var out, errb bytes.Buffer
+	if code := trace([]string{"example.test"}, &out, &errb, treeOptions(h)); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d stderr %q", code, errb.String())
+	}
+	for _, want := range []string{
+		"1  System resolver (" + h.Resolver.Addr + ")  NOERROR",
+		"root servers: a.root",
+		"2  a.root (198.51.100.1:53)  NOERROR",
+		"referral to test.: a.nic.test",
+		"referral to example.test.: ns1.example.test, ns2.example.test",
+		"4  ns1.example.test (198.51.100.11:53)  NOERROR",
+		"example.test.  300  A  192.0.2.10",
+		"Nameserver check (example.test SOA, recursion off)",
+		"2026120401",
+		"LAME",
+		"OK  example.test A was answered by ns1.example.test",
+		"WARN  ns2.example.test is lame for example.test",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+
+	out.Reset()
+	code := trace([]string{"--json", "-t", "MX", "example.test"}, &out, &errb, treeOptions(h))
+	var res engine.Result
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 0 || res.Feature != "trace" {
+		t.Fatalf("json: code %d, %v\n%s", code, err, out.String())
+	}
+	// A trace that cannot finish exits 1; bad usage exits 2 and sends nothing.
+	h.NS1.SetRcode(5)
+	out.Reset()
+	if code := trace([]string{"example.test"}, &out, &errb, treeOptions(h)); code != 1 || !strings.Contains(out.String(), "ERROR  The trace stopped at example.test") {
+		t.Errorf("stopped trace: code %d\n%s", code, out.String())
+	}
+	for _, bad := range [][]string{{}, {"a.test", "b.test"}, {"bad name"}, {"example.test", "-t", "A", "-t", "MX"}, {"example.test", "--nope"}} {
+		if code := trace(bad, &out, &errb, treeOptions(h)); code != 2 {
+			t.Errorf("%v: code %d", bad, code)
+		}
+	}
+}
+
+func TestPropagationCommand(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	h.NS2.Set("example.test", "example.test. 300 IN SOA ns1.example.test. hostmaster.example.test. 2026120302 7200 3600 1209600 300")
+	var out, errb bytes.Buffer
+	if code := propagation([]string{"www.example.test"}, &out, &errb, treeOptions(h)); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d stderr %q", code, errb.String())
+	}
+	for _, want := range []string{
+		"www.example.test is in the zone example.test, served by 2 nameservers",
+		"ns1.example.test  198.51.100.11:53  parent, zone  2026120401",
+		"ns2.example.test  198.51.100.12:53  parent, zone  2026120302",
+		"A 192.0.2.10",
+		"WARN  The nameservers have different SOA serials",
+		"OK  All 2 nameservers give the same answer for www.example.test A",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	code := propagation([]string{"example.test", "--json"}, &out, &errb, treeOptions(h))
+	var res engine.Result
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 0 || res.Feature != "propagation" {
+		t.Fatalf("json: code %d, %v\n%s", code, err, out.String())
+	}
+	if code := propagation([]string{"bad name"}, &out, &errb, treeOptions(h)); code != 2 {
+		t.Errorf("bad name: code %d", code)
 	}
 }
