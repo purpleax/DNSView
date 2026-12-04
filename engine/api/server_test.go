@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bufio"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -751,6 +752,161 @@ func TestValidationEndpointsRejectBadInput(t *testing.T) {
 			}
 		}
 		if res, _ := h.do(t, "POST", path, `{"name":"example.test"}`, jsonType); res.StatusCode != 401 {
+			t.Errorf("%s without token: status %d", path, res.StatusCode)
+		}
+	}
+	if n := len(h.eng.Log().Entries()); n != 0 {
+		t.Errorf("rejected requests sent %d queries", n)
+	}
+}
+
+// start posts a request and returns the run's ID and its result.
+func (h *harness) start(t *testing.T, path, body string) (string, engine.Result) {
+	t.Helper()
+	res, out := h.do(t, "POST", path, body, auth, jsonType)
+	if res.StatusCode != 202 {
+		t.Fatalf("%s: status %d: %s", path, res.StatusCode, out)
+	}
+	var r struct {
+		RunID string `json:"run_id"`
+	}
+	json.Unmarshal([]byte(out), &r)
+	for _, ev := range h.events(t, r.RunID) {
+		if ev.name == "result" {
+			var got engine.Result
+			if err := json.Unmarshal([]byte(ev.data), &got); err != nil {
+				t.Fatal(err)
+			}
+			return r.RunID, got
+		}
+	}
+	t.Fatalf("%s: no result event", path)
+	return "", engine.Result{}
+}
+
+func TestEdgeEndpoint(t *testing.T) {
+	h, tree := startTree(t)
+	tree.Resolver.Set("10.2.0.192.origin.asn.cymru.com", `10.2.0.192.origin.asn.cymru.com. 300 IN TXT "64500 | 192.0.2.0/24 | ZZ | arin | 2020-01-02"`)
+	tree.NS1.SetForSubnet("198.51.100.0/24", "example.test. 60 IN A 192.0.2.77")
+	res := h.result(t, "/api/edge", `{"name":"example.test","owner":true,"subnets":["198.51.100.0/24"]}`)
+	if res.Feature != "edge" || len(res.Findings) != 3 {
+		t.Fatalf("%+v", res.Findings)
+	}
+	for i, want := range []string{
+		"example.test points straight at 1 address",
+		"Every address is in a network run by AS64500",
+		"The answer for example.test changes with the client's network",
+	} {
+		if res.Findings[i].Title != want {
+			t.Errorf("finding %d: %q", i, res.Findings[i].Title)
+		}
+	}
+	// The client subnet sent, and what the server said of it, is in the result.
+	var withSubnet int
+	for _, q := range res.Queries {
+		if q.Subnet != nil && q.Subnet.Sent == "198.51.100.0/24" && q.Subnet.Scope == 24 {
+			withSubnet++
+		}
+	}
+	if withSubnet != 1 {
+		t.Errorf("%d queries carry the subnet", withSubnet)
+	}
+	// Without owner, a plain run asks Team Cymru nothing.
+	before := len(tree.Resolver.Seen())
+	h.result(t, "/api/edge", `{"name":"example.test"}`)
+	for _, q := range tree.Resolver.Seen()[before:] {
+		if strings.Contains(q, "cymru") {
+			t.Errorf("asked %s without being told to", q)
+		}
+	}
+}
+
+func TestBulkEndpointAndCSV(t *testing.T) {
+	h, tree := startTree(t)
+	tree.Resolver.Set("evil.example.test", `evil.example.test. 300 IN TXT "=cmd|' /C calc'!A0" "a,b"`)
+	id, res := h.start(t, "/api/bulk", `{"names":["example.test\nevil.example.test\nnope.example.test"],"types":["A","TXT"]}`)
+	if res.Feature != "bulk" || res.Target != "3 names" || len(res.Queries) != 6 {
+		t.Fatalf("%+v", res)
+	}
+	r, out := h.do(t, "GET", "/api/runs/"+id+"/csv", "", auth)
+	if r.StatusCode != 200 || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/csv") ||
+		!strings.Contains(r.Header.Get("Content-Disposition"), `filename="dnsview-bulk.csv"`) {
+		t.Fatalf("csv: %d %v", r.StatusCode, r.Header)
+	}
+	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil || len(recs) != 7 {
+		t.Fatalf("csv: %v\n%s", err, out)
+	}
+	if recs[1][0] != "example.test" || recs[1][4] != "192.0.2.10" || recs[5][2] != "NXDOMAIN" {
+		t.Errorf("rows: %v", recs)
+	}
+	for _, rec := range recs {
+		for _, cell := range rec {
+			if cell != "" && strings.ContainsAny(cell[:1], "=+-@") {
+				t.Errorf("cell %q would run as a formula", cell)
+			}
+		}
+	}
+	// The export needs the token like everything else, and a real bulk or benchmark run.
+	if r, _ := h.do(t, "GET", "/api/runs/"+id+"/csv", ""); r.StatusCode != 401 {
+		t.Errorf("csv without token: %d", r.StatusCode)
+	}
+	if r, _ := h.do(t, "GET", "/api/runs/nosuchrun/csv", "", auth); r.StatusCode != 404 {
+		t.Errorf("csv of unknown run: %d", r.StatusCode)
+	}
+	other, _ := h.start(t, "/api/lookup", `{"name":"example.test"}`)
+	if r, _ := h.do(t, "GET", "/api/runs/"+other+"/csv", "", auth); r.StatusCode != 400 {
+		t.Errorf("csv of a lookup: %d", r.StatusCode)
+	}
+	// A saved resolver can be chosen by ID; an unknown one is refused.
+	if r, out := h.do(t, "POST", "/api/bulk", `{"names":["example.test"],"profile":"nope"}`, auth, jsonType); r.StatusCode != 400 || !strings.Contains(out, "no resolver with ID") {
+		t.Errorf("unknown profile: %d %s", r.StatusCode, out)
+	}
+}
+
+func TestBenchEndpoint(t *testing.T) {
+	h, tree := startTree(t)
+	body := fmt.Sprintf(`{"custom":["%s"],"names":["example.test"],"rounds":1}`, tree.Resolver.Addr)
+	id, res := h.start(t, "/api/bench", body)
+	if res.Feature != "bench" || len(res.Findings) != 1 || !strings.Contains(res.Findings[0].Title, "answers cached names in") {
+		t.Fatalf("%+v", res.Findings)
+	}
+	rows := res.Findings[0].Evidence["resolvers"].([]any)
+	row := rows[0].(map[string]any)
+	cached, uncached := row["cached"].(map[string]any), row["uncached"].(map[string]any)
+	if len(rows) != 1 || row["rank"] != 1.0 || cached["sent"] != 30.0 || uncached["answered"] != 30.0 || cached["median_ms"].(float64) <= 0 || cached["p95_ms"].(float64) < cached["median_ms"].(float64) {
+		t.Errorf("row: %v", row)
+	}
+	// 30 names once to warm up, then one cached and one uncached round.
+	var warm, made int
+	for _, q := range tree.Resolver.Seen() {
+		if strings.HasPrefix(q, "dnsview-") {
+			made++
+		} else {
+			warm++
+		}
+	}
+	if warm != 60 || made != 30 {
+		t.Errorf("server saw %d plain and %d made-up names", warm, made)
+	}
+	if r, out := h.do(t, "GET", "/api/runs/"+id+"/csv", "", auth); r.StatusCode != 200 || !strings.HasPrefix(out, "rank,resolver,transport,server,first_ms,cached_median_ms") || strings.Count(out, "\n") != 2 {
+		t.Errorf("csv: %d\n%s", r.StatusCode, out)
+	}
+}
+
+func TestEdgeBulkBenchRejectBadInput(t *testing.T) {
+	h, _ := startTree(t)
+	for path, bodies := range map[string][]string{
+		"/api/edge":  {`{"name":""}`, `{"name":"bad name"}`, `{"name":"example.test","subnets":["nonsense"]}`, `{"name":"192.0.2.1","subnets":["10.0.0.0/8"]}`, `{"name":"example.test","type":"A"}`},
+		"/api/bulk":  {`{"names":[]}`, `{"names":["ok.test\nbad!name"]}`, `{"names":["example.test"],"types":["AXFR"]}`, `{"names":"example.test"}`, `{"names":["example.test"],"server":"ftp://x"}`},
+		"/api/bench": {`{"rounds":9}`, `{"names":["192.0.2.1"]}`, `{"profiles":["nope"]}`, `{"custom":["ftp://x"]}`, `{"profiles":["authoritative"]}`},
+	} {
+		for _, body := range bodies {
+			if res, out := h.do(t, "POST", path, body, auth, jsonType); res.StatusCode != 400 {
+				t.Errorf("%s %s: status %d: %s", path, body, res.StatusCode, out)
+			}
+		}
+		if res, _ := h.do(t, "POST", path, `{"name":"example.test","names":["example.test"]}`, jsonType); res.StatusCode != 401 {
 			t.Errorf("%s without token: status %d", path, res.StatusCode)
 		}
 	}

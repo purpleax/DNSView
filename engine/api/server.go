@@ -26,6 +26,9 @@ import (
 // runTimeout bounds how long one lookup run may take in total.
 const runTimeout = 60 * time.Second
 
+// longRunTimeout bounds a bulk or benchmark run, which is paced on purpose.
+const longRunTimeout = 10 * time.Minute
+
 // Server is the local API server.
 type Server struct {
 	eng     *engine.Engine
@@ -63,6 +66,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/dnssec", s.handleDNSSEC)
 	mux.HandleFunc("POST /api/health", s.handleZoneHealth)
 	mux.HandleFunc("POST /api/email", s.handleEmail)
+	mux.HandleFunc("POST /api/edge", s.handleEdge)
+	mux.HandleFunc("POST /api/bulk", s.handleBulk)
+	mux.HandleFunc("POST /api/bench", s.handleBench)
+	mux.HandleFunc("GET /api/runs/{id}/csv", s.handleCSV)
 	mux.HandleFunc("GET /api/profiles", s.handleProfilesGet)
 	mux.HandleFunc("POST /api/profiles", s.handleProfilesPost)
 	mux.HandleFunc("GET /api/system", s.handleSystem)
@@ -167,16 +174,21 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 
 // start runs a feature in the background and answers with its run ID.
 func (s *Server) start(w http.ResponseWriter, fn func(context.Context, func(engine.Query)) (*engine.Result, error)) {
+	s.startFor(w, runTimeout, fn)
+}
+
+func (s *Server) startFor(w http.ResponseWriter, limit time.Duration, fn func(context.Context, func(engine.Query)) (*engine.Result, error)) {
 	id, run := s.runs.create()
 	go func() {
 		defer run.finish()
-		ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		res, err := fn(ctx, func(q engine.Query) { run.publish("query", mustJSON(q)) })
 		if err != nil {
 			run.publish("error", mustJSON(map[string]string{"error": err.Error()}))
 			return
 		}
+		run.setResult(res)
 		run.publish("result", mustJSON(res))
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"run_id": id})
@@ -325,6 +337,120 @@ func (s *Server) handleEmail(w http.ResponseWriter, r *http.Request) {
 	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
 		return checks.Email(ctx, s.eng, req, emit)
 	})
+}
+
+func (s *Server) handleEdge(w http.ResponseWriter, r *http.Request) {
+	var req checks.EdgeRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := checks.ValidateEdge(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Edge(ctx, s.eng, req, emit)
+	})
+}
+
+// profile finds a saved resolver by ID; the empty ID is no choice at all.
+func (s *Server) profile(w http.ResponseWriter, id string) (*engine.Profile, bool) {
+	if id == "" {
+		return nil, true
+	}
+	p, ok := s.profs.get(id)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("there is no resolver with ID %q", id))
+		return nil, false
+	}
+	return &p, true
+}
+
+func (s *Server) handleBulk(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		checks.BulkRequest
+		ProfileID string `json:"profile"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	req := body.BulkRequest
+	var ok bool
+	if req.Profile, ok = s.profile(w, body.ProfileID); !ok {
+		return
+	}
+	if err := checks.ValidateBulk(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.startFor(w, longRunTimeout, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Bulk(ctx, s.eng, req, emit)
+	})
+}
+
+func (s *Server) handleBench(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		checks.BenchRequest
+		// Profiles are saved resolver IDs and Custom are resolvers written
+		// on one line. With neither, the default set is measured.
+		Profiles []string `json:"profiles"`
+		Custom   []string `json:"custom"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	req := body.BenchRequest
+	for _, id := range body.Profiles {
+		p, ok := s.profile(w, id)
+		if !ok {
+			return
+		}
+		req.Resolvers = append(req.Resolvers, *p)
+	}
+	for _, spec := range body.Custom {
+		p, err := engine.ParseResolverSpec(spec)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.Resolvers = append(req.Resolvers, p)
+	}
+	if len(body.Profiles) == 0 && len(body.Custom) == 0 {
+		req.Resolvers = checks.BenchDefaults(s.profs.all())
+	}
+	if err := checks.ValidateBench(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.startFor(w, longRunTimeout, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Bench(ctx, s.eng, req, emit)
+	})
+}
+
+// handleCSV exports a finished bulk or benchmark run as CSV.
+func (s *Server) handleCSV(w http.ResponseWriter, r *http.Request) {
+	run := s.runs.get(r.PathValue("id"))
+	if run == nil {
+		writeError(w, http.StatusNotFound, "no such run; it may have expired")
+		return
+	}
+	res := run.getResult()
+	var data []byte
+	switch {
+	case res == nil:
+		writeError(w, http.StatusConflict, "the run has not finished, or it failed")
+		return
+	case res.Feature == "bulk":
+		data = checks.BulkCSV(res)
+	case res.Feature == "bench":
+		data = checks.BenchCSV(res)
+	default:
+		writeError(w, http.StatusBadRequest, "only bulk and benchmark runs export as CSV")
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="dnsview-`+res.Feature+`.csv"`)
+	w.Write(data)
 }
 
 func (s *Server) handleProfilesGet(w http.ResponseWriter, r *http.Request) {

@@ -136,6 +136,22 @@ ul.tree .why { display: block; color: var(--bad); font-size: 12.5px; }
 .formrow.tight { padding: 0; }
 details.all { margin-top: 6px; } details.all > summary { cursor: pointer; color: var(--accent); margin-bottom: 12px; }
 .zonecol { min-width: 11rem; }
+textarea { background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; font: 12.5px/1.45 var(--mono); width: 100%; min-height: 110px; resize: vertical; }
+textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.set .formrow.tight + .formrow.tight, .set textarea + .formrow.tight, .set .chips + .formrow.tight { margin-top: 10px; }
+.set .formrow.tight label { white-space: normal; }
+.buttons { display: flex; gap: 8px; margin: 0 0 12px; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+#bench .query, #bulk .query, #edge .query { overflow-x: auto; }
+#bench td, #bench th { padding-left: 10px; padding-right: 10px; }
+#bench td.plain .rec { overflow-wrap: anywhere; }
+svg.chart { display: block; width: 100%; height: auto; font: 12px -apple-system, sans-serif; }
+svg.chart text { fill: var(--text); } svg.chart text.dim { fill: var(--muted); }
+svg.chart .bar-c { fill: var(--accent); } svg.chart .bar-u { fill: var(--idle); }
+svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.chart .axis { stroke: var(--line); stroke-width: 1; }
+.legend { display: flex; gap: 16px; color: var(--muted); font-size: 12.5px; margin: 0 0 8px; align-items: center; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+.legend i.c { background: var(--accent); } .legend i.u { background: var(--idle); }
 </style>
 </head>
 <body>
@@ -159,6 +175,9 @@ details.all { margin-top: 6px; } details.all > summary { cursor: pointer; color:
     <button role="tab" data-tab="dnssec" aria-selected="false">DNSSEC</button>
     <button role="tab" data-tab="health" aria-selected="false">Health</button>
     <button role="tab" data-tab="email" aria-selected="false">Email</button>
+    <button role="tab" data-tab="edge" aria-selected="false">Edge</button>
+    <button role="tab" data-tab="bench" aria-selected="false">Performance</button>
+    <button role="tab" data-tab="bulk" aria-selected="false">Bulk</button>
     <button role="tab" data-tab="system" aria-selected="false">This Mac</button>
     <span class="spacer"></span>
     <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
@@ -175,9 +194,13 @@ details.all { margin-top: 6px; } details.all > summary { cursor: pointer; color:
   <section id="dnssec" class="hidden"></section>
   <section id="health" class="hidden"></section>
   <section id="email" class="hidden"></section>
+  <section id="edge" class="hidden"></section>
+  <section id="bench" class="hidden"></section>
+  <section id="bulk" class="hidden"></section>
   <section id="system" class="hidden"></section>
   <section id="settings" class="hidden"></section>
   <section id="log" class="hidden"></section>
+  <svg id="svgns" class="hidden" aria-hidden="true"></svg>
 </main>
 
 <script nonce="__NONCE__">
@@ -217,12 +240,15 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "system", "settings", "log"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
   overview: null, lookup: null, compare: null, trace: null, propagation: null, dnssec: null, health: null, email: null, system: null,
   summary: null, selector: "",
+  edge: null, edgeOwner: false, edgeSubnets: "",
+  bulk: null, bulkNames: "", bulkTypes: "A",
+  bench: null, benchSet: null, benchNames: "",
   profiles: [], compareSet: null, draft: null, saved: false,
 };
 
@@ -303,6 +329,9 @@ function updateHint() {
   else if (state.tab === "dnssec") text = "DNSSEC follows the delegations as Trace does and asks the nameservers of each zone on the way for its keys and signatures.";
   else if (state.tab === "health") text = "Health sends the name to the nameservers of its zone, and looks up the hosts its records point at through the system resolver.";
   else if (state.tab === "email") text = "Email looks up the domain's mail records through the system resolver, including the domains its SPF record includes.";
+  else if (state.tab === "edge") text = "Edge looks the name up through the system resolver. Network owners are looked up at Team Cymru, a third party, only when you tick the box; client subnets are sent to the name's own nameservers.";
+  else if (state.tab === "bulk") text = "Bulk sends every name in the list below to the resolver chosen here, at most 20 questions a second. The name field above is not used.";
+  else if (state.tab === "bench") text = "Performance sends about 210 questions to each resolver ticked below, one at a time. The name field above is not used.";
   else if (state.tab === "overview") text = "Overview sends the name to the resolver chosen here, then runs the DNSSEC, Health and Email checks, which also send it to the root servers, the nameservers of its zone and the system resolver.";
   else if (state.tab === "system") text = "Enter a name and press Run to see which of this Mac's resolvers it would use. Nothing is sent.";
   else if (p && p.operator) text = "The name you look up is sent to " + p.operator + ", a public resolver run by a third party.";
@@ -325,25 +354,36 @@ function fillResolverPicker() {
 async function loadProfiles() {
   state.profiles = (await apiJSON("/api/profiles")).profiles;
   if (!state.compareSet) state.compareSet = new Set(state.profiles.filter(p => p.default).map(p => p.id));
+  if (!state.benchSet) {
+    const pub = ["google", "google-dot", "google-doh", "quad9", "quad9-dot", "quad9-doh", "opendns", "opendns-dot", "opendns-doh"];
+    state.benchSet = new Set(state.profiles.filter(p => p.kind !== "authoritative" && usable(p) && (p.kind === "system" || !p.builtin || p.id === "home" || pub.includes(p.id))).map(p => p.id));
+  }
   fillResolverPicker();
   updateHint();
 }
 
 // runFeature posts a request, follows its event stream and keeps the tab's
 // result up to date as answers arrive.
-async function runFeature(tab, path, req) {
+async function runFeature(tab, path, req, label) {
   showBanner("");
   state.running = true;
   $("run").disabled = true;
   $("run").textContent = "Running…";
-  const live = { target: req.name, queries: [], findings: [], pending: true };
+  const live = { target: req.name || label, queries: [], findings: [], pending: true };
   state[tab] = live;
   switchTab(tab);
+  let drawn = 0;
   try {
     const { run_id } = await apiJSON(path, { method: "POST", body: JSON.stringify(req) });
     await streamRun(run_id, (name, data) => {
-      if (name === "query") { live.queries.push(data); render(); }
-      else if (name === "result") { state[tab] = data; render(); }
+      if (name === "query") {
+        live.queries.push(data);
+        // A benchmark or bulk run answers thousands of times; redraw a few times a second.
+        if (label && Date.now() - drawn < 250) return;
+        drawn = Date.now();
+        render();
+      }
+      else if (name === "result") { data.run_id = run_id; state[tab] = data; render(); }
       else if (name === "error") { throw new Error(data.error); }
     });
     if (state[tab] === live) throw new Error("The run ended without a result.");
@@ -378,6 +418,17 @@ async function run() {
     return runFeature("dnssec", "/api/dnssec", { name, type: pick.all ? "A" : pick.types[0] });
   }
   if (state.tab === "health") return runFeature("health", "/api/health", { name });
+  if (state.tab === "edge") return runFeature("edge", "/api/edge", { name, owner: state.edgeOwner, subnets: state.edgeSubnets.split(/[\s,]+/).filter(Boolean) });
+  if (state.tab === "bulk") {
+    const names = state.bulkNames.split("\n").map(x => x.trim()).filter(x => x && !x.startsWith("#"));
+    return runFeature("bulk", "/api/bulk", { names: [state.bulkNames], types: state.bulkTypes.split(/[\s,]+/).filter(Boolean), ...resolverChoice() },
+      names.length + (names.length === 1 ? " name" : " names"));
+  }
+  if (state.tab === "bench") {
+    const ids = state.profiles.filter(p => state.benchSet.has(p.id) && usable(p)).map(p => p.id);
+    state.benchTotal = ids.length * 210;
+    return runFeature("bench", "/api/bench", { profiles: ids, names: [state.benchNames] }, ids.length + (ids.length === 1 ? " resolver" : " resolvers"));
+  }
   if (state.tab === "email") return runFeature("email", "/api/email", { name, selectors: selectorList() });
   if (state.tab === "lookup") {
     const pick = selectedTypes();
@@ -624,8 +675,12 @@ async function renderLog() {
 
 // renderFindings is the one renderer every check's findings go through:
 // a count by severity, then each finding with its evidence underneath.
-function renderFindings(findings, root) {
-  findings = findings || [];
+function renderFindings(findings, root, skip) {
+  findings = (findings || []).map(f => {
+    if (!skip || !f.evidence || !(skip in f.evidence)) return f;
+    const { [skip]: _, ...rest } = f.evidence;
+    return { ...f, evidence: rest };
+  });
   if (findings.length > 1) root.append(h("p", { class: "tally" }, counts(findings)));
   for (const f of findings) {
     root.append(h("div", { class: "finding " + f.severity },
@@ -827,6 +882,223 @@ function renderEmail() {
     root.append(h("h2", {}, "DKIM selectors tried"), tableBox(["Selector", "Name looked up", "Result", "Key", ""], tbody));
   }
   root.append(allQueries(res));
+}
+
+// download saves text as a file. The content never touches the page as
+// markup: it goes from memory straight to the file.
+function download(filename, type, text) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = h("a", { href: url, download: filename });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function exportButtons(res) {
+  const csv = h("button", { class: "secondary", type: "button", onclick: async () => {
+    try {
+      const r = await api("/api/runs/" + encodeURIComponent(res.run_id) + "/csv");
+      if (!r.ok) throw new Error(r.status === 404 ? "This run is no longer held by the engine. Run it again to export it." : "The engine answered " + r.status + " for the export.");
+      download("dnsview-" + res.feature + ".csv", "text/csv", await r.text());
+    } catch (e) { showBanner(e.message); }
+  } }, "Download CSV");
+  const json = h("button", { class: "secondary", type: "button", onclick: () => {
+    const { run_id, ...rest } = res;
+    download("dnsview-" + res.feature + ".json", "application/json", JSON.stringify(rest, null, 2));
+  } }, "Download JSON");
+  return h("div", { class: "buttons" }, csv, json);
+}
+
+function renderEdge() {
+  const root = $("edge");
+  root.replaceChildren();
+  const box = h("input", { type: "checkbox", onchange: () => { state.edgeOwner = box.checked; } });
+  box.checked = state.edgeOwner;
+  const subnets = h("input", { type: "text", placeholder: "Client subnets, such as 203.0.113.0/24, 198.51.100.0/24", "aria-label": "Client subnets", spellcheck: "false",
+    oninput: () => { state.edgeSubnets = subnets.value; },
+    onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
+  subnets.value = state.edgeSubnets;
+  root.append(h("div", { class: "set" },
+    h("div", { class: "formrow tight" }, h("label", {}, box, "Also look up each address's reverse name and network owner. The owner lookup asks Team Cymru, a third party, for the network each address is in.")),
+    h("div", { class: "formrow tight" }, h("label", {}, "Client subnets"), subnets),
+    h("p", { class: "hint" }, "To see how the answer changes by region, enter networks in different places, separated by commas. Each is sent to the name's own nameservers as the network the question comes from. Leave empty to skip.")));
+  const res = state.edge;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name and press Run to follow its aliases to the addresses it ends at."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  renderFindings(res.findings, root);
+
+  const chain = (res.findings.find(f => f.evidence && f.evidence.chain) || {}).evidence;
+  const owned = (res.findings.find(f => f.evidence && f.evidence.owners) || {}).evidence;
+  if (chain && (chain.chain.length || chain.addresses.length)) {
+    const tbody = h("tbody", {});
+    for (const s of chain.chain) tbody.append(h("tr", {}, h("td", {}, s.name), h("td", {}, "CNAME"), h("td", { class: "data" }, s.target), h("td", {}, "")));
+    for (const a of chain.addresses) tbody.append(h("tr", {}, h("td", {}, chain.final_name), h("td", {}, a.family === "IPv6" ? "AAAA" : "A"), h("td", { class: "data" }, a.address), h("td", {}, a.ttl + "s")));
+    root.append(h("h2", {}, "From the name to its addresses"), tableBox(["Name", "Record", "Points at", "TTL"], tbody));
+  }
+  if (owned) {
+    const tbody = h("tbody", {});
+    for (const a of owned.addresses) {
+      tbody.append(h("tr", { class: a.problem ? "failed" : "" }, h("td", {}, a.address), h("td", {}, a.reverse || "–"), h("td", {}, a.network || "–"),
+        h("td", { class: "data" }, a.problem || a.owner), h("td", {}, a.problem ? "–" : a.country + " (" + a.registry + ")")));
+    }
+    root.append(h("h2", {}, "Who runs each address"), tableBox(["Address", "Reverse name", "Network", "Owner", "Registered in"], tbody));
+  }
+  const ecs = (res.findings.find(f => f.evidence && f.evidence.subnets) || {}).evidence;
+  if (ecs) {
+    const first = ecs.subnets[0];
+    const key = r => r.chain.map(c => c.target).join(">") + "=" + r.answers.join(",");
+    const tbody = h("tbody", {});
+    for (const r of ecs.subnets) {
+      const said = !r.subnet ? "–" : r.scope < 0 ? "Ignored the subnet" : r.scope === 0 ? "Same for every network" : "Answer is for a /" + r.scope;
+      const differs = r.subnet && !r.problem && !first.problem && key(r) !== key(first);
+      tbody.append(h("tr", { class: r.problem ? "failed" : differs ? "differs" : "" },
+        h("td", {}, r.subnet || "None sent"),
+        h("td", { class: "data" }, r.problem ? r.problem : r.answers.map(a => h("span", { class: "rec" }, a))),
+        h("td", {}, r.chain.length ? r.chain[r.chain.length - 1].target : "–"),
+        h("td", {}, r.server || "–"), h("td", { class: "plain" }, said)));
+    }
+    root.append(h("h2", {}, "Answers by client subnet"),
+      h("p", { class: "note" }, "Rows that differ from the answer with no subnet are highlighted."),
+      tableBox(["Client subnet", "Answer", "Through alias", "Nameserver asked", "Server said"], tbody));
+  }
+  root.append(allQueries(res));
+}
+
+function renderBulk() {
+  const root = $("bulk");
+  root.replaceChildren();
+  const names = h("textarea", { placeholder: "One name or IP address to a line", "aria-label": "Names", spellcheck: "false", oninput: () => { state.bulkNames = names.value; } });
+  names.value = state.bulkNames;
+  const types = h("input", { type: "text", "aria-label": "Record types", spellcheck: "false", oninput: () => { state.bulkTypes = types.value; } });
+  types.value = state.bulkTypes;
+  root.append(h("div", { class: "set" }, names,
+    h("div", { class: "formrow tight" }, h("label", {}, "Record types"), types),
+    h("p", { class: "hint" }, "Up to 500 names and 8 record types, separated by commas, such as A, AAAA, MX. Lines starting with # are skipped. An IP address is looked up in reverse.")));
+  const res = state.bulk;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Paste a list of names, choose the record types and press Run."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  renderFindings(res.findings, root, "rows");
+  const rows = ((res.findings[0] || {}).evidence || {}).rows || [];
+  if (!rows.length) return;
+  root.append(exportButtons(res));
+  const tbody = h("tbody", {});
+  for (const r of rows) {
+    const cls = r.status === "NOERROR" ? "ok" : r.status === "FAILED" ? "bad" : r.status === "NODATA" || r.status === "NXDOMAIN" ? "idle" : "warn";
+    tbody.append(h("tr", { class: r.status === "FAILED" ? "failed" : "" },
+      h("td", {}, r.name), h("td", {}, r.type), h("td", {}, h("span", { class: "pill " + cls }, r.status === "NODATA" ? "No records" : r.status === "FAILED" ? "Failed" : r.status)),
+      h("td", {}, r.answers.length ? r.ttl + "s" : "–"),
+      h("td", { class: "data" }, r.error ? r.error : r.answers.length ? r.answers.map(a => h("span", { class: "rec" }, a)) : "–",
+        (r.alias || []).length ? h("span", { class: "rec note0" }, "through " + r.alias.join(", ")) : null)));
+  }
+  root.append(tableBox(["Name", "Type", "Status", "TTL", "Answer"], tbody));
+}
+
+// The SVG namespace is read from an empty element in the page, so the page
+// holds no URL of any kind, not even this one that is never fetched.
+const SVGNS = $("svgns").namespaceURI;
+function svg(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  for (const kid of kids) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+
+function ms(v) { return (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + " ms"; }
+function benchLabel(r) { return r.transport === "udp" || !r.transport || r.name.includes("(") ? r.name : r.name + " (" + (VIA[r.transport] || r.transport) + ")"; }
+
+// benchChart draws, for each resolver, a bar to the cached median and one to
+// the uncached median, each with a thin line on to its 95th percentile.
+function benchChart(rows) {
+  rows = rows.filter(r => r.cached.answered > 0);
+  if (!rows.length) return null;
+  const W = 900, left = 230, right = 70, rowH = 40, top = 6;
+  const max = Math.max(...rows.map(r => Math.max(r.cached.p95_ms, r.uncached.p95_ms, r.cached.median_ms, r.uncached.median_ms)), 1);
+  const x = v => left + (W - left - right) * v / max;
+  const el = svg("svg", { class: "chart", viewBox: "0 0 " + W + " " + (top + rows.length * rowH + 4), role: "img",
+    "aria-label": "Median and 95th percentile response time for each resolver; the table below has the same numbers" });
+  rows.forEach((r, i) => {
+    const y = top + i * rowH;
+    el.append(svg("text", { x: left - 10, y: y + 20, "text-anchor": "end" }, benchLabel(r)));
+    for (const [j, st, cls] of [[0, r.cached, "bar-c"], [1, r.uncached, "bar-u"]]) {
+      if (!st.answered) continue;
+      const by = y + 5 + j * 14;
+      el.append(svg("rect", { x: left, y: by, width: Math.max(1, x(st.median_ms) - left), height: 11, rx: 2, class: cls }),
+        svg("line", { x1: x(st.median_ms), y1: by + 5.5, x2: x(st.p95_ms), y2: by + 5.5, class: "whisk" }),
+        svg("line", { x1: x(st.p95_ms), y1: by + 1.5, x2: x(st.p95_ms), y2: by + 9.5, class: "whisk" }),
+        svg("text", { x: x(st.p95_ms) + 6, y: by + 9.5, class: "dim" }, ms(st.median_ms)));
+    }
+  });
+  el.append(svg("line", { x1: left, y1: top, x2: left, y2: top + rows.length * rowH, class: "axis" }));
+  return el;
+}
+
+function renderBench() {
+  const root = $("bench");
+  root.replaceChildren();
+  const chips = h("div", { class: "chips" });
+  for (const p of state.profiles) {
+    if (p.kind === "authoritative") continue;
+    const box = h("input", { type: "checkbox", onchange: () => { box.checked ? state.benchSet.add(p.id) : state.benchSet.delete(p.id); } });
+    box.checked = state.benchSet.has(p.id) && usable(p);
+    box.disabled = !usable(p);
+    chips.append(h("label", { title: usable(p) ? "" : "Add an address in Settings to use this resolver" }, box, p.name + (usable(p) ? "" : " (not set)")));
+  }
+  const own = h("input", { type: "text", placeholder: "Names of your own to include, separated by commas (optional)", "aria-label": "Names of your own", spellcheck: "false",
+    oninput: () => { state.benchNames = own.value; } });
+  own.value = state.benchNames;
+  const ops = [...new Set(state.profiles.filter(p => p.operator).map(p => p.operator))];
+  root.append(h("div", { class: "set" }, chips,
+    h("div", { class: "formrow tight" }, h("label", {}, "Your names"), own),
+    h("p", { class: "hint" }, "30 names are used: yours first, then well-known domains. Each resolver ticked gets about 210 questions, one at a time: the names once to fill its cache, three timed rounds of those names, and three rounds of made-up names it cannot have cached. " + ops.join(", ") + " are public resolvers run by third parties.")));
+  const res = state.bench;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Press Run to time the resolvers ticked above. It usually takes under a minute."));
+    return;
+  }
+  if (res.pending) {
+    root.append(h("p", { class: "summary" }, "Running: ", h("b", {}, res.target), ", ", res.queries.length, " of about ", state.benchTotal, " questions answered so far…"));
+    return;
+  }
+  root.append(h("p", { class: "summary" }, h("b", {}, res.target), " · ", Math.round(res.duration_ms / 100) / 10, " seconds"));
+  renderFindings(res.findings, root, "resolver");
+  const ev = (res.findings[0] || {}).evidence || {};
+  const rows = ev.resolvers || [];
+  if (!rows.length) return;
+  const chart = benchChart(rows);
+  if (chart) {
+    root.append(h("h2", {}, "Median response time"),
+      h("div", { class: "card treebox" },
+        h("p", { class: "legend" }, h("span", {}, h("i", { class: "c" }), "Cached"), h("span", {}, h("i", { class: "u" }), "Uncached"), h("span", {}, "The thin line runs on to the 95th percentile. Shorter is faster.")),
+        chart));
+  }
+  root.append(h("h2", {}, "Ranked results"), exportButtons(res));
+  const pct = (a, b) => b ? (Math.round(a / b * 1000) / 10) + "%" : "–";
+  const tbody = h("tbody", {});
+  for (const r of rows) {
+    const sent = r.cached.sent + r.uncached.sent;
+    const t = r.cached.timeouts + r.uncached.timeouts, f = r.cached.failures + r.uncached.failures;
+    const num = (st, v) => h("td", { class: "num" }, st.answered ? ms(v) : "–");
+    tbody.append(h("tr", { class: r.problem ? "failed" : "" },
+      h("td", { class: "num" }, r.rank || "–"),
+      h("td", { class: "plain" }, benchLabel(r), h("span", { class: "rec note0" }, r.problem || r.server || "")),
+      num(r.cached, r.cached.median_ms), num(r.cached, r.cached.p95_ms), num(r.uncached, r.uncached.median_ms), num(r.uncached, r.uncached.p95_ms),
+      h("td", { class: "num" }, pct(t, sent)), h("td", { class: "num" }, pct(f, sent)), h("td", { class: "num" }, ms(r.first_ms))));
+  }
+  const heads = ["Rank", "Resolver", "Cached median", "Cached 95th", "Uncached median", "Uncached 95th", "Timeouts", "Failures", "First question"];
+  const box = tableBox(heads, tbody);
+  box.querySelectorAll("th").forEach((th, i) => { if (i !== 1) th.className = "num"; });
+  root.append(box,
+    h("p", { class: "note" }, "First question includes opening the connection for the encrypted transports; later questions reuse it. This result stays here until you run another benchmark or close dnsview."));
+  if (res.queries.length) root.append(h("details", { class: "all" }, h("summary", {}, "Questions that went unanswered (" + res.queries.length + ")"), res.queries.map(renderQuery)));
 }
 
 function mostCommon(values) {
@@ -1034,7 +1306,7 @@ async function saveProfiles() {
 }
 
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
 }
 
 function switchTab(tab) {
@@ -1044,7 +1316,8 @@ function switchTab(tab) {
   // The type picker applies to Lookup, Compare, Trace and Propagation;
   // Overview always runs the common set. The resolver picker applies to
   // Overview and Lookup.
-  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email"].includes(tab);
+  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench"].includes(tab);
+  $("name").disabled = !token || tab === "bulk" || tab === "bench";
   const typed = ["lookup", "compare", "trace", "propagation", "dnssec", "settings", "log"].includes(tab);
   $("type").disabled = !typed;
   $("typenum").disabled = !typed;

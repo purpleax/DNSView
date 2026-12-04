@@ -1,0 +1,658 @@
+package checks
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
+
+	"dnsview/engine"
+)
+
+// Tags the edge check puts on queries.
+const (
+	TagChain  = "chain"  // a step of the alias chain, asked of the system resolver
+	TagPTR    = "ptr"    // a reverse lookup of one address
+	TagOwner  = "owner"  // a network-owner lookup at Team Cymru
+	TagSubnet = "subnet" // a question sent with a client subnet
+)
+
+// The Team Cymru IP-to-ASN zones, as listed in SPEC.md (Defaults and
+// external services) and checked against the service's page on
+// 4 December 2026. Each is asked for TXT records through the system
+// resolver.
+const (
+	CymruOrigin4 = "origin.asn.cymru.com."
+	CymruOrigin6 = "origin6.asn.cymru.com."
+	CymruASN     = "asn.cymru.com."
+)
+
+const (
+	// maxChain bounds how many aliases are followed.
+	maxChain = 10
+	// MaxSubnets is how many client subnets one run may test.
+	MaxSubnets = 8
+	// maxAddresses bounds the reverse and owner lookups of one run.
+	maxAddresses = 16
+)
+
+// EdgeRequest asks where a name ends up.
+type EdgeRequest struct {
+	Name string `json:"name"`
+	// Owner also looks up the reverse name and the network owner of each
+	// address. The owner lookup goes to a third party, Team Cymru, so it
+	// only happens when asked for.
+	Owner bool `json:"owner"`
+	// Subnets are client networks, such as "203.0.113.0/24", to send to
+	// the name's own nameservers to see how the answer changes by region.
+	Subnets []string `json:"subnets"`
+}
+
+// ValidateEdge checks a request without sending anything.
+func ValidateEdge(req EdgeRequest) error {
+	_, _, err := parseEdge(req)
+	return err
+}
+
+func parseEdge(req EdgeRequest) (engine.Target, []netip.Prefix, error) {
+	target, err := engine.ParseTarget(req.Name)
+	if err != nil {
+		return target, nil, err
+	}
+	subnets, err := ParseSubnets(req.Subnets)
+	if err != nil {
+		return target, nil, err
+	}
+	if target.IsIP && len(subnets) > 0 {
+		return target, nil, fmt.Errorf("client subnets are tested against a name, not an IP address")
+	}
+	return target, subnets, nil
+}
+
+// ParseSubnets reads client subnets written as networks ("203.0.113.0/24")
+// or single addresses, separated by commas or spaces. A single address, or
+// a network narrower than /24 (IPv4) or /56 (IPv6), is widened to that
+// size: sending more of an address than that is discouraged (RFC 7871) and
+// servers do not use it.
+func ParseSubnets(in []string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	seen := map[netip.Prefix]bool{}
+	for _, s := range in {
+		for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' }) {
+			var p netip.Prefix
+			if addr, err := netip.ParseAddr(part); err == nil {
+				if addr.Zone() != "" {
+					return nil, fmt.Errorf("%q has an interface zone; enter the network without it", part)
+				}
+				p = netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen())
+			} else if p, err = netip.ParsePrefix(part); err != nil {
+				return nil, fmt.Errorf("%q is not a network such as 203.0.113.0/24", part)
+			}
+			widest := 24
+			if p.Addr().Is6() {
+				widest = 56
+			}
+			if p.Bits() > widest {
+				p = netip.PrefixFrom(p.Addr(), widest)
+			}
+			if p.Bits() == 0 {
+				return nil, fmt.Errorf("%q covers every address; enter a real network", part)
+			}
+			p = p.Masked()
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	if len(out) > MaxSubnets {
+		return nil, fmt.Errorf("too many client subnets (%d); the limit is %d", len(out), MaxSubnets)
+	}
+	return out, nil
+}
+
+type edgeRun struct {
+	ctx    context.Context
+	e      *engine.Engine
+	c      *collector
+	system []engine.Upstream
+
+	mu    sync.Mutex
+	zones map[string][]nsHost // nameservers of the zone holding a name
+}
+
+func (r *edgeRun) sys(name string, t uint16, tag string) engine.Query {
+	q := r.e.ExchangeFirst(r.ctx, engine.Request{Name: name, Type: t}, r.system)
+	q.Resolver = "System"
+	q.Tags = []string{tag}
+	r.c.add(q)
+	return q
+}
+
+// owner asks one Team Cymru question through the system resolver.
+func (r *edgeRun) owner(name string) engine.Query {
+	return r.sys(name, dns.TypeTXT, TagOwner)
+}
+
+// AliasStep is one link of an alias chain.
+type AliasStep struct {
+	From string `json:"name"`
+	To   string `json:"target"`
+}
+
+// follow walks the CNAME records in one answer from name and returns the
+// steps taken, the name reached and its records of the type asked for.
+func follow(answers []engine.Record, name, want string, seen map[string]bool) (steps []AliasStep, end string, found []engine.Record, loop bool) {
+	end = name
+	for moved := true; moved; {
+		moved = false
+		for _, rec := range answers {
+			if rec.Type == "CNAME" && canon(rec.Name) == end {
+				to := canon(rec.Data)
+				steps = append(steps, AliasStep{bare(end), bare(to)})
+				if seen[to] {
+					return steps, to, nil, true
+				}
+				seen[to] = true
+				end, moved = to, true
+				break
+			}
+		}
+	}
+	for _, rec := range answers {
+		if rec.Type == want && canon(rec.Name) == end {
+			found = append(found, rec)
+		}
+	}
+	return steps, end, found, false
+}
+
+// Edge follows a name's aliases to its final addresses and, when asked,
+// finds who runs the networks they are in and how the answer changes with
+// the client's network. emit, if not nil, is called as each response arrives.
+func Edge(ctx context.Context, e *engine.Engine, req EdgeRequest, emit func(engine.Query)) (*engine.Result, error) {
+	target, subnets, err := parseEdge(req)
+	if err != nil {
+		return nil, err
+	}
+	system, err := e.Resolve(ctx, engine.Profile{Name: "System", Kind: engine.KindSystem})
+	if err != nil {
+		return nil, err
+	}
+	res := &engine.Result{Feature: "edge", Target: target.Input, Started: time.Now().UTC(), Findings: []engine.Finding{}}
+	start := time.Now()
+	r := &edgeRun{ctx: ctx, e: e, c: &collector{emit: emit}, system: system, zones: map[string][]nsHost{}}
+	add := func(f ...engine.Finding) { res.Findings = append(res.Findings, f...) }
+
+	var addrs []netip.Addr
+	if target.IsIP {
+		ip, _ := netip.ParseAddr(target.Input)
+		addrs = []netip.Addr{ip.Unmap()}
+	} else {
+		var f engine.Finding
+		f, addrs = r.chain(target.Name)
+		add(f)
+	}
+	if req.Owner && len(addrs) > 0 {
+		add(r.owners(addrs))
+	}
+	if len(subnets) > 0 {
+		add(r.subnets(target.Name, subnets))
+	}
+	res.Queries = r.c.qs
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res, nil
+}
+
+// chain asks the system resolver for the name's addresses and reports the
+// aliases on the way.
+func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
+	var (
+		steps []AliasStep
+		rows  []map[string]any
+		addrs []netip.Addr
+	)
+	seen := map[string]bool{name: true}
+	cur := name
+	host := bare(name)
+	ev := func() map[string]any {
+		if steps == nil {
+			steps = []AliasStep{}
+		}
+		if rows == nil {
+			rows = []map[string]any{}
+		}
+		return map[string]any{"chain": steps, "final_name": bare(cur), "addresses": rows}
+	}
+	path := func() string {
+		parts := []string{host}
+		for _, s := range steps {
+			parts = append(parts, s.To)
+		}
+		return strings.Join(parts, " → ")
+	}
+
+	var last engine.Query
+	for hop := 0; ; hop++ {
+		q := r.sys(cur, dns.TypeA, TagChain)
+		last = q
+		if !q.OK() {
+			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("Could not look up %s", bare(cur)),
+				Explanation: "The system resolver did not answer: " + q.Error + ".", Evidence: ev()}, nil
+		}
+		more, end, found, loop := follow(q.Answers, cur, "A", seen)
+		steps = append(steps, more...)
+		if loop {
+			cur = end
+			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("The aliases of %s go round in a loop", host),
+				Explanation: fmt.Sprintf("Following the CNAME records leads back to a name already passed: %s. Nothing can connect to this name until the loop is removed.", path()),
+				Evidence:    ev()}, nil
+		}
+		moved := end != cur
+		cur = end
+		for _, rec := range found {
+			if ip, err := netip.ParseAddr(rec.Data); err == nil {
+				addrs = append(addrs, ip)
+				rows = append(rows, map[string]any{"address": rec.Data, "family": "IPv4", "ttl": rec.TTL})
+			}
+		}
+		if len(found) > 0 || !moved || q.Rcode != "NOERROR" {
+			break
+		}
+		if hop == maxChain {
+			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("%s has more than %d aliases in a row", host, maxChain),
+				Explanation: "Resolvers give up on chains this long. " + path() + ".", Evidence: ev()}, nil
+		}
+	}
+	if last.Rcode == "NXDOMAIN" {
+		if len(steps) == 0 {
+			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("%s does not exist", host),
+				Explanation: "The system resolver answered NXDOMAIN: there are no records of any type at this name.", Evidence: ev()}, nil
+		}
+		return engine.Finding{Severity: SevError, Title: fmt.Sprintf("The alias chain of %s ends at a name that does not exist", host),
+			Explanation: fmt.Sprintf("%s. The last name, %s, has no records, so nothing can connect. If it belonged to a hosting or CDN service that has been closed, someone else may be able to claim it.", path(), bare(cur)),
+			Evidence:    ev()}, nil
+	}
+	if last.Rcode != "NOERROR" {
+		return engine.Finding{Severity: SevError, Title: fmt.Sprintf("Looking up %s failed with %s", bare(cur), last.Rcode),
+			Explanation: "The system resolver could not get an answer for this name.", Evidence: ev()}, nil
+	}
+
+	q6 := r.sys(cur, dns.TypeAAAA, TagChain)
+	if q6.OK() {
+		_, _, found, _ := follow(q6.Answers, cur, "AAAA", map[string]bool{})
+		for _, rec := range found {
+			if ip, err := netip.ParseAddr(rec.Data); err == nil {
+				addrs = append(addrs, ip)
+				rows = append(rows, map[string]any{"address": rec.Data, "family": "IPv6", "ttl": rec.TTL})
+			}
+		}
+	}
+
+	n := plural(len(addrs), "address", "addresses")
+	switch {
+	case len(addrs) == 0 && len(steps) == 0:
+		return engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("%s has no addresses", host),
+			Explanation: "The name exists but has neither A nor AAAA records, so nothing can connect to it.", Evidence: ev()}, nil
+	case len(addrs) == 0:
+		return engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("The alias chain of %s ends with no addresses", host),
+			Explanation: fmt.Sprintf("%s. The last name exists but has neither A nor AAAA records.", path()), Evidence: ev()}, nil
+	case len(steps) == 0:
+		return engine.Finding{Severity: SevOK, Title: fmt.Sprintf("%s points straight at %s", host, n),
+			Explanation: "There is no alias (CNAME) in between: the name holds its own address records.", Evidence: ev()}, addrs
+	}
+	return engine.Finding{Severity: SevOK,
+		Title:       fmt.Sprintf("%s reaches %s through %s", host, n, plural(len(steps), "alias", "aliases")),
+		Explanation: fmt.Sprintf("%s. The addresses belong to the last name in the chain, so whoever runs %s decides where visitors go.", path(), bare(cur)),
+		Evidence:    ev()}, addrs
+}
+
+// cymruName is the name to ask for the network an address is in.
+func cymruName(ip netip.Addr) string {
+	rev := dnsutil.ReverseAddr(ip) // d.c.b.a.in-addr.arpa. or nibbles.ip6.arpa.
+	if ip.Is4() {
+		return strings.TrimSuffix(rev, "in-addr.arpa.") + CymruOrigin4
+	}
+	return strings.TrimSuffix(rev, "ip6.arpa.") + CymruOrigin6
+}
+
+// txt returns the text of the first TXT record in a response.
+func txt(q engine.Query) string {
+	if m := q.Message(); m != nil {
+		for _, rr := range m.Answer {
+			if t, ok := rr.(*dns.TXT); ok {
+				return strings.Join(t.Txt, "")
+			}
+		}
+	}
+	return ""
+}
+
+func fields(s string) []string {
+	parts := strings.Split(s, "|")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+// owners looks up the reverse name of each address and the network it is
+// in. Addresses in the same /24 or /64 are in the same announced network,
+// so Team Cymru is asked once for each, as its usage notes request.
+func (r *edgeRun) owners(addrs []netip.Addr) engine.Finding {
+	if len(addrs) > maxAddresses {
+		addrs = addrs[:maxAddresses]
+	}
+	type network struct {
+		asns                             []string
+		prefix, country, registry, alloc string
+		problem                          string
+	}
+	block := func(ip netip.Addr) netip.Prefix {
+		bits := 24
+		if ip.Is6() {
+			bits = 64
+		}
+		p, _ := ip.Prefix(bits)
+		return p
+	}
+
+	ptrs := make([]string, len(addrs))
+	nets := map[netip.Prefix]*network{}
+	var order []netip.Prefix
+	for _, ip := range addrs {
+		if b := block(ip); nets[b] == nil {
+			nets[b] = &network{}
+			order = append(order, b)
+		}
+	}
+	var wg sync.WaitGroup
+	for i, ip := range addrs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q := r.sys(dnsutil.ReverseAddr(ip), dns.TypePTR, TagPTR)
+			for _, rec := range q.Answers {
+				if rec.Type == "PTR" {
+					ptrs[i] = bare(rec.Data)
+					break
+				}
+			}
+		}()
+	}
+	for _, b := range order {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n := nets[b]
+			var first netip.Addr
+			for _, ip := range addrs {
+				if block(ip) == b {
+					first = ip
+					break
+				}
+			}
+			q := r.owner(cymruName(first))
+			f := fields(txt(q))
+			switch {
+			case !q.OK():
+				n.problem = "Team Cymru's service did not answer through the system resolver: " + q.Error
+			case q.Rcode == "NXDOMAIN":
+				n.problem = "not in a network announced on the internet"
+			case len(f) < 5:
+				n.problem = "no usable answer"
+			default:
+				n.asns = strings.Fields(f[0])
+				n.prefix, n.country, n.registry, n.alloc = f[1], f[2], strings.ToUpper(f[3]), f[4]
+			}
+		}()
+	}
+	wg.Wait()
+
+	// One more question for the name of each network operator.
+	names := map[string]string{}
+	var asns []string
+	for _, b := range order {
+		for _, a := range nets[b].asns {
+			if _, ok := names[a]; !ok {
+				names[a] = ""
+				asns = append(asns, a)
+			}
+		}
+	}
+	var mu sync.Mutex
+	for _, a := range asns {
+		if _, err := fmt.Sscanf(a, "%d", new(uint32)); err != nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q := r.owner("AS" + a + "." + CymruASN)
+			if f := fields(txt(q)); len(f) >= 5 {
+				mu.Lock()
+				names[a] = f[4]
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	label := func(a string) string {
+		if names[a] != "" {
+			return "AS" + a + " " + names[a]
+		}
+		return "AS" + a
+	}
+	rows := make([]map[string]any, len(addrs))
+	owners := map[string]bool{}
+	unknown := 0
+	for i, ip := range addrs {
+		n := nets[block(ip)]
+		row := map[string]any{"address": ip.String(), "reverse": ptrs[i]}
+		if n.problem != "" {
+			row["problem"] = n.problem
+			unknown++
+		} else {
+			var ls []string
+			for _, a := range n.asns {
+				ls = append(ls, label(a))
+				owners[label(a)] = true
+			}
+			row["asn"] = strings.Join(n.asns, " ")
+			row["owner"] = strings.Join(ls, "; ")
+			row["network"], row["country"], row["registry"], row["allocated"] = n.prefix, n.country, n.registry, n.alloc
+		}
+		rows[i] = row
+	}
+	list := keys(owners)
+	sort.Strings(list)
+	ev := map[string]any{"addresses": rows, "owners": list, "source": "Team Cymru IP-to-ASN, asked through the system resolver"}
+	const note = " The country is where the network is registered, not where the server is."
+	switch {
+	case len(list) == 0:
+		return engine.Finding{Severity: SevWarn, Title: "Could not find the network owner of any address",
+			Explanation: "Team Cymru's IP-to-ASN service gave no usable answer for these addresses. It can be slow to answer the first question about a network; running the lookup again a little later often works.", Evidence: ev}
+	case len(list) == 1 && unknown == 0:
+		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Every address is in a network run by %s", list[0]),
+			Explanation: fmt.Sprintf("%s checked against the internet's routing table through Team Cymru.%s", capital(plural(len(addrs), "address", "addresses")), note),
+			Evidence:    ev}
+	}
+	title := fmt.Sprintf("The addresses are spread over %d network operators", len(list))
+	if len(list) == 1 {
+		title = fmt.Sprintf("The addresses that could be placed are in a network run by %s", list[0])
+	}
+	return engine.Finding{Severity: SevInfo, Title: title,
+		Explanation: fmt.Sprintf("%s.%s", strings.Join(list, "; "), note), Evidence: ev}
+}
+
+// servers finds the nameservers of the zone that holds name by following
+// the delegations from the root, once for each name.
+func (r *edgeRun) servers(name string, qtype uint16) ([]nsHost, string) {
+	r.mu.Lock()
+	ns, ok := r.zones[name]
+	r.mu.Unlock()
+	if ok {
+		return ns, ""
+	}
+	d := walkDelegation(r.ctx, r.e, r.c, name, qtype)
+	last := d.last()
+	if last.Kind == hopFailed {
+		return nil, fmt.Sprintf("could not find the nameservers of %s: %s", bare(name), last.Why)
+	}
+	r.mu.Lock()
+	r.zones[name] = last.Servers
+	r.mu.Unlock()
+	return last.Servers, ""
+}
+
+// SubnetRow is what one client subnet got.
+type SubnetRow struct {
+	Subnet  string      `json:"subnet"` // "" for the question sent without one
+	Chain   []AliasStep `json:"chain"`
+	Answers []string    `json:"answers"`
+	Server  string      `json:"server"`
+	// Scope is the widest network the answer holds for, as the last server
+	// reported it: -1 when it ignored the subnet, 0 when the answer is the
+	// same for everyone.
+	Scope   int    `json:"scope"`
+	Used    bool   `json:"used"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// askWithSubnet follows name to its addresses by asking each zone's own
+// nameservers, sending the subnet with every question.
+func (r *edgeRun) askWithSubnet(name string, subnet netip.Prefix) SubnetRow {
+	row := SubnetRow{Chain: []AliasStep{}, Answers: []string{}, Scope: -1}
+	if subnet.IsValid() {
+		row.Subnet = subnet.String()
+	}
+	seen := map[string]bool{name: true}
+	cur := name
+	for hop := 0; hop <= maxChain; hop++ {
+		servers, why := r.servers(cur, dns.TypeA)
+		if why != "" {
+			row.Problem = why
+			return row
+		}
+		var q engine.Query
+		asked := false
+		for i := range servers {
+			if i == maxTries {
+				break
+			}
+			addr, err := servers[i].addr(r.ctx, r.e)
+			if err != nil {
+				continue
+			}
+			q = r.e.Exchange(r.ctx, engine.Request{Name: cur, Type: dns.TypeA, NoRecursion: true, Subnet: subnet,
+				Upstream: engine.Upstream{Transport: "udp", Addr: addr}})
+			q.Resolver = servers[i].Host
+			q.Tags = []string{TagSubnet}
+			r.c.add(q)
+			if q.OK() {
+				asked = true
+				row.Server = servers[i].Host
+				break
+			}
+		}
+		if !asked {
+			row.Problem = fmt.Sprintf("no nameserver of %s answered", bare(cur))
+			return row
+		}
+		if q.Subnet != nil {
+			row.Scope = q.Subnet.Scope
+			row.Used = row.Used || q.Subnet.Scope > 0
+		}
+		steps, end, found, loop := follow(q.Answers, cur, "A", seen)
+		row.Chain = append(row.Chain, steps...)
+		if loop {
+			row.Problem = "the aliases go round in a loop"
+			return row
+		}
+		for _, rec := range found {
+			row.Answers = append(row.Answers, rec.Data)
+		}
+		if len(found) > 0 || end == cur {
+			if len(found) == 0 {
+				row.Problem = "no A records (" + q.Rcode + ")"
+				if q.Rcode == "NOERROR" {
+					row.Problem = "no A records"
+				}
+			}
+			sort.Strings(row.Answers)
+			return row
+		}
+		cur = end
+	}
+	row.Problem = "too many aliases in a row"
+	return row
+}
+
+// subnets asks the name's own nameservers once without a client subnet and
+// once with each subnet given, and compares what comes back.
+func (r *edgeRun) subnets(name string, subnets []netip.Prefix) engine.Finding {
+	host := bare(name)
+	rows := []SubnetRow{r.askWithSubnet(name, netip.Prefix{})}
+	for _, s := range subnets {
+		rows = append(rows, r.askWithSubnet(name, s))
+	}
+	sig := func(row SubnetRow) string {
+		var parts []string
+		for _, s := range row.Chain {
+			parts = append(parts, s.To)
+		}
+		return strings.Join(parts, ">") + "=" + strings.Join(row.Answers, ",")
+	}
+	distinct := map[string]bool{}
+	used, ignored, failed := 0, 0, 0
+	for _, row := range rows {
+		if row.Problem != "" {
+			failed++
+			continue
+		}
+		distinct[sig(row)] = true
+		if row.Subnet == "" {
+			continue
+		}
+		switch {
+		case row.Used:
+			used++
+		case row.Scope < 0:
+			ignored++
+		}
+	}
+	ev := map[string]any{"name": host, "subnets": rows, "distinct_answers": len(distinct)}
+	n := len(subnets)
+	const how = "dnsview asked the name's own nameservers directly, once with no client subnet and once with each one given."
+	switch {
+	case failed == len(rows):
+		return engine.Finding{Severity: SevError, Title: fmt.Sprintf("Could not test client subnets for %s", host),
+			Explanation: "None of the questions got an answer: " + rows[0].Problem + ".", Evidence: ev}
+	case len(distinct) > 1:
+		return engine.Finding{Severity: SevInfo,
+			Title:       fmt.Sprintf("The answer for %s changes with the client's network", host),
+			Explanation: fmt.Sprintf("%d different answers came back across %s. %s Visitors are steered to different servers depending on where their resolver says they are.", len(distinct), plural(n, "subnet", "subnets"), how),
+			Evidence:    ev}
+	case used > 0:
+		return engine.Finding{Severity: SevInfo,
+			Title:       fmt.Sprintf("The nameservers use the client subnet, but every subnet tested got the same answer for %s", host),
+			Explanation: how + " The servers said their answer was specific to the network sent, yet the networks tried all map to the same place. Try subnets from regions further apart.",
+			Evidence:    ev}
+	case ignored == n:
+		return engine.Finding{Severity: SevInfo,
+			Title:       fmt.Sprintf("The nameservers of %s ignore the client subnet", host),
+			Explanation: how + " None of them returned the client-subnet option, so the answer does not depend on it. A service may still steer visitors by the address of the resolver that asks, which this test cannot see.",
+			Evidence:    ev}
+	}
+	return engine.Finding{Severity: SevInfo,
+		Title:       fmt.Sprintf("%s gets the same answer whatever the client's network", host),
+		Explanation: how + " The servers understood the option and said the answer is the same for every network.",
+		Evidence:    ev}
+}

@@ -72,12 +72,23 @@ func ValidateLookup(req LookupRequest) error {
 }
 
 func (req LookupRequest) parse() (Target, []uint16, Profile, error) {
-	target, err := ParseTarget(req.Name)
+	target, types, err := req.Question()
 	if err != nil {
 		return target, nil, Profile{}, err
 	}
+	p, err := req.resolver()
+	return target, types, p, err
+}
+
+// Question validates the name and record types of a request and returns
+// what it would ask, leaving the resolver aside. It sends nothing.
+func (req LookupRequest) Question() (Target, []uint16, error) {
+	target, err := ParseTarget(req.Name)
+	if err != nil {
+		return target, nil, err
+	}
 	if _, err := ParseTransport(req.Transport); err != nil {
-		return target, nil, Profile{}, err
+		return target, nil, err
 	}
 	var types []uint16
 	switch {
@@ -92,7 +103,7 @@ func (req LookupRequest) parse() (Target, []uint16, Profile, error) {
 		for _, s := range req.Types {
 			t, err := ParseType(s)
 			if err != nil {
-				return target, nil, Profile{}, err
+				return target, nil, err
 			}
 			if !seen[t] {
 				seen[t] = true
@@ -101,10 +112,29 @@ func (req LookupRequest) parse() (Target, []uint16, Profile, error) {
 		}
 	}
 	if len(types) > 64 {
-		return target, nil, Profile{}, fmt.Errorf("too many record types in one lookup (%d); the limit is 64", len(types))
+		return target, nil, fmt.Errorf("too many record types in one lookup (%d); the limit is 64", len(types))
 	}
-	p, err := req.resolver()
-	return target, types, p, err
+	return target, types, nil
+}
+
+// Plan validates a lookup request and works out what it would ask and of
+// which servers, without asking yet. Finding a resolver given by hostname
+// is the one thing it may send.
+func (e *Engine) Plan(ctx context.Context, req LookupRequest) (Target, []uint16, []Upstream, Profile, error) {
+	target, types, profile, err := req.parse()
+	if err != nil {
+		return target, nil, nil, profile, err
+	}
+	upstreams, err := e.Resolve(ctx, profile)
+	if err != nil {
+		return target, nil, nil, profile, err
+	}
+	if t, _ := ParseTransport(req.Transport); t == "tcp" && profile.Kind == KindSystem {
+		for i := range upstreams {
+			upstreams[i].Transport = "tcp"
+		}
+	}
+	return target, types, upstreams, profile, nil
 }
 
 // Lookup validates the request, runs its queries in parallel and returns the
@@ -113,18 +143,9 @@ func (req LookupRequest) parse() (Target, []uint16, Profile, error) {
 // is invalid, in which case nothing is sent, or when the resolver's own
 // hostname cannot be looked up.
 func (e *Engine) Lookup(ctx context.Context, req LookupRequest, emit func(Query)) (*Result, error) {
-	target, types, profile, err := req.parse()
+	target, types, upstreams, _, err := e.Plan(ctx, req)
 	if err != nil {
 		return nil, err
-	}
-	upstreams, err := e.Resolve(ctx, profile)
-	if err != nil {
-		return nil, err
-	}
-	if t, _ := ParseTransport(req.Transport); t == "tcp" && profile.Kind == KindSystem {
-		for i := range upstreams {
-			upstreams[i].Transport = "tcp"
-		}
 	}
 
 	res := &Result{

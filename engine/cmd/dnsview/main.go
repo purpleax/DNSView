@@ -27,6 +27,9 @@ Usage:
   dnsview dnssec <name-or-ip> [flags]   validate the DNSSEC chain from the root
   dnsview health <name>                 check the zone's nameservers and records
   dnsview email <domain> [flags]        explain SPF, DKIM, DMARC, MTA-STS and BIMI
+  dnsview edge <name-or-ip> [flags]     follow aliases to the final addresses
+  dnsview bulk <name>... [flags]        the same lookup for many names
+  dnsview bench [name]... [flags]       time the system and public resolvers
   dnsview system [name]                 this Mac's resolvers; which one a name would use
   dnsview profiles                      list the built-in resolvers
   dnsview serve                         run the local API for the app
@@ -51,6 +54,31 @@ Email flags:
   -s, --selector NAME DKIM selector to look up; repeat or separate with commas
                       (default: the common selector names)
       --json          print the same JSON the API returns
+
+Edge flags:
+      --owner         also look up each address's reverse name and network
+                      owner; the owner lookup goes to Team Cymru
+      --subnet NET    client subnet to send to the name's own nameservers,
+                      such as 203.0.113.0/24; repeat to compare several
+      --json          print the same JSON the API returns
+
+Bulk flags:
+  -f, --file FILE     read names from a file, one to a line; - is standard input
+  -t, --type TYPE     record type; repeat or separate with commas (default A)
+  -s, --server RESOLVER  resolver to ask (default: system resolver)
+      --tcp           use TCP instead of UDP
+      --csv           print the table as CSV
+      --json          print the same JSON the API returns
+  At most 500 names and 20 questions a second.
+
+Bench flags:
+  -r, --resolver RESOLVER  resolver to measure; repeat for more (default: system,
+                      and google, quad9 and opendns over UDP, TLS and HTTPS)
+  -f, --file FILE     read names of your own from a file; - is standard input
+      --rounds N      rounds of each test, 1 to 5 (default 3)
+      --csv           print the table as CSV
+      --json          print the same JSON the API returns
+  Names given are measured alongside the built-in popular ones, 30 in all.
 
 Health takes --json only. Trace, propagation and dnssec flags:
   -t, --type TYPE     one record type (default A)
@@ -98,6 +126,12 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return health(args[1:], stdout, stderr, engine.Options{})
 	case "email":
 		return email(args[1:], stdout, stderr, engine.Options{})
+	case "edge":
+		return edge(args[1:], stdout, stderr, engine.Options{})
+	case "bulk":
+		return bulk(args[1:], stdin, stdout, stderr, engine.Options{})
+	case "bench":
+		return bench(args[1:], stdin, stdout, stderr, engine.Options{})
 	case "system":
 		return system(args[1:], stdout, stderr)
 	case "profiles":

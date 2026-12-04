@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"sync"
 	"time"
+
+	"dnsview/engine"
 )
 
 // event is one server-sent event of a run.
@@ -21,6 +23,20 @@ type run struct {
 	done     bool
 	finished time.Time
 	changed  chan struct{} // closed and replaced whenever events or done change
+	// result is the finished run's result, kept so it can be exported.
+	result *engine.Result
+}
+
+func (r *run) setResult(res *engine.Result) {
+	r.mu.Lock()
+	r.result = res
+	r.mu.Unlock()
+}
+
+func (r *run) getResult() *engine.Result {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.result
 }
 
 func (r *run) publish(name string, data []byte) {

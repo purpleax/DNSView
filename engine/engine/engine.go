@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"syscall"
@@ -171,6 +172,15 @@ type Request struct {
 	NoRecursion bool
 	// DNSSEC sets the DO flag so signatures are returned.
 	DNSSEC bool
+	// Subnet, when valid, is sent as the EDNS Client Subnet option: the
+	// network the server should answer for instead of this Mac's own.
+	Subnet netip.Prefix
+	// NoRetry sends the question once only, whatever the engine's retry
+	// setting, so a benchmark counts a timeout as a timeout.
+	NoRetry bool
+	// Session, when set, keeps the connection open between questions for
+	// the transports that have one. See NewSession.
+	Session *Session
 }
 
 // Exchange sends one question and returns what came back. It never returns a
@@ -221,13 +231,25 @@ func (e *Engine) Exchange(ctx context.Context, req Request) Query {
 		return q
 	}
 	fill(&q, r, rtt)
+	if req.Subnet.IsValid() {
+		q.Subnet = &Subnet{Sent: req.Subnet.Masked().String(), Scope: -1}
+		for _, o := range r.Pseudo {
+			if sn, ok := o.(*dns.SUBNET); ok {
+				q.Subnet.Scope = int(sn.Scope)
+			}
+		}
+	}
 	return q
 }
 
 // send makes up to 1+retries attempts over one transport, logging each.
 func (e *Engine) send(ctx context.Context, req Request, q *Query) (*dns.Msg, time.Duration, error) {
 	var lastErr error
-	for attempt := 0; attempt <= e.retries; attempt++ {
+	retries := e.retries
+	if req.NoRetry {
+		retries = 0
+	}
+	for attempt := 0; attempt <= retries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			if lastErr == nil {
 				lastErr = err
@@ -294,6 +316,13 @@ func buildMsg(req Request) *dns.Msg {
 	m.RecursionDesired = !req.NoRecursion
 	m.UDPSize = udpSize
 	m.Security = req.DNSSEC
+	if req.Subnet.IsValid() {
+		family := uint16(1)
+		if req.Subnet.Addr().Is6() {
+			family = 2
+		}
+		m.Pseudo = append(m.Pseudo, &dns.SUBNET{Family: family, Netmask: uint8(req.Subnet.Bits()), Address: req.Subnet.Masked().Addr()})
+	}
 	return m
 }
 

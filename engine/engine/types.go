@@ -55,6 +55,8 @@ type Query struct {
 	// and a TCP retry after truncation.
 	Attempts int    `json:"attempts"`
 	Error    string `json:"error,omitempty"`
+	// Subnet is set when the question carried an EDNS Client Subnet.
+	Subnet *Subnet `json:"subnet,omitempty"`
 	// Tags mark what a check concluded about this query, such as "differs"
 	// or "filtered", so a UI can highlight it without re-deriving the logic.
 	Tags []string `json:"tags,omitempty"`
@@ -67,6 +69,17 @@ type Query struct {
 // text of each record, such as verifying signatures. It is nil when there
 // was no response.
 func (q Query) Message() *dns.Msg { return q.msg }
+
+// Subnet is the EDNS Client Subnet sent with a question and what the server
+// said about it.
+type Subnet struct {
+	// Sent is the network the server was asked to answer for.
+	Sent string `json:"sent"`
+	// Scope is the prefix length the server says its answer holds for. Zero
+	// means the answer is the same for every client; -1 means the server did
+	// not return the option at all, so it ignored the subnet.
+	Scope int `json:"scope"`
+}
 
 // Record is one resource record from a response.
 type Record struct {

@@ -33,22 +33,11 @@ func (e *Engine) tlsConfig(u Upstream, alpn ...string) *tls.Config {
 // happens to the context, so the connection is dialled here and closed when
 // the context ends; that is what makes cancelling prompt.
 func (e *Engine) attemptClassic(ctx context.Context, req Request) (*dns.Msg, time.Duration, error) {
-	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
 	start := time.Now()
-	var (
-		conn net.Conn
-		err  error
-	)
-	addr := req.Addr
-	if e.addrMap != nil {
-		addr = e.addrMap(addr)
+	if req.Session != nil && req.Transport != "udp" {
+		return req.Session.classic(ctx, req)
 	}
-	if req.Transport == "dot" {
-		td := &tls.Dialer{NetDialer: d, Config: e.tlsConfig(req.Upstream, "dot")}
-		conn, err = td.DialContext(ctx, "tcp", addr)
-	} else {
-		conn, err = d.DialContext(ctx, req.Transport, addr)
-	}
+	conn, err := e.dialClassic(ctx, req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -56,13 +45,30 @@ func (e *Engine) attemptClassic(ctx context.Context, req Request) (*dns.Msg, tim
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 
-	c := &dns.Client{Transport: &dns.Transport{Dialer: d, ReadTimeout: e.timeout, WriteTimeout: e.timeout}}
-	r, rtt, err := c.ExchangeWithConn(ctx, buildMsg(req), conn)
+	r, rtt, err := e.dnsClient().ExchangeWithConn(ctx, buildMsg(req), conn)
 	if req.Transport == "dot" {
 		// Include the TLS handshake, as the other encrypted transports do.
 		rtt = time.Since(start)
 	}
 	return r, rtt, err
+}
+
+func (e *Engine) dnsClient() *dns.Client {
+	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
+	return &dns.Client{Transport: &dns.Transport{Dialer: d, ReadTimeout: e.timeout, WriteTimeout: e.timeout}}
+}
+
+func (e *Engine) dialClassic(ctx context.Context, req Request) (net.Conn, error) {
+	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
+	addr := req.Addr
+	if e.addrMap != nil {
+		addr = e.addrMap(addr)
+	}
+	if req.Transport == "dot" {
+		td := &tls.Dialer{NetDialer: d, Config: e.tlsConfig(req.Upstream, "dot")}
+		return td.DialContext(ctx, "tcp", addr)
+	}
+	return d.DialContext(ctx, req.Transport, addr)
 }
 
 // httpStatusError is a DNS over HTTPS reply that was not a DNS message.
@@ -79,17 +85,13 @@ func (e *Engine) attemptDoH(ctx context.Context, req Request) (*dns.Msg, time.Du
 	if err := m.Pack(); err != nil {
 		return nil, 0, err
 	}
-	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return d.DialContext(ctx, network, req.Addr)
-		},
-		TLSClientConfig:   e.tlsConfig(req.Upstream),
-		ForceAttemptHTTP2: true,
-		DisableKeepAlives: true,
-		Proxy:             nil, // never through a proxy: the log must show where it went
+	var tr *http.Transport
+	if req.Session != nil {
+		tr = req.Session.doh(req)
+	} else {
+		tr = e.dohTransport(req.Upstream, false)
+		defer tr.CloseIdleConnections()
 	}
-	defer tr.CloseIdleConnections()
 
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, req.url(), bytes.NewReader(m.Data))
 	if err != nil {
@@ -118,6 +120,19 @@ func (e *Engine) attemptDoH(ctx context.Context, req Request) (*dns.Msg, time.Du
 	return r, rtt, err
 }
 
+func (e *Engine) dohTransport(u Upstream, keep bool) *http.Transport {
+	d := &net.Dialer{Timeout: e.timeout, KeepAlive: -1}
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, network, u.Addr)
+		},
+		TLSClientConfig:   e.tlsConfig(u),
+		ForceAttemptHTTP2: true,
+		DisableKeepAlives: !keep,
+		Proxy:             nil, // never through a proxy: the log must show where it went
+	}
+}
+
 // attemptDoQ sends the question over QUIC as RFC 9250 describes: one
 // stream per query, a two-byte length before the message, and message ID 0.
 func (e *Engine) attemptDoQ(ctx context.Context, req Request) (*dns.Msg, time.Duration, error) {
@@ -127,42 +142,74 @@ func (e *Engine) attemptDoQ(ctx context.Context, req Request) (*dns.Msg, time.Du
 		return nil, 0, err
 	}
 	start := time.Now()
-	conn, err := quic.DialAddr(ctx, req.Addr, e.tlsConfig(req.Upstream, "doq"), &quic.Config{
-		HandshakeIdleTimeout: e.timeout,
-		MaxIdleTimeout:       e.timeout,
-	})
+	if req.Session != nil {
+		k := req.Session.get(req.Upstream)
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		for {
+			reused := k.quic != nil
+			if !reused {
+				conn, err := e.dialDoQ(ctx, req.Upstream, 30*time.Second)
+				if err != nil {
+					return nil, time.Since(start), err
+				}
+				k.quic = conn
+			}
+			r, err := e.doqExchange(ctx, k.quic, m)
+			if err != nil {
+				k.quic.CloseWithError(0, "")
+				k.quic = nil
+				if reused && ctx.Err() == nil && !isTimeout(err) {
+					// The server closed the kept connection; open another.
+					start = time.Now()
+					continue
+				}
+			}
+			return r, time.Since(start), err
+		}
+	}
+	conn, err := e.dialDoQ(ctx, req.Upstream, e.timeout)
 	if err != nil {
 		return nil, time.Since(start), err
 	}
 	defer conn.CloseWithError(0, "")
+	r, err := e.doqExchange(ctx, conn, m)
+	return r, time.Since(start), err
+}
 
+func (e *Engine) dialDoQ(ctx context.Context, u Upstream, idle time.Duration) (*quic.Conn, error) {
+	return quic.DialAddr(ctx, u.Addr, e.tlsConfig(u, "doq"), &quic.Config{
+		HandshakeIdleTimeout: e.timeout,
+		MaxIdleTimeout:       idle,
+	})
+}
+
+func (e *Engine) doqExchange(ctx context.Context, conn *quic.Conn, m *dns.Msg) (*dns.Msg, error) {
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
-		return nil, time.Since(start), err
+		return nil, err
 	}
 	stream.SetDeadline(time.Now().Add(e.timeout))
 	out := make([]byte, 2+len(m.Data))
 	binary.BigEndian.PutUint16(out, uint16(len(m.Data)))
 	copy(out[2:], m.Data)
 	if _, err := stream.Write(out); err != nil {
-		return nil, time.Since(start), err
+		return nil, err
 	}
 	// Closing the send side tells the server the query is complete.
 	if err := stream.Close(); err != nil {
-		return nil, time.Since(start), err
+		return nil, err
 	}
 
 	var size [2]byte
 	if _, err := io.ReadFull(stream, size[:]); err != nil {
-		return nil, time.Since(start), err
+		return nil, err
 	}
 	body := make([]byte, binary.BigEndian.Uint16(size[:]))
 	if _, err := io.ReadFull(stream, body); err != nil {
-		return nil, time.Since(start), err
+		return nil, err
 	}
-	rtt := time.Since(start)
-	r, err := unpack(body)
-	return r, rtt, err
+	return unpack(body)
 }
 
 func unpack(body []byte) (*dns.Msg, error) {

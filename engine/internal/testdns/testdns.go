@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,9 +91,40 @@ type Server struct {
 	sign      *signer
 	broken    string
 
+	// latency delays every answer, so servers can be told apart by speed.
+	latency time.Duration
+	// subnets are answers that depend on the client subnet sent.
+	subnets []subnetAnswer
+
 	active, peak atomic.Int32
 	mu           sync.Mutex
 	seen         []string
+}
+
+// subnetAnswer is the records given, at one name, to clients in one network.
+type subnetAnswer struct {
+	name   string
+	prefix netip.Prefix
+	rrs    []dns.RR
+}
+
+// SetLatency makes the server wait before every answer.
+func (s *Server) SetLatency(d time.Duration) { s.mu.Lock(); s.latency = d; s.mu.Unlock() }
+
+// SetForSubnet makes the server give the records in lines, instead of its
+// usual ones, to questions that carry a client subnet inside prefix. Once a
+// server has any such answer it returns the client-subnet option on every
+// reply to a question that sent one, as a server that supports it does.
+func (s *Server) SetForSubnet(prefix string, lines ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := subnetAnswer{prefix: netip.MustParsePrefix(prefix)}
+	for _, l := range lines {
+		rr := mustRR(l)
+		a.name = strings.ToLower(rr.Header().Name)
+		a.rrs = append(a.rrs, rr)
+	}
+	s.subnets = append(s.subnets, a)
 }
 
 // cut is a delegation: the child zone's NS records and any glue addresses.
@@ -253,12 +285,48 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 	s.seen = append(s.seen, fmt.Sprintf("%s %s %s", name, dnsutil.TypeToString(qtype), transport))
 	s.mu.Unlock()
 
+	var sent *dns.SUBNET
+	for _, o := range r.Pseudo {
+		if sn, ok := o.(*dns.SUBNET); ok {
+			sent = sn
+		}
+	}
 	m := dnsutil.SetReply(r)
 	m.Authoritative = true
+	m.Pseudo = nil
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.latency > 0 {
+		d := s.latency
+		s.mu.Unlock()
+		time.Sleep(d)
+		s.mu.Lock()
+	}
+	var forSubnet []dns.RR
+	var echo *dns.SUBNET
+	// bySubnet returns the records clients in the sender's network get at
+	// owner, and notes in the reply how wide a network they are for.
+	bySubnet := func(owner string) []dns.RR {
+		if echo == nil {
+			return nil
+		}
+		for _, a := range s.subnets {
+			if a.name == owner && dns.RRToType(a.rrs[0]) == qtype && a.prefix.Contains(sent.Address) {
+				echo.Scope = uint8(a.prefix.Bits())
+				return a.rrs
+			}
+		}
+		return nil
+	}
+	if sent != nil && len(s.subnets) > 0 {
+		echo = &dns.SUBNET{Family: sent.Family, Netmask: sent.Netmask, Address: sent.Address}
+		m.Pseudo = []dns.RR{echo}
+		forSubnet = bySubnet(name)
+	}
 	switch {
+	case forSubnet != nil:
+		m.Answer = forSubnet
 	case s.Rcode != 0:
 		m.Rcode = s.Rcode
 	case s.Blackhole && qtype == dns.TypeA:
@@ -301,7 +369,11 @@ func (s *Server) answer(r *dns.Msg, transport string) *dns.Msg {
 			// Follow one CNAME, as a real server does for in-zone targets.
 			if cn := s.records[key(name, dns.TypeCNAME)]; len(cn) > 0 {
 				target := strings.ToLower(cn[0].(*dns.CNAME).Target)
-				m.Answer = append(append([]dns.RR{}, cn...), s.records[key(target, qtype)]...)
+				end := s.records[key(target, qtype)]
+				if rrs := bySubnet(target); rrs != nil {
+					end = rrs
+				}
+				m.Answer = append(append([]dns.RR{}, cn...), end...)
 			}
 		}
 		if len(m.Answer) == 0 {
@@ -525,4 +597,68 @@ func Closed(t testing.TB) string {
 	addr := l.Addr().String()
 	l.Close()
 	return addr
+}
+
+// Cache is a caching resolver in front of one Server, for showing which
+// questions a cache can answer by itself. It caches by name and type,
+// negative answers included, and never expires anything.
+type Cache struct {
+	Addr string
+
+	mu           sync.Mutex
+	cached       map[string][]byte
+	hits, misses int
+}
+
+// StartCache runs a caching resolver that gets its answers from upstream.
+func StartCache(t testing.TB, upstream *Server) *Cache {
+	t.Helper()
+	c := &Cache{cached: map[string][]byte{}}
+	handler := func(srv *dns.Server) {
+		srv.Handler = dns.HandlerFunc(func(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+			r.Unpack()
+			if len(r.Question) != 1 {
+				return
+			}
+			id := r.ID
+			k := key(strings.ToLower(r.Question[0].Header().Name), dns.RRToType(r.Question[0]))
+			c.mu.Lock()
+			data, ok := c.cached[k]
+			if ok {
+				c.hits++
+			} else {
+				c.misses++
+			}
+			c.mu.Unlock()
+			if !ok {
+				m := upstream.answer(r, "udp")
+				if m == nil {
+					return
+				}
+				// The reply shares the question's buffer; keep a copy.
+				data = append([]byte(nil), m.Data...)
+				c.mu.Lock()
+				c.cached[k] = data
+				c.mu.Unlock()
+			}
+			out := append([]byte(nil), data...)
+			binary.BigEndian.PutUint16(out, id)
+			io.Copy(w, &dns.Msg{Data: out})
+		})
+	}
+	stop, addr, err := dnstest.UDPServer("127.0.0.1:0", handler)
+	if err != nil {
+		t.Fatalf("testdns: cache: %v", err)
+	}
+	t.Cleanup(stop)
+	c.Addr = addr
+	return c
+}
+
+// Counts returns how many questions the cache answered by itself and how
+// many it had to pass on.
+func (c *Cache) Counts() (hits, misses int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hits, c.misses
 }

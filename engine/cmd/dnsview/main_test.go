@@ -538,3 +538,148 @@ func TestHealthAndEmailCommands(t *testing.T) {
 		t.Errorf("health with two names: code %d", code)
 	}
 }
+
+func TestEdgeCommand(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	h.Resolver.Set("shop.example.test", "shop.example.test. 300 IN CNAME example.test.")
+	h.Resolver.Set("10.2.0.192.in-addr.arpa", "10.2.0.192.in-addr.arpa. 300 IN PTR web1.hosting.test.")
+	h.Resolver.Set("10.2.0.192.origin.asn.cymru.com", `10.2.0.192.origin.asn.cymru.com. 300 IN TXT "64500 | 192.0.2.0/24 | ZZ | arin | 2020-01-02"`)
+	h.Resolver.Set("AS64500.asn.cymru.com", `AS64500.asn.cymru.com. 300 IN TXT "64500 | ZZ | arin | 2010-01-01 | EXAMPLE-NET, ZZ"`)
+	h.NS1.Set("shop.example.test", "shop.example.test. 300 IN CNAME example.test.")
+	h.NS1.SetForSubnet("198.51.100.0/24", "example.test. 60 IN A 192.0.2.77")
+	var out, errb bytes.Buffer
+	args := []string{"shop.example.test", "--owner", "--subnet", "198.51.100.0/24", "--subnet=203.0.113.9"}
+	if code := edge(args, &out, &errb, treeOptions(h)); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d stderr %q\n%s", code, errb.String(), out.String())
+	}
+	for _, want := range []string{
+		"shop.example.test  CNAME  example.test",
+		"example.test  IPv4  192.0.2.10  (TTL 300)",
+		"192.0.2.10  web1.hosting.test  192.0.2.0/24  AS64500 EXAMPLE-NET, ZZ  ZZ (ARIN)",
+		"(none sent)      192.0.2.10  example.test  ns1.example.test  -",
+		"198.51.100.0/24  192.0.2.77  example.test  ns1.example.test  answer is for a /24",
+		"203.0.113.0/24   192.0.2.10  example.test  ns1.example.test  same for every network",
+		"OK  shop.example.test reaches 1 address through 1 alias",
+		"INFO  Every address is in a network run by AS64500 EXAMPLE-NET, ZZ",
+		"INFO  The answer for shop.example.test changes with the client's network",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	code := edge([]string{"nope.example.test", "--json"}, &out, &errb, treeOptions(h))
+	var res engine.Result
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 1 || res.Feature != "edge" || res.Findings[0].Severity != "error" {
+		t.Fatalf("json: code %d, %v, %+v", code, err, res.Findings)
+	}
+	for _, bad := range [][]string{{}, {"a.test", "b.test"}, {"example.test", "--subnet", "nonsense"}, {"example.test", "--subnet"}, {"192.0.2.1", "--subnet", "10.0.0.0/8"}} {
+		if code := edge(bad, &out, &errb, treeOptions(h)); code != 2 {
+			t.Errorf("edge %v: code %d", bad, code)
+		}
+	}
+}
+
+func TestBulkCommand(t *testing.T) {
+	srv := testdns.Start(t)
+	opts := engine.Options{SystemServers: []string{srv.Addr}, Timeout: 300 * time.Millisecond, Retries: -1}
+	file := filepath.Join(t.TempDir(), "names.txt")
+	if err := os.WriteFile(file, []byte("# my names\nwww.example.test\n\nctl.example.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	args := []string{"example.test", "-f", file, "-f", "-", "-t", "A,TXT"}
+	if code := bulk(args, strings.NewReader("nope.example.test\n192.0.2.10\n"), &out, &errb, opts); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d stderr %q\n%s", code, errb.String(), out.String())
+	}
+	for _, want := range []string{
+		"NAME               TYPE  STATUS    TTL  ANSWER",
+		"example.test       A     NOERROR   300  192.0.2.10",
+		`example.test       TXT   NOERROR   300  "v=spf1 -all"`,
+		"www.example.test   A     NOERROR   300  192.0.2.10  (via example.test)",
+		`ctl.example.test   TXT   NOERROR   300  "<script>alert(1)</script>"`,
+		"ctl.example.test   A     NODATA    -    -",
+		"nope.example.test  A     NXDOMAIN  -    -",
+		"192.0.2.10         PTR   NOERROR   300  example.test.",
+		"INFO  9 lookups for 5 names through System",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q:\n%s", want, out.String())
+		}
+	}
+
+	out.Reset()
+	if code := bulk([]string{"example.test", "nope.example.test", "--csv", "-s", srv.Addr, "--tcp"}, nil, &out, &errb, opts); code != 0 {
+		t.Fatalf("csv: code %d %s", code, errb.String())
+	}
+	if got := out.String(); got != "name,type,status,ttl,data,alias,error\r\nexample.test,A,NOERROR,300,192.0.2.10,,\r\nnope.example.test,A,NXDOMAIN,,,,\r\n" {
+		t.Errorf("csv:\n%q", got)
+	}
+	if seen := srv.Seen(); !strings.HasSuffix(seen[len(seen)-1], " tcp") {
+		t.Errorf("--tcp was not used: %v", seen[len(seen)-1])
+	}
+
+	out.Reset()
+	code := bulk([]string{"example.test", "--json", "-s", testdns.Silent(t)}, nil, &out, &errb, opts)
+	var res engine.Result
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 1 || res.Feature != "bulk" {
+		t.Fatalf("json: code %d, %v", code, err)
+	}
+	before := len(srv.Seen())
+	for _, bad := range [][]string{{}, {"bad!name"}, {"example.test", "--csv", "--json"}, {"example.test", "-s", "1.1.1.1", "-s", "9.9.9.9"},
+		{"example.test", "-f", "/nonexistent/names"}, {"example.test", "-t", "AXFR"}, {"example.test", "-s", "google", "--tcp"}} {
+		if code := bulk(bad, strings.NewReader(""), &out, &errb, opts); code != 2 {
+			t.Errorf("bulk %v: code %d", bad, code)
+		}
+	}
+	if len(srv.Seen()) != before {
+		t.Error("a rejected command sent queries")
+	}
+}
+
+func TestBenchCommand(t *testing.T) {
+	srv := testdns.Start(t)
+	opts := engine.Options{SystemServers: []string{srv.Addr}, Timeout: 300 * time.Millisecond}
+	var out, errb bytes.Buffer
+	if code := bench([]string{"own.example.test", "-r", srv.Addr, "-r", "tcp://" + srv.Addr, "--rounds", "1"}, nil, &out, &errb, opts); code != 0 {
+		t.Fatalf("code %d stderr %q\n%s", code, errb.String(), out.String())
+	}
+	if !strings.Contains(errb.String(), "Benchmarking 2 resolvers") {
+		t.Errorf("stderr: %q", errb.String())
+	}
+	lines := strings.Split(out.String(), "\n")
+	if !strings.HasPrefix(lines[0], "RANK  RESOLVER") || !strings.Contains(lines[0], "CACHED MEDIAN  CACHED P95  UNCACHED MEDIAN  UNCACHED P95  TIMEOUTS  FAILURES  FIRST QUESTION") {
+		t.Errorf("header: %q", lines[0])
+	}
+	for i, l := range lines[1:3] {
+		f := strings.Fields(l)
+		if f[0] != fmt.Sprint(i+1) || !strings.Contains(l, " ms") || !strings.Contains(l, "0.0%") {
+			t.Errorf("row %d: %q", i, l)
+		}
+	}
+	if !strings.Contains(out.String(), "TCP") || !strings.Contains(out.String(), "UDP") || !strings.Contains(out.String(), "is the fastest of 2 resolvers") {
+		t.Errorf("output:\n%s", out.String())
+	}
+	// The user's name is asked for first.
+	if seen := srv.Seen(); !strings.HasPrefix(seen[0], "own.example.test. A") && !strings.HasPrefix(seen[1], "own.example.test. A") {
+		t.Errorf("first questions: %v", seen[:2])
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := bench([]string{"-r", srv.Addr, "--rounds=1", "--csv"}, nil, &out, &errb, opts); code != 0 || errb.Len() != 0 {
+		t.Fatalf("csv: code %d %q", code, errb.String())
+	}
+	if !strings.HasPrefix(out.String(), "rank,resolver,transport,server,first_ms,") || strings.Count(out.String(), "\n") != 2 {
+		t.Errorf("csv:\n%s", out.String())
+	}
+	before := len(srv.Seen())
+	for _, bad := range [][]string{{"--rounds", "0"}, {"--rounds", "many"}, {"--rounds", "6"}, {"192.0.2.1"}, {"-r", "ftp://x"}, {"--csv", "--json"}, {"-r", "authoritative"}} {
+		if code := bench(bad, nil, &out, &errb, opts); code != 2 {
+			t.Errorf("bench %v: code %d", bad, code)
+		}
+	}
+	if len(srv.Seen()) != before {
+		t.Error("a rejected command sent queries")
+	}
+}
