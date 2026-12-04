@@ -1,8 +1,13 @@
-# dnsview build. The app and sign targets arrive with the Mac shell (checkpoint 8).
+# dnsview build: the Go engine (which is also the CLI) and the Mac app.
 
 GOENV := GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
 
-.PHONY: build test clean
+# Xcode is used from its usual place without changing the system's choice
+# of developer tools.
+XCODE ?= /Applications/Xcode.app/Contents/Developer
+XCB := DEVELOPER_DIR=$(XCODE) xcodebuild -project app/DNSView.xcodeproj -scheme DNSView -derivedDataPath build/xcode
+
+.PHONY: build test app app-test icon sign clean
 
 # Builds the engine binary, which is also the CLI, to bin/dnsview.
 build:
@@ -12,5 +17,25 @@ build:
 test:
 	cd engine && go vet ./... && go test -count=1 ./...
 
+# Builds build/DNSView.app with the engine inside it. The result is signed
+# for this Mac only; "make sign" makes the copy to share.
+app: build
+	$(XCB) -configuration Release build
+	rm -rf build/DNSView.app
+	cp -R build/xcode/Build/Products/Release/DNSView.app build/DNSView.app
+
+# Runs the Swift unit tests.
+app-test: build
+	$(XCB) -configuration Debug test
+
+# Redraws the app icon.
+icon:
+	swift scripts/make-icon.swift app/DNSView/Assets.xcassets/AppIcon.appiconset
+
+# Signs build/DNSView.app with Developer ID, notarises and staples it.
+# Needs NOTARY_PROFILE; see scripts/sign-and-notarise.sh.
+sign: app
+	scripts/sign-and-notarise.sh build/DNSView.app
+
 clean:
-	rm -rf bin
+	rm -rf bin build
