@@ -215,7 +215,7 @@ dnsview contacts only the servers a feature needs, and only when you run that fe
 
 - The engine binds to `127.0.0.1` only, never the LAN
 - The API checks the `Host` and `Origin` headers and requires a per-launch token, so a web page or another local app cannot drive it
-- No telemetry, no update checks, no CDN assets; the UI works offline
+- No telemetry, no automatic update checks, no CDN assets; the UI works offline. The Mac app asks GitHub for the latest release only when the user chooses Check for Updates, and installs a download only if it is signed by the same Developer ID team as the running app and notarised by Apple
 - A visible request log lists everything sent: time, destination, transport, question
 - Names you look up go to the resolvers you chose; the UI says so next to the public-resolver set
 - Five features call third parties and run on request only: regional propagation, network-owner lookup, certificate transparency search, RDAP/WHOIS and the provider view
@@ -366,6 +366,7 @@ Starting values, all editable in Settings, and every outside service the app may
 | WHOIS servers | Registration data fallback | Port 43 at the registry's WHOIS host |
 | Team Cymru IP-to-ASN | Network owner | DNS queries under `origin.asn.cymru.com` |
 | Porkbun API | Provider view | `api.porkbun.com` |
+| GitHub | Check for Updates, on request only | `api.github.com` for the latest release, then `github.com` for the download |
 
 The build must confirm each address and API path against the service's current documentation before use. Not every public resolver offers DNS over QUIC, so that transport is tested against one that does.
 

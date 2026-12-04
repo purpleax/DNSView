@@ -23,12 +23,14 @@ dnsview needs macOS 27 or later on an Apple Silicon Mac.
 2. Open it and drag DNSView to Applications.
 3. Open DNSView. The app is signed and notarised, so macOS opens it without a warning.
 
+To update later, choose **Check for Updates…** from the DNSView menu. The app downloads the new version from this repository's releases and installs it only if it is signed by the same developer and notarised by Apple.
+
 To use it from Terminal as well, choose **Install Command-Line Tool…** from the DNSView menu, then run `dnsview --help`.
 
 ## Privacy
 
 - The engine listens on `127.0.0.1` only, on a random port, and every request needs a token made fresh at each launch.
-- There is no telemetry, no update check and nothing loaded from a CDN.
+- There is no telemetry and nothing loaded from a CDN. The app never checks for updates by itself: it asks GitHub for the latest release only when you choose **Check for Updates…** from the DNSView menu.
 - DNS queries go to the resolvers and nameservers you ask about. Five features contact other services, and only when you run them: regional propagation, network-owner lookup, subdomain discovery, registration data and the provider view. [spec.md](spec.md) lists every service and address under "Defaults and external services".
 - Every query the app sends appears in its request log.
 - Porkbun keys and the optional Globalping token are kept in the macOS Keychain and handed to the engine in memory. dnsview never writes to a provider.

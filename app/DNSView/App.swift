@@ -292,12 +292,20 @@ struct DNSViewApp: App {
         }
         .defaultSize(width: 1100, height: 760)
         .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton()
+            }
             CommandGroup(after: .appSettings) {
                 Button("Install Command-Line Tool…") { CommandLineTool.install() }
             }
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .help) {}
         }
+
+        Window("Software Update", id: "update") {
+            UpdateView()
+        }
+        .windowResizability(.contentSize)
 
         MenuBarExtra {
             MenuBarView().environment(model)

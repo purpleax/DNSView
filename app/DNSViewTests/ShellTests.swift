@@ -132,4 +132,125 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(script.contains("/bin/ln -sfn"))
         XCTAssertTrue(script.hasSuffix("with administrator privileges"))
     }
+
+    // MARK: updates
+
+    func testVersionsCompareByNumber() throws {
+        let v = { (t: String) in try XCTUnwrap(AppVersion(t)) }
+        XCTAssertTrue(try v("1.1.2") < v("1.2.0"))
+        XCTAssertTrue(try v("1.9") < v("1.10"))
+        XCTAssertTrue(try v("v1.2.0") == v("1.2"))
+        XCTAssertFalse(try v("2.0.0") < v("1.99.99"))
+        XCTAssertEqual(try v("v1.2.0").description, "1.2.0")
+        for bad in ["", "v", "1..2", "1.2.x", "1.2.3.4.5", "-1", "1.2 beta", "9999999"] {
+            XCTAssertNil(AppVersion(bad), bad)
+        }
+    }
+
+    private func release(_ assets: String, tag: String = "v1.2.0", draft: Bool = false) throws -> ReleaseInfo {
+        let json = #"{"tag_name":"\#(tag)","name":"dnsview","body":"Notes","html_url":"https://github.com/purpleax/DNSView/releases/tag/\#(tag)","draft":\#(draft),"prerelease":false,"assets":[\#(assets)]}"#
+        return try JSONDecoder().decode(ReleaseInfo.self, from: Data(json.utf8))
+    }
+
+    func testOnlyTheReleasesOwnDiskImageIsAccepted() throws {
+        let good = #"{"name":"DNSView-1.2.0.dmg","browser_download_url":"https://github.com/purpleax/DNSView/releases/download/v1.2.0/DNSView-1.2.0.dmg","size":13000000,"digest":"sha256:ab"}"#
+        let r = try release(good)
+        XCTAssertEqual(r.version, AppVersion("1.2.0"))
+        XCTAssertEqual(Updates.diskImage(in: r)?.size, 13_000_000)
+        XCTAssertEqual(Updates.page(of: r)?.host, "github.com")
+        for bad in [
+            #"{"name":"DNSView-1.2.0.dmg","browser_download_url":"https://example.com/purpleax/DNSView/releases/download/v1.2.0/DNSView-1.2.0.dmg","size":1}"#,
+            #"{"name":"DNSView-1.2.0.dmg","browser_download_url":"http://github.com/purpleax/DNSView/releases/download/v1.2.0/DNSView-1.2.0.dmg","size":1}"#,
+            #"{"name":"DNSView-1.2.0.dmg","browser_download_url":"https://github.com/someone/else/releases/download/v1.2.0/DNSView-1.2.0.dmg","size":1}"#,
+            #"{"name":"DNSView-9.9.9.dmg","browser_download_url":"https://github.com/purpleax/DNSView/releases/download/v1.2.0/DNSView-9.9.9.dmg","size":1}"#,
+            #"{"name":"Other.zip","browser_download_url":"https://github.com/purpleax/DNSView/releases/download/v1.2.0/Other.zip","size":1}"#,
+        ] {
+            XCTAssertNil(Updates.diskImage(in: try release(bad)), bad)
+        }
+        XCTAssertNil(Updates.diskImage(in: try release(good, tag: "nightly")))
+    }
+
+    func testSignatureRequirementNamesTheTeamAndNotarisation() {
+        XCTAssertEqual(Updates.requirement(team: "ABCDE12345", app: true),
+            #"anchor apple generic and identifier "me.pm.guybrown.dnsview" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "ABCDE12345" and notarized"#)
+        XCTAssertFalse(Updates.requirement(team: "ABCDE12345", app: false)!.contains("identifier"))
+        for bad in ["", "SHORT", #"ABCDE1234""#, "ABCDE 2345", #"A" or anchor apple or "B"#] {
+            XCTAssertNil(Updates.requirement(team: bad, app: true), bad)
+        }
+    }
+
+    /// An app signed only for this Mac, which is what hosts these tests,
+    /// never passes as an update.
+    func testAnUnnotarisedAppIsRefused() throws {
+        let rule = try XCTUnwrap(Updates.requirement(team: "ABCDE12345", app: true))
+        XCTAssertThrowsError(try Updates.verify(Bundle.main.bundleURL, requirement: rule))
+        XCTAssertThrowsError(try Updates.verify(URL(fileURLWithPath: "/bin/ls"), requirement: rule))
+    }
+
+    /// The real signed and notarised build, when "make sign" has made one,
+    /// passes for its own team and for no other.
+    func testTheNotarisedBuildPassesOnlyForItsOwnTeam() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = root.appendingPathComponent("build/DNSView.app")
+        guard let team = Updates.team(at: app), let rule = Updates.requirement(team: team, app: true) else {
+            throw XCTSkip("no Developer ID build at build/DNSView.app")
+        }
+        do {
+            try Updates.verify(app, requirement: rule)
+        } catch {
+            throw XCTSkip("build/DNSView.app is signed but not notarised: \(error.localizedDescription)")
+        }
+        let other = try XCTUnwrap(Updates.requirement(team: "ABCDE12345", app: true))
+        XCTAssertThrowsError(try Updates.verify(app, requirement: other))
+        XCTAssertNotNil(Updates.version(ofApp: app))
+    }
+
+    func testAnAppRunningFromItsDownloadCannotReplaceItself() {
+        XCTAssertNotNil(Updates.blocker(for: URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/DNSView.app")))
+        XCTAssertNotNil(Updates.blocker(for: URL(fileURLWithPath: "/Volumes/DNSView 1.2.0/DNSView.app")))
+        XCTAssertNotNil(Updates.blocker(for: URL(fileURLWithPath: "/usr/bin/DNSView.app")))
+        XCTAssertNil(Updates.blocker(for: FileManager.default.temporaryDirectory.appendingPathComponent("DNSView.app")))
+    }
+
+    func testChecksumAndRelaunchCommand() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("abc".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(try Updates.sha256(of: file), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let args = Updates.relaunchArguments(pid: 42, app: URL(fileURLWithPath: "/Applications/My Apps/DNSView.app"))
+        // The path is passed as an argument, never pasted into the command.
+        XCTAssertEqual(Array(args.suffix(3)), ["sh", "42", "/Applications/My Apps/DNSView.app"])
+        XCTAssertFalse(args[1].contains("My Apps"))
+    }
+
+    /// The whole update against the real release on GitHub: ask for the
+    /// latest release, download its disk image, check it and put it in place
+    /// of a copy of the app. It contacts GitHub, so it runs only when asked:
+    ///
+    ///     TEST_RUNNER_DNSVIEW_LIVE_UPDATE_TEST=<folder holding a signed DNSView.app> make app-test
+    func testLiveUpdateReplacesACopyOfTheApp() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["DNSVIEW_LIVE_UPDATE_TEST"], !folder.isEmpty else {
+            throw XCTSkip("set DNSVIEW_LIVE_UPDATE_TEST to run the live update")
+        }
+        let app = URL(fileURLWithPath: folder).appendingPathComponent("DNSView.app")
+        let team = try XCTUnwrap(Updates.team(at: app), "the copy at \(app.path) is not signed by a team")
+        let before = try XCTUnwrap(Updates.version(ofApp: app))
+
+        let release = try await Updates.latest()
+        let version = try XCTUnwrap(release.version)
+        let asset = try XCTUnwrap(Updates.diskImage(in: release))
+        let image = try await Updates.download(asset)
+        defer { try? FileManager.default.removeItem(at: image.deletingLastPathComponent()) }
+
+        // Not newer than what is "running": refused, and nothing is replaced.
+        XCTAssertThrowsError(try Updates.install(image: image, expecting: version, newerThan: version, team: team, over: app))
+        // Another team: refused.
+        XCTAssertThrowsError(try Updates.install(image: image, expecting: version, newerThan: AppVersion("0.0.1")!, team: "ABCDE12345", over: app))
+        XCTAssertEqual(Updates.version(ofApp: app), before)
+
+        try Updates.install(image: image, expecting: version, newerThan: AppVersion("0.0.1")!, team: team, over: app)
+        XCTAssertEqual(Updates.version(ofApp: app), version)
+        try Updates.verify(app, requirement: try XCTUnwrap(Updates.requirement(team: team, app: true)))
+        print("LIVE UPDATE: \(before) replaced by \(version) at \(app.path)")
+    }
 }
