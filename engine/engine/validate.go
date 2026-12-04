@@ -9,7 +9,13 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+	"golang.org/x/net/idna"
 )
+
+// idnProfile converts an international name to its xn-- form the way
+// browsers do for lookups. It is not strict about ASCII characters, so
+// underscore labels such as _dmarc survive; checkLabel judges those.
+var idnProfile = idna.New(idna.MapForLookup(), idna.Transitional(false), idna.BidiRule(), idna.StrictDomainName(false))
 
 // Target is a validated lookup input: either a hostname or an IP address.
 type Target struct {
@@ -39,6 +45,13 @@ func ParseTarget(input string) (Target, error) {
 		return Target{Input: s, Name: "."}, nil
 	}
 	name := strings.TrimSuffix(s, ".")
+	if !isASCII(name) {
+		ascii, err := idnProfile.ToASCII(name)
+		if err != nil || !isASCII(ascii) {
+			return Target{}, fmt.Errorf("%q is not a valid international hostname", s)
+		}
+		name = strings.TrimSuffix(ascii, ".")
+	}
 	if len(name) > 253 {
 		return Target{}, fmt.Errorf("name is %d characters; the limit is 253", len(name))
 	}
@@ -48,6 +61,15 @@ func ParseTarget(input string) (Target, error) {
 		}
 	}
 	return Target{Input: s, Name: strings.ToLower(name) + "."}, nil
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 127 {
+			return false
+		}
+	}
+	return true
 }
 
 func checkLabel(label string) error {
@@ -63,8 +85,6 @@ func checkLabel(label string) error {
 	for _, r := range label {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
-		case r > 127:
-			return fmt.Errorf("it has non-ASCII characters; enter the punycode (xn--) form")
 		default:
 			return fmt.Errorf("character %q is not allowed", r)
 		}
