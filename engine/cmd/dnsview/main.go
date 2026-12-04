@@ -1,0 +1,245 @@
+// Command dnsview is the engine binary: the CLI and, with "serve", the local
+// API server the Mac app talks to.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"text/tabwriter"
+
+	"dnsview/engine"
+)
+
+const version = "0.1.0"
+
+const usage = `dnsview looks up DNS records and shows the full response.
+
+Usage:
+  dnsview <name-or-ip> [flags]          same as "dnsview lookup"
+  dnsview lookup <name-or-ip> [flags]
+  dnsview serve                         run the local API for the app
+  dnsview version
+
+Lookup flags:
+  -t, --type TYPE     record type by name or number; repeat or separate with
+                      commas (default A; an IP address is looked up in reverse)
+      --all           all common types: %s
+  -s, --server ADDR   resolver IP, optionally with :port (default: system resolver)
+      --tcp           use TCP instead of UDP
+      --raw           print dig-style text
+      --json          print the same JSON the API returns
+
+Named types: %s
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+// run is the whole program with its inputs and outputs passed in, so tests
+// can drive it. It returns the exit code: 0 on success, 1 when a query
+// failed, 2 for a usage error.
+func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
+	case "version", "--version":
+		fmt.Fprintln(stdout, "dnsview", version)
+		return 0
+	case "serve":
+		return serve(args[1:], stdin, stdout, stderr)
+	case "lookup":
+		return lookup(args[1:], stdout, stderr, engine.Options{})
+	}
+	return lookup(args, stdout, stderr, engine.Options{})
+}
+
+func printUsage(w io.Writer) {
+	common := make([]string, len(engine.CommonTypes))
+	for i, t := range engine.CommonTypes {
+		common[i] = engine.TypeName(t)
+	}
+	fmt.Fprintf(w, usage, strings.Join(common, " "), strings.Join(engine.ListedTypes, " "))
+}
+
+type lookupFlags struct {
+	names  []string
+	types  []string
+	all    bool
+	server string
+	tcp    bool
+	raw    bool
+	json   bool
+}
+
+// parseLookup reads flags that may come before or after the name.
+func parseLookup(args []string) (lookupFlags, error) {
+	var f lookupFlags
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, val, hasVal := strings.Cut(a, "=")
+		value := func() (string, error) {
+			if hasVal {
+				return val, nil
+			}
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s needs a value", name)
+			}
+			i++
+			return args[i], nil
+		}
+		switch {
+		case name == "-t" || name == "--type":
+			v, err := value()
+			if err != nil {
+				return f, err
+			}
+			for _, t := range strings.Split(v, ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					f.types = append(f.types, t)
+				}
+			}
+		case name == "-s" || name == "--server":
+			v, err := value()
+			if err != nil {
+				return f, err
+			}
+			f.server = v
+		case a == "--all":
+			f.all = true
+		case a == "--tcp":
+			f.tcp = true
+		case a == "--raw":
+			f.raw = true
+		case a == "--json":
+			f.json = true
+		case strings.HasPrefix(a, "-") && a != "-":
+			return f, fmt.Errorf("unknown flag %s", a)
+		default:
+			f.names = append(f.names, a)
+		}
+	}
+	if len(f.names) != 1 {
+		return f, fmt.Errorf("give exactly one name or IP address")
+	}
+	if f.raw && f.json {
+		return f, fmt.Errorf("--raw and --json cannot be used together")
+	}
+	return f, nil
+}
+
+func lookup(args []string, stdout, stderr io.Writer, opts engine.Options) int {
+	f, err := parseLookup(args)
+	if err != nil {
+		fmt.Fprintln(stderr, "dnsview:", err)
+		fmt.Fprintln(stderr, `Run "dnsview --help" for usage.`)
+		return 2
+	}
+	req := engine.LookupRequest{Name: f.names[0], Types: f.types, All: f.all, Server: f.server}
+	if f.tcp {
+		req.Transport = "tcp"
+	}
+	eng := engine.New(opts)
+	res, err := eng.Lookup(context.Background(), req, nil)
+	if err != nil {
+		fmt.Fprintln(stderr, "dnsview:", err)
+		return 2
+	}
+
+	switch {
+	case f.json:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		enc.Encode(res)
+	case f.raw:
+		for i, q := range res.Queries {
+			if i > 0 {
+				fmt.Fprintln(stdout)
+			}
+			if !q.OK() {
+				fmt.Fprintf(stdout, ";; %s: %s\n", q.Question, q.Error)
+				continue
+			}
+			fmt.Fprint(stdout, clean(q.Raw, true))
+		}
+	default:
+		printTable(stdout, res)
+	}
+
+	for _, q := range res.Queries {
+		if !q.OK() {
+			return 1
+		}
+	}
+	return 0
+}
+
+func printTable(w io.Writer, res *engine.Result) {
+	for i, q := range res.Queries {
+		if i > 0 {
+			fmt.Fprintln(w)
+		}
+		if !q.OK() {
+			fmt.Fprintf(w, "%s  FAILED\n  %s\n", q.Question, q.Error)
+			continue
+		}
+		note := ""
+		if q.Truncated {
+			note = "  truncated over UDP, retried over TCP"
+		}
+		fmt.Fprintf(w, "%s  %s  %s (%s)  %s ms  %d bytes  flags: %s%s\n",
+			q.Question, q.Rcode, q.Server, q.Transport, formatMS(q.RTTMS), q.Size, strings.Join(q.Flags, " "), note)
+		if len(q.Answers) == 0 {
+			fmt.Fprintf(w, "  %s\n", emptyReason(q))
+			continue
+		}
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		for _, r := range q.Answers {
+			fmt.Fprintf(tw, "  %s\t%d\t%s\t%s\n", clean(r.Name, false), r.TTL, r.Type, clean(r.Data, false))
+		}
+		tw.Flush()
+	}
+}
+
+func emptyReason(q engine.Query) string {
+	switch q.Rcode {
+	case "NOERROR":
+		return "no records of this type"
+	case "NXDOMAIN":
+		return "the name does not exist"
+	}
+	return "no answer (" + q.Rcode + ")"
+}
+
+func formatMS(ms float64) string {
+	if ms >= 10 {
+		return fmt.Sprintf("%.0f", ms)
+	}
+	return fmt.Sprintf("%.1f", ms)
+}
+
+// clean makes record content safe to print: control characters, which a TXT
+// record could use to rewrite the terminal, are shown as \xNN.
+func clean(s string, keepNewlines bool) string {
+	var sb strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' && keepNewlines, r == '\t':
+			sb.WriteRune(r)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			fmt.Fprintf(&sb, "\\x%02x", r)
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}

@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>dnsview</title>
+<style nonce="__NONCE__">
+:root {
+  --bg: #f5f5f7; --panel: #ffffff; --text: #1d1d1f; --muted: #6e6e73; --line: #d9d9de;
+  --accent: #0a66d8; --accent-text: #ffffff; --row: #f0f0f3; --code: #f2f2f5;
+  --ok: #1a7f37; --ok-bg: #dff3e4; --warn: #9a6700; --warn-bg: #fbefc9;
+  --bad: #c0281c; --bad-bg: #fde3e0; --idle: #5f6368; --idle-bg: #e8e8ec;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e; --panel: #2a2a2d; --text: #f2f2f4; --muted: #a1a1a8; --line: #3d3d42;
+    --accent: #4b9bff; --accent-text: #0b1a2e; --row: #323236; --code: #232326;
+    --ok: #6fdc8c; --ok-bg: #173a22; --warn: #f2cc60; --warn-bg: #3f3312;
+    --bad: #ff8b80; --bad-bg: #45201c; --idle: #b3b3ba; --idle-bg: #3a3a3f;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 20px 0; position: sticky; top: 0; z-index: 2; }
+.bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.bar .brand { font-weight: 650; font-size: 16px; margin-right: 6px; }
+input[type=text], select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; height: 32px; }
+input[type=text]:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#name { flex: 1 1 260px; min-width: 180px; font-family: var(--mono); }
+#server { flex: 0 1 190px; font-family: var(--mono); }
+#typenum { width: 90px; }
+.primary { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 7px; height: 32px; padding: 0 18px; font-weight: 600; cursor: pointer; }
+.primary:disabled, select:disabled, input:disabled { opacity: .5; cursor: default; }
+.hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+nav { display: flex; gap: 2px; margin-top: 10px; align-items: flex-end; }
+nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--muted); }
+nav button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+nav .spacer { flex: 1; }
+main { padding: 18px 20px 60px; max-width: 1180px; margin: 0 auto; }
+.hidden { display: none !important; }
+.empty { color: var(--muted); padding: 40px 0; text-align: center; }
+.banner { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; }
+.summary { color: var(--muted); margin: 0 0 14px; }
+.summary b { color: var(--text); font-weight: 600; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.card h3 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+.card h3 .grow { flex: 1; }
+.card ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.card li { font-family: var(--mono); font-size: 12.5px; padding: 3px 0; overflow-wrap: anywhere; display: flex; gap: 10px; }
+.card li .ttl { color: var(--muted); flex: 0 0 auto; min-width: 46px; }
+.card .none { color: var(--muted); margin: 8px 0 0; font-size: 13px; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12.5px; font-weight: 400; }
+.pill { display: inline-block; border-radius: 99px; padding: 1px 9px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.pill.ok { background: var(--ok-bg); color: var(--ok); }
+.pill.warn { background: var(--warn-bg); color: var(--warn); }
+.pill.bad { background: var(--bad-bg); color: var(--bad); }
+.pill.idle { background: var(--idle-bg); color: var(--idle); }
+.query { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
+.query > .head { padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; border-bottom: 1px solid var(--line); }
+.query > .head h3 { margin: 0; font: 600 14px var(--mono); }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 10px 14px; margin: 0; border-bottom: 1px solid var(--line); }
+.facts div { display: flex; gap: 6px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; font-family: var(--mono); font-size: 13px; }
+.msg { padding: 12px 14px; margin: 0; color: var(--muted); }
+.msg.err { color: var(--bad); }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 7px 14px; border-bottom: 1px solid var(--line); }
+td { padding: 6px 14px; font-family: var(--mono); font-size: 12.5px; vertical-align: top; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: 0; }
+td.data { overflow-wrap: anywhere; width: 60%; }
+td.act { white-space: nowrap; text-align: right; font-family: inherit; }
+tr.section td { background: var(--row); font: 500 12px -apple-system, sans-serif; color: var(--muted); padding: 4px 14px; }
+tr.rawrow td { background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mini { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 1px 8px; font-size: 12px; cursor: pointer; margin-left: 4px; }
+.mini:hover { background: var(--row); }
+pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); background: var(--code); overflow-x: auto; white-space: pre; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { background: none; border: 0; padding: 3px 12px; cursor: pointer; font-size: 13px; }
+.seg button[aria-pressed=true] { background: var(--accent); color: var(--accent-text); }
+.tools { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap; }
+.tools .summary { margin: 0; }
+#log table td { font-size: 12px; }
+#log .tools p { margin: 0; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <form class="bar" id="form" autocomplete="off">
+    <span class="brand">dnsview</span>
+    <input type="text" id="name" placeholder="Name or IP address, such as example.com" aria-label="Name or IP address" spellcheck="false" autocapitalize="off" autofocus>
+    <select id="type" aria-label="Record type"></select>
+    <input type="text" id="typenum" class="hidden" placeholder="Type no." aria-label="Record type number" inputmode="numeric">
+    <input type="text" id="server" placeholder="System resolver" aria-label="Resolver IP address" spellcheck="false">
+    <select id="transport" aria-label="Transport">
+      <option value="udp">UDP</option>
+      <option value="tcp">TCP</option>
+    </select>
+    <button class="primary" id="run" type="submit">Run</button>
+  </form>
+  <p class="hint">The name you look up is sent to the resolver shown here and nowhere else. Leave the resolver empty to use this Mac's own.</p>
+  <nav role="tablist">
+    <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+    <button role="tab" data-tab="lookup" aria-selected="false">Lookup</button>
+    <span class="spacer"></span>
+    <button role="tab" data-tab="log" aria-selected="false">Request log</button>
+  </nav>
+</header>
+<main>
+  <div id="banner" class="banner hidden" role="alert"></div>
+  <section id="overview"></section>
+  <section id="lookup" class="hidden"></section>
+  <section id="log" class="hidden"></section>
+</main>
+
+<script nonce="__NONCE__">
+"use strict";
+
+const LISTED = ["A","AAAA","CNAME","MX","TXT","NS","SOA","CAA","SRV","PTR","HTTPS","SVCB","DS","DNSKEY","TLSA"];
+const $ = id => document.getElementById(id);
+
+// h builds an element. Record content only ever reaches the page as text
+// nodes, never as markup, because TXT records can hold anything.
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+// The token comes from the Mac app, which sets window.DNSVIEW_TOKEN, or from
+// the URL fragment when the engine is opened in a browser. The fragment is
+// never sent over the network. It is kept for this tab only.
+const token = (() => {
+  if (window.DNSVIEW_TOKEN) return window.DNSVIEW_TOKEN;
+  const m = /(?:^#|&)token=([^&]+)/.exec(location.hash);
+  if (m) {
+    sessionStorage.setItem("dnsview-token", m[1]);
+    history.replaceState(null, "", location.pathname);
+    return m[1];
+  }
+  return sessionStorage.getItem("dnsview-token") || "";
+})();
+
+const state = { tab: "overview", view: "table", overview: null, lookup: null, running: false };
+
+async function api(path, opts = {}) {
+  const headers = { Authorization: "Bearer " + token };
+  if (opts.body) headers["Content-Type"] = "application/json";
+  let res;
+  try {
+    res = await fetch(path, { ...opts, headers });
+  } catch (e) {
+    throw new Error("Cannot reach the dnsview engine. It may have stopped; reopen the app.");
+  }
+  return res;
+}
+
+async function apiJSON(path, opts) {
+  const res = await api(path, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || ("The engine answered " + res.status));
+  return body;
+}
+
+// streamRun reads a run's server-sent events with fetch, because EventSource
+// cannot send the Authorization header.
+async function streamRun(id, onEvent) {
+  const res = await api("/api/runs/" + encodeURIComponent(id) + "/events");
+  if (!res.ok) throw new Error("The engine answered " + res.status + " for the result stream");
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      let name = "message", data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event: ")) name = line.slice(7);
+        else if (line.startsWith("data: ")) data += line.slice(6);
+      }
+      if (name === "done") continue; // the server closes the stream next
+      if (data) onEvent(name, JSON.parse(data));
+    }
+  }
+}
+
+function showBanner(msg) {
+  $("banner").textContent = msg || "";
+  $("banner").classList.toggle("hidden", !msg);
+}
+
+function selectedTypes() {
+  const v = $("type").value;
+  if (v === "ALL") return { all: true, types: [] };
+  if (v === "OTHER") return { all: false, types: [$("typenum").value.trim()] };
+  return { all: false, types: [v] };
+}
+
+async function runLookup() {
+  if (state.running) return;
+  const tab = state.tab === "log" ? "lookup" : state.tab;
+  const pick = tab === "overview" ? { all: true, types: [] } : selectedTypes();
+  const req = {
+    name: $("name").value.trim(),
+    types: pick.types,
+    all: pick.all,
+    server: $("server").value.trim(),
+    transport: $("transport").value,
+  };
+  showBanner("");
+  state.running = true;
+  $("run").disabled = true;
+  $("run").textContent = "Running…";
+  const live = { target: req.name, queries: [], pending: true };
+  state[tab] = live;
+  switchTab(tab);
+  try {
+    const { run_id } = await apiJSON("/api/" + "lookup", { method: "POST", body: JSON.stringify(req) });
+    await streamRun(run_id, (name, data) => {
+      if (name === "query") { live.queries.push(data); render(); }
+      else if (name === "result") { state[tab] = data; render(); }
+      else if (name === "error") { throw new Error(data.error); }
+    });
+    if (state[tab] === live) throw new Error("The run ended without a result.");
+  } catch (e) {
+    state[tab] = null;
+    showBanner(e.message);
+    render();
+  } finally {
+    state.running = false;
+    $("run").disabled = false;
+    $("run").textContent = "Run";
+  }
+}
+
+function status(q) {
+  if (q.error) return { cls: "bad", text: "Failed" };
+  if (q.rcode === "NOERROR") return q.answers.length ? { cls: "ok", text: "NOERROR" } : { cls: "idle", text: "No records" };
+  if (q.rcode === "NXDOMAIN") return { cls: "warn", text: "NXDOMAIN" };
+  return { cls: "bad", text: q.rcode };
+}
+
+function qtype(q) { return q.question.slice(q.question.lastIndexOf(" ") + 1); }
+
+function emptyReason(q) {
+  if (q.rcode === "NOERROR") return "The server answered, and this name has no records of this type.";
+  if (q.rcode === "NXDOMAIN") return "The server says this name does not exist.";
+  if (q.rcode === "SERVFAIL") return "The server could not complete the lookup (SERVFAIL).";
+  if (q.rcode === "REFUSED") return "The server refused to answer this question.";
+  return "The server returned " + q.rcode + " with no answer.";
+}
+
+function summaryLine(res) {
+  if (res.pending) return h("p", { class: "summary" }, "Running: ", h("b", {}, res.target), ", ", res.queries.length, " answered so far…");
+  const servers = [...new Set(res.queries.map(q => q.server))].join(", ");
+  const failed = res.queries.filter(q => q.error).length;
+  return h("p", { class: "summary" },
+    h("b", {}, res.target), " · ", res.queries.length, res.queries.length === 1 ? " query" : " queries",
+    " to ", servers, " · ", res.duration_ms, " ms",
+    failed ? " · " + failed + " failed" : "");
+}
+
+function renderOverview() {
+  const root = $("overview");
+  root.replaceChildren();
+  const res = state.overview;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name and press Run to look up all the common record types at once."));
+    return;
+  }
+  root.append(summaryLine(res));
+  const grid = h("div", { class: "grid" });
+  for (const q of res.queries) {
+    const st = status(q);
+    const card = h("div", { class: "card" },
+      h("h3", {}, qtype(q), h("span", { class: "pill " + st.cls }, st.text), h("span", { class: "grow" }),
+        h("button", { class: "link", type: "button", onclick: () => { state.lookup = { ...res, queries: [q], pending: false }; switchTab("lookup"); } }, "Details")));
+    if (q.error) card.append(h("p", { class: "none" }, q.error));
+    else if (!q.answers.length) card.append(h("p", { class: "none" }, emptyReason(q)));
+    else {
+      // Long sets are cut short here; Details shows them all.
+      const shown = q.answers.slice(0, 6);
+      card.append(h("ul", {}, shown.map(r => h("li", {}, h("span", { class: "ttl" }, r.ttl + "s"), h("span", {}, (r.type !== qtype(q) ? r.type + " " : "") + r.data)))));
+      if (q.answers.length > shown.length) card.append(h("p", { class: "none" }, "and " + (q.answers.length - shown.length) + " more in Details"));
+    }
+    grid.append(card);
+  }
+  root.append(grid);
+}
+
+function rrLine(r) { return [r.name, r.ttl, r.class, r.type, r.data].join("\t"); }
+
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = btn.textContent;
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = old; }, 1200);
+  } catch (e) {
+    showBanner("Could not copy to the clipboard.");
+  }
+}
+
+function recordRows(title, records, tbody) {
+  if (!records.length) return;
+  if (title) tbody.append(h("tr", { class: "section" }, h("td", { colspan: 5 }, title)));
+  for (const r of records) {
+    const raw = h("tr", { class: "rawrow hidden" }, h("td", { colspan: 5 }, rrLine(r)));
+    const toggle = h("button", { class: "mini", type: "button", "aria-expanded": "false", onclick: () => {
+      const open = raw.classList.toggle("hidden") === false;
+      toggle.textContent = open ? "Hide raw" : "Show raw";
+      toggle.setAttribute("aria-expanded", String(open));
+    } }, "Show raw");
+    const copy = h("button", { class: "mini", type: "button", onclick: () => copyText(r.data, copy) }, "Copy");
+    tbody.append(h("tr", {},
+      h("td", {}, r.name), h("td", {}, r.ttl), h("td", {}, r.type), h("td", { class: "data" }, r.data),
+      h("td", { class: "act" }, copy, toggle)), raw);
+  }
+}
+
+function renderQuery(q) {
+  const st = status(q);
+  const box = h("div", { class: "query" });
+  const copyAll = h("button", { class: "mini", type: "button", onclick: () => copyText(q.raw || q.error, copyAll) }, "Copy raw");
+  box.append(h("div", { class: "head" }, h("h3", {}, q.question), h("span", { class: "pill " + st.cls }, st.text), q.raw ? copyAll : null));
+  if (q.error) {
+    box.append(h("p", { class: "msg err" }, q.error));
+    return box;
+  }
+  const minTTL = q.answers.length ? Math.min(...q.answers.map(r => r.ttl)) + " s" : "none";
+  const fact = (k, v) => h("div", {}, h("dt", {}, k), h("dd", {}, v));
+  box.append(h("dl", { class: "facts" },
+    fact("Status", q.rcode), fact("Flags", q.flags.join(" ") || "none"), fact("Lowest TTL", minTTL),
+    fact("Time", q.rtt_ms + " ms"), fact("Server", q.server), fact("Transport", q.transport.toUpperCase()),
+    fact("Size", q.size + " bytes"),
+    fact("Truncated", q.truncated ? "yes over UDP; answer shown is the TCP retry" : "no")));
+  if (state.view === "raw") {
+    box.append(h("pre", { class: "raw" }, q.raw));
+    return box;
+  }
+  if (!q.answers.length) box.append(h("p", { class: "msg" }, emptyReason(q)));
+  if (q.answers.length || q.authority.length || q.additional.length) {
+    const tbody = h("tbody", {});
+    recordRows(q.answers.length && (q.authority.length || q.additional.length) ? "Answer" : "", q.answers, tbody);
+    recordRows("Authority", q.authority, tbody);
+    recordRows("Additional", q.additional, tbody);
+    box.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "TTL"), h("th", {}, "Type"), h("th", {}, "Data"), h("th", {}, ""))), tbody));
+  }
+  return box;
+}
+
+function renderLookup() {
+  const root = $("lookup");
+  root.replaceChildren();
+  const res = state.lookup;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a name or IP address, choose a record type and press Run."));
+    return;
+  }
+  const seg = h("div", { class: "seg", role: "group", "aria-label": "Result format" },
+    ["table", "raw"].map(v => h("button", { type: "button", "aria-pressed": String(state.view === v), onclick: () => { state.view = v; render(); } }, v === "table" ? "Table" : "Raw text")));
+  root.append(h("div", { class: "tools" }, summaryLine(res), seg));
+  for (const q of res.queries) root.append(renderQuery(q));
+}
+
+async function renderLog() {
+  const root = $("log");
+  let entries;
+  try {
+    entries = (await apiJSON("/api/log")).entries;
+  } catch (e) {
+    showBanner(e.message);
+    return;
+  }
+  root.replaceChildren();
+  root.append(h("div", { class: "tools" },
+    h("p", {}, "Every DNS message dnsview has sent since it started, newest first. ", entries.length, " shown."),
+    h("button", { class: "mini", type: "button", onclick: renderLog }, "Refresh")));
+  if (!entries.length) {
+    root.append(h("p", { class: "empty" }, "Nothing has been sent yet."));
+    return;
+  }
+  const tbody = h("tbody", {});
+  for (const e of entries.slice().reverse()) {
+    tbody.append(h("tr", {}, h("td", {}, new Date(e.time).toLocaleTimeString([], { hour12: false }) + "." + String(new Date(e.time).getMilliseconds()).padStart(3, "0")),
+      h("td", {}, e.destination), h("td", {}, e.transport.toUpperCase()), h("td", { class: "data" }, e.question)));
+  }
+  root.append(h("div", { class: "query" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Time"), h("th", {}, "Destination"), h("th", {}, "Transport"), h("th", {}, "Question"))), tbody)));
+}
+
+function render() {
+  if (state.tab === "overview") renderOverview();
+  else if (state.tab === "lookup") renderLookup();
+  else renderLog();
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  for (const b of document.querySelectorAll("nav [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+  for (const id of ["overview", "lookup", "log"]) $(id).classList.toggle("hidden", id !== tab);
+  // The type picker only applies to Lookup; Overview always runs the common set.
+  $("type").disabled = tab === "overview";
+  $("typenum").disabled = tab === "overview";
+  render();
+}
+
+function init() {
+  const sel = $("type");
+  sel.append(h("option", { value: "ALL" }, "All common types"));
+  for (const t of LISTED) sel.append(h("option", { value: t }, t));
+  sel.append(h("option", { value: "OTHER" }, "Other, by number…"));
+  sel.value = "A";
+  sel.addEventListener("change", () => $("typenum").classList.toggle("hidden", sel.value !== "OTHER"));
+  $("form").addEventListener("submit", e => { e.preventDefault(); runLookup(); });
+  for (const b of document.querySelectorAll("nav [data-tab]")) b.addEventListener("click", () => switchTab(b.dataset.tab));
+
+  if (!token) {
+    $("form").querySelectorAll("input, select, button").forEach(el => { el.disabled = true; });
+    showBanner("This page needs the launch token. Open dnsview from the app, or use the address that “dnsview serve” printed in the terminal.");
+    return;
+  }
+  switchTab("overview");
+}
+init();
+</script>
+</body>
+</html>

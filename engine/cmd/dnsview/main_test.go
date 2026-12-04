@@ -1,0 +1,313 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"dnsview/engine"
+	"dnsview/internal/testdns"
+)
+
+func cli(args ...string) (code int, stdout, stderr string) {
+	var out, errb bytes.Buffer
+	code = run(args, nil, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestBareNameIsALookup(t *testing.T) {
+	srv := testdns.Start(t)
+	code, out, errb := cli("example.test", "--server", srv.Addr)
+	if code != 0 || errb != "" {
+		t.Fatalf("code %d stderr %q", code, errb)
+	}
+	for _, want := range []string{"example.test A", "NOERROR", srv.Addr + " (udp)", "192.0.2.10", "300", "flags: qr aa rd"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output is missing %q:\n%s", want, out)
+		}
+	}
+	// "dnsview lookup <name>" is the same thing, and flags may come first.
+	code2, out2, _ := cli("lookup", "-s", srv.Addr, "example.test")
+	if code2 != 0 || !strings.Contains(out2, "192.0.2.10") {
+		t.Errorf("lookup subcommand: code %d\n%s", code2, out2)
+	}
+}
+
+func TestTypeAllTCPAndRaw(t *testing.T) {
+	srv := testdns.Start(t)
+	_, out, _ := cli("example.test", "-t", "mx,TXT", "--type=65400", "-s", srv.Addr, "--tcp")
+	for _, want := range []string{"example.test MX", "10 mail.example.test.", "example.test TXT", "v=spf1", "example.test TYPE65400", "(tcp)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	code, out, _ := cli("example.test", "--all", "-s", srv.Addr)
+	if code != 0 || strings.Count(out, " NOERROR ") != len(engine.CommonTypes) {
+		t.Errorf("--all: code %d, %d blocks\n%s", code, strings.Count(out, " NOERROR "), out)
+	}
+	_, out, _ = cli("example.test", "--raw", "-s", srv.Addr)
+	for _, want := range []string{"rcode: NOERROR", "ANSWER SECTION", ";; SERVER: 127.0.0.1#"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("raw output is missing %q:\n%s", want, out)
+		}
+	}
+	_, out, _ = cli("192.0.2.10", "-s", srv.Addr)
+	if !strings.Contains(out, "10.2.0.192.in-addr.arpa PTR") || !strings.Contains(out, "example.test.") {
+		t.Errorf("reverse lookup:\n%s", out)
+	}
+	_, out, _ = cli("missing.example.test", "-s", srv.Addr)
+	if !strings.Contains(out, "NXDOMAIN") || !strings.Contains(out, "the name does not exist") {
+		t.Errorf("nxdomain:\n%s", out)
+	}
+	_, out, _ = cli("big.example.test", "-t", "TXT", "-s", srv.Addr)
+	if !strings.Contains(out, "truncated over UDP, retried over TCP") {
+		t.Errorf("truncation note missing:\n%s", out[:200])
+	}
+}
+
+// --json prints the structure the API returns.
+func TestJSONOutput(t *testing.T) {
+	srv := testdns.Start(t)
+	code, out, _ := cli("example.test", "--json", "-s", srv.Addr)
+	if code != 0 {
+		t.Fatal(code)
+	}
+	var res engine.Result
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if res.Feature != "lookup" || len(res.Queries) != 1 || res.Queries[0].Answers[0].Data != "192.0.2.10" {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestErrorsAndExitCodes(t *testing.T) {
+	srv := testdns.Start(t)
+	for _, args := range [][]string{
+		{},
+		{"lookup"},
+		{"a.test", "b.test"},
+		{"example.test", "--bogus"},
+		{"example.test", "--type"},
+		{"example.test", "--raw", "--json"},
+		{"bad name", "-s", srv.Addr},
+		{"example.test", "-t", "NOPE", "-s", srv.Addr},
+		{"example.test", "-s", "resolver.example"},
+	} {
+		code, out, errb := cli(args...)
+		if code != 2 || errb == "" || out != "" {
+			t.Errorf("%v: code %d stdout %q stderr %q; want code 2 and a message on stderr", args, code, out, errb)
+		}
+	}
+	if n := len(srv.Seen()); n != 0 {
+		t.Errorf("usage errors sent %d queries", n)
+	}
+	// A query that fails exits 1 with a clear reason on stdout.
+	code, out, _ := cli("example.test", "--tcp", "-s", testdns.Closed(t))
+	if code != 1 || !strings.Contains(out, "FAILED") || !strings.Contains(out, "refused the connection") {
+		t.Errorf("failed query: code %d\n%s", code, out)
+	}
+	if code, out, _ := cli("--help"); code != 0 || !strings.Contains(out, "Usage:") {
+		t.Errorf("help: code %d", code)
+	}
+	if code, out, _ := cli("version"); code != 0 || !strings.HasPrefix(out, "dnsview ") {
+		t.Errorf("version: %d %q", code, out)
+	}
+}
+
+// Control characters in record data cannot reach the terminal.
+func TestCleanEscapesControlCharacters(t *testing.T) {
+	got := clean("ok\x1b[31mred\x07\r\n\u009b", false)
+	if want := `ok\x1b[31mred\x07\x0d\x0a\x9b`; got != want {
+		t.Errorf("clean = %q, want %q", got, want)
+	}
+	if got := clean("a\nb", true); got != "a\nb" {
+		t.Errorf("newlines should survive in raw text: %q", got)
+	}
+}
+
+// buildBinary compiles the real binary once for the serve tests.
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "dnsview")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	addr := testdns.Closed(t)
+	var port int
+	fmt.Sscanf(addr[strings.LastIndex(addr, ":")+1:], "%d", &port)
+	return port
+}
+
+// serve follows the shell-to-engine contract: port and token from the
+// environment, credentials on standard input, one "ready" line, and exit on
+// SIGTERM.
+func TestServeContract(t *testing.T) {
+	bin := buildBinary(t)
+	port := freePort(t)
+	const tok = "serve-test-token-0123456789"
+	const secret = "PORKBUN-SECRET-VALUE-SHOULD-NEVER-APPEAR"
+
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = append(os.Environ(), fmt.Sprintf("DNSVIEW_PORT=%d", port), "DNSVIEW_TOKEN="+tok)
+	stdin, _ := cmd.StdinPipe()
+	stdout, _ := cmd.StdoutPipe()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	fmt.Fprintf(stdin, `{"porkbun":{"api_key":"k","secret_key":%q}}`, secret)
+	stdin.Close()
+
+	lines := make(chan string, 4)
+	rest := make(chan string, 1)
+	go func() {
+		r := bufio.NewReader(stdout)
+		line, _ := r.ReadString('\n')
+		lines <- line
+		b, _ := io.ReadAll(r)
+		rest <- string(b)
+	}()
+	select {
+	case line := <-lines:
+		if line != "ready\n" {
+			t.Fatalf("first stdout line %q, want \"ready\"", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ready line within 5s")
+	}
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	get := func(token string) int {
+		req, _ := http.NewRequest("GET", base+"/api/health", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if c := get(tok); c != 200 {
+		t.Errorf("health with token: %d", c)
+	}
+	if c := get(""); c != 401 {
+		t.Errorf("health without token: %d", c)
+	}
+
+	cmd.Process.Signal(os.Interrupt)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("engine did not exit within 5s of the signal")
+	}
+	out := <-rest
+	for name, text := range map[string]string{"stdout": out, "stderr": stderr.String()} {
+		if strings.Contains(text, secret) || strings.Contains(text, tok) {
+			t.Errorf("%s leaks a credential or the token: %q", name, text)
+		}
+	}
+	if out != "" || stderr.Len() != 0 {
+		t.Errorf("started by the app, serve should print only \"ready\"; stdout %q stderr %q", out, stderr.String())
+	}
+}
+
+// The engine exits by itself when the process that started it disappears.
+func TestServeExitsWhenParentDies(t *testing.T) {
+	bin := buildBinary(t)
+	port := freePort(t)
+	// A shell starts the engine in the background, prints its PID and stays
+	// alive as its parent until killed.
+	script := fmt.Sprintf(`DNSVIEW_PORT=%d DNSVIEW_TOKEN=parent-test-token-012345 %q serve </dev/null >/dev/null 2>&1 & echo $!; wait`, port, bin)
+	sh := exec.Command("/bin/sh", "-c", script)
+	out, _ := sh.StdoutPipe()
+	if err := sh.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	fmt.Fscan(out, &pid)
+	if pid == 0 {
+		t.Fatal("could not read the engine PID")
+	}
+	engineProc, _ := os.FindProcess(pid)
+	defer engineProc.Kill()
+
+	url := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	up := false
+	for i := 0; i < 50 && !up; i++ {
+		if res, err := http.Get(url); err == nil {
+			res.Body.Close()
+			up = true
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if !up {
+		t.Fatal("engine did not start")
+	}
+
+	sh.Process.Kill()
+	sh.Wait()
+	for i := 0; i < 50; i++ {
+		if _, err := http.Get(url); err != nil {
+			return // engine is gone
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Error("engine was still serving 5s after its parent died")
+}
+
+// Run by hand with no environment, serve picks a port and token and prints
+// the address to open; the token is only in the URL fragment.
+func TestServeByHandPrintsAddress(t *testing.T) {
+	bin := buildBinary(t)
+	cmd := exec.Command(bin, "serve")
+	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH")}
+	stderrPipe, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	r := bufio.NewReader(stderrPipe)
+	r.ReadString('\n')
+	line, _ := r.ReadString('\n')
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "http://127.0.0.1:") || !strings.Contains(line, "/#token=") {
+		t.Fatalf("address line %q", line)
+	}
+	page := line[:strings.Index(line, "#")]
+	tok := line[strings.Index(line, "#token=")+7:]
+	if len(tok) < 32 {
+		t.Errorf("generated token is short: %d characters", len(tok))
+	}
+	req, _ := http.NewRequest("GET", page+"api/health", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Errorf("health with printed token: %d", res.StatusCode)
+	}
+}
