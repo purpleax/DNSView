@@ -233,6 +233,33 @@ func TestServeContract(t *testing.T) {
 	if c := get(""); c != 401 {
 		t.Errorf("health without token: %d", c)
 	}
+	// The credentials from standard input reached the server: it knows a
+	// provider key is set, and says so without giving the key back.
+	apiGet := func(path string) string {
+		req, _ := http.NewRequest("GET", base+path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return string(b)
+	}
+	if got := apiGet("/api/provider"); !strings.Contains(got, `"configured":true`) || !strings.Contains(got, `"provider":"Porkbun"`) {
+		t.Errorf("/api/provider = %s", got)
+	}
+	for _, path := range []string{"/api/provider", "/api/log", "/api/settings", "/api/propagation", "/api/history"} {
+		if strings.Contains(apiGet(path), secret) {
+			t.Errorf("%s returns the provider secret", path)
+		}
+	}
+	// And it is not in the database the server opened.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if data, err := os.ReadFile(os.Getenv("DNSVIEW_DB") + suffix); err == nil && bytes.Contains(data, []byte(secret)) {
+			t.Errorf("the provider secret is in the database file%s", suffix)
+		}
+	}
 
 	cmd.Process.Signal(os.Interrupt)
 	done := make(chan error, 1)
@@ -436,7 +463,7 @@ func TestPropagationCommand(t *testing.T) {
 	h := testdns.NewHierarchy(t)
 	h.NS2.Set("example.test", "example.test. 300 IN SOA ns1.example.test. hostmaster.example.test. 2026120302 7200 3600 1209600 300")
 	var out, errb bytes.Buffer
-	if code := propagation([]string{"www.example.test"}, &out, &errb, treeOptions(h)); code != 0 || errb.Len() != 0 {
+	if code := propagation([]string{"www.example.test"}, nil, &out, &errb, treeOptions(h)); code != 0 || errb.Len() != 0 {
 		t.Fatalf("code %d stderr %q", code, errb.String())
 	}
 	for _, want := range []string{
@@ -452,12 +479,12 @@ func TestPropagationCommand(t *testing.T) {
 		}
 	}
 	out.Reset()
-	code := propagation([]string{"example.test", "--json"}, &out, &errb, treeOptions(h))
+	code := propagation([]string{"example.test", "--json"}, nil, &out, &errb, treeOptions(h))
 	var res engine.Result
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 0 || res.Feature != "propagation" {
 		t.Fatalf("json: code %d, %v\n%s", code, err, out.String())
 	}
-	if code := propagation([]string{"bad name"}, &out, &errb, treeOptions(h)); code != 2 {
+	if code := propagation([]string{"bad name"}, nil, &out, &errb, treeOptions(h)); code != 2 {
 		t.Errorf("bad name: code %d", code)
 	}
 }

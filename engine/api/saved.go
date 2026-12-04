@@ -14,6 +14,7 @@ import (
 var features = map[string]bool{
 	"lookup": true, "compare": true, "trace": true, "propagation": true, "dnssec": true,
 	"health": true, "email": true, "edge": true, "bulk": true, "bench": true,
+	"subdomains": true, "registration": true, "provider": true, "regional": true,
 }
 
 func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {

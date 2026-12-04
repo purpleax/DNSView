@@ -1,0 +1,577 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"codeberg.org/miekg/dns"
+
+	"dnsview/engine"
+	"dnsview/external"
+)
+
+// Regional propagation defaults, from SPEC.md (Defaults and external
+// services): 20 probes a round, a round every 5 minutes, for at most 24
+// hours. Globalping counts one test for each probe, so 12 rounds an hour
+// use 240 of the 250 tests an hour allowed without a token.
+const (
+	RegionalInterval = 5 * time.Minute
+	RegionalMaxAge   = 24 * time.Hour
+)
+
+// RegionalProbes is how the 20 probes are spread over the continents.
+var RegionalProbes = []external.GPLocation{
+	{Continent: "AF", Limit: 3}, {Continent: "AS", Limit: 4}, {Continent: "EU", Limit: 4},
+	{Continent: "NA", Limit: 4}, {Continent: "OC", Limit: 2}, {Continent: "SA", Limit: 3},
+}
+
+// Regions are the table's groups, in the order SPEC.md lists them.
+var Regions = []string{"Oceania", "Asia", "Europe", "North America", "South America", "Africa"}
+
+var continentRegion = map[string]string{"OC": "Oceania", "AS": "Asia", "EU": "Europe", "NA": "North America", "SA": "South America", "AF": "Africa"}
+
+// The groups for vantage points that are not probes.
+const (
+	RegionResolvers     = "Public resolvers"
+	RegionAuthoritative = "Authoritative"
+)
+
+// regionalResolvers are the public resolvers asked directly.
+var regionalResolvers = []string{"google", "quad9", "opendns"}
+
+// TagRegional marks the questions dnsview itself sends in a regional round.
+const TagRegional = "regional"
+
+// What a vantage point returned.
+const (
+	PointNew   = "new"   // the expected value
+	PointOld   = "old"   // an answer without the expected value
+	PointError = "error" // an error or no answer
+)
+
+// RegionalRequest asks which vantage points return a record's new value.
+type RegionalRequest struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	// Expected is the new value, written as it is in the zone.
+	Expected string `json:"expected"`
+	// Since is when the re-checks began; zero for a single round.
+	Since time.Time `json:"-"`
+	// OldTTL is the longest TTL seen on an old answer in earlier rounds.
+	OldTTL uint32 `json:"-"`
+	// Progress holds the earlier rounds of the same run, oldest first. Each
+	// round's result carries the progress so far, so the chart is saved to
+	// history with it.
+	Progress []RegionalRound `json:"-"`
+}
+
+// RegionalPoint is one vantage point of a round.
+type RegionalPoint struct {
+	// Kind is "probe", "resolver" or "authoritative".
+	Kind    string `json:"kind"`
+	Label   string `json:"label"`
+	Region  string `json:"region"`
+	Country string `json:"country,omitempty"`
+	City    string `json:"city,omitempty"`
+	Network string `json:"network,omitempty"`
+	// Lat and Lon place a probe on the map.
+	Lat    float64 `json:"lat"`
+	Lon    float64 `json:"lon"`
+	HasPos bool    `json:"has_pos"`
+	State  string  `json:"state"`
+	// Status is the response code, or NODATA.
+	Status string   `json:"status"`
+	Answer []string `json:"answer"`
+	// TTL is how long the answer may still be cached, when it came with one.
+	TTL      uint32 `json:"ttl"`
+	HasTTL   bool   `json:"has_ttl"`
+	Resolver string `json:"resolver,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// RegionRow is one line of the table by region.
+type RegionRow struct {
+	Region string `json:"region"`
+	Total  int    `json:"total"`
+	New    int    `json:"new"`
+	Old    int    `json:"old"`
+	Errors int    `json:"errors"`
+	// Pct is the share of the points that answered which returned the new
+	// value; -1 when none answered.
+	Pct int `json:"pct"`
+}
+
+// RegionalRound is the outcome of one round, for the re-check timer and the
+// progress chart.
+type RegionalRound struct {
+	At      time.Time      `json:"at"`
+	Overall int            `json:"overall"`
+	Regions map[string]int `json:"regions"`
+	New     int            `json:"new"`
+	Old     int            `json:"old"`
+	Errors  int            `json:"errors"`
+	// Done is true when every vantage point that answered returned the
+	// expected value.
+	Done bool `json:"done"`
+	// OldTTL is the longest TTL seen on an old answer so far.
+	OldTTL uint32 `json:"old_ttl"`
+	// WorstCase is when the last cache that could hold the old value must
+	// have let it go. Nil when that cannot be worked out.
+	WorstCase *time.Time `json:"worst_case"`
+	// Paused is set when Globalping's allowance is used up: when to try
+	// again, and Globalping's message.
+	Paused      *time.Time `json:"paused"`
+	PausedWhy   string     `json:"paused_why,omitempty"`
+	ProbesAsked bool       `json:"probes_asked"`
+}
+
+// parseRegional validates the request. Nothing is sent until it passes.
+func parseRegional(req RegionalRequest) (engine.Target, uint16, string, error) {
+	target, qtype, err := parseQuestion(req.Name, req.Type)
+	if err != nil {
+		return target, 0, "", err
+	}
+	tname := engine.TypeName(qtype)
+	ok := false
+	for _, t := range external.GPTypes {
+		ok = ok || t == tname
+	}
+	if !ok {
+		return target, 0, "", fmt.Errorf("regional propagation can check %s records; %s is not one of them", strings.Join(external.GPTypes, ", "), tname)
+	}
+	exp := strings.TrimSpace(req.Expected)
+	switch {
+	case exp == "":
+		return target, 0, "", fmt.Errorf("enter the new value you expect, as it is written in the zone")
+	case len(exp) > 2000 || strings.ContainsAny(exp, "\r\n"):
+		return target, 0, "", fmt.Errorf("the expected value must be one line of at most 2000 characters")
+	}
+	if tname == "A" || tname == "AAAA" {
+		ip, err := netip.ParseAddr(exp)
+		if err != nil || ip.Is4() != (tname == "A") {
+			return target, 0, "", fmt.Errorf("%q is not an %s address", exp, map[bool]string{true: "IPv4", false: "IPv6"}[tname == "A"])
+		}
+	}
+	return target, qtype, normValue(tname, exp), nil
+}
+
+// ValidateRegional checks a request; nothing is sent until it passes.
+func ValidateRegional(req RegionalRequest) error {
+	_, _, _, err := parseRegional(req)
+	return err
+}
+
+// judge sets a point's state from the values it returned.
+func judge(p *RegionalPoint, tname, expected string, values []string) {
+	p.Answer = sortedUnique(values)
+	p.State = PointOld
+	for _, v := range values {
+		if normValue(tname, v) == expected {
+			p.State = PointNew
+		}
+	}
+}
+
+// answerValues picks the values of the wanted type out of an answer, or the
+// alias when the answer is only an alias. ttl is the lowest TTL among them.
+func answerValues(recs []engine.Record, want string) (values []string, ttl uint32, hasTTL bool) {
+	var alias []string
+	var aliasTTL uint32
+	for _, r := range recs {
+		switch r.Type {
+		case want:
+			values = append(values, r.Data)
+			if !hasTTL || r.TTL < ttl {
+				ttl, hasTTL = r.TTL, true
+			}
+		case "CNAME":
+			alias = append(alias, "CNAME "+r.Data)
+			aliasTTL = r.TTL
+		}
+	}
+	if len(values) == 0 && len(alias) > 0 {
+		return alias, aliasTTL, true
+	}
+	return values, ttl, hasTTL
+}
+
+func pointFromQuery(p RegionalPoint, q engine.Query, tname, expected string) RegionalPoint {
+	p.Answer = []string{}
+	switch {
+	case !q.OK():
+		p.State, p.Error = PointError, q.Error
+	case q.Rcode != "NOERROR" && q.Rcode != "NXDOMAIN":
+		p.State, p.Status, p.Error = PointError, q.Rcode, "answered "+q.Rcode
+	default:
+		values, ttl, has := answerValues(q.Answers, tname)
+		p.Status, p.TTL, p.HasTTL = q.Rcode, ttl, has
+		if q.Rcode == "NOERROR" && len(values) == 0 {
+			p.Status = "NODATA"
+		}
+		judge(&p, tname, expected, values)
+	}
+	return p
+}
+
+func pointFromProbe(r external.GPResult, tname, expected string) RegionalPoint {
+	p := RegionalPoint{Kind: "probe", Region: continentRegion[r.Continent], Country: r.Country, City: r.City, Network: r.Network,
+		Lat: r.Latitude, Lon: r.Longitude, HasPos: r.Latitude != 0 || r.Longitude != 0, Resolver: r.Resolver, Answer: []string{}}
+	if p.Region == "" {
+		p.Region = "Elsewhere"
+	}
+	p.Label = strings.Trim(r.City+", "+r.Country, ", ")
+	if p.Label == "" {
+		p.Label = "Probe"
+	}
+	if r.Network != "" {
+		p.Label += " (" + r.Network + ")"
+	}
+	rcode := strings.ToUpper(r.Rcode)
+	switch {
+	case r.Status != "finished":
+		p.State = PointError
+		p.Error = map[string]string{"failed": "the probe's lookup failed", "offline": "the probe went offline", "in-progress": "the probe did not report in time"}[r.Status]
+		if p.Error == "" {
+			p.Error = "the probe reported " + r.Status
+		}
+	case rcode != "NOERROR" && rcode != "NXDOMAIN":
+		p.State, p.Status, p.Error = PointError, rcode, "its resolver answered "+rcode
+		if rcode == "" {
+			p.Error = "its resolver gave no response code"
+		}
+	default:
+		recs := make([]engine.Record, len(r.Answers))
+		for i, a := range r.Answers {
+			recs[i] = engine.Record{Name: a.Name, Type: strings.ToUpper(a.Type), TTL: a.TTL, Data: a.Value}
+		}
+		values, ttl, has := answerValues(recs, tname)
+		p.Status, p.TTL, p.HasTTL = rcode, ttl, has
+		if rcode == "NOERROR" && len(values) == 0 {
+			p.Status = "NODATA"
+		}
+		judge(&p, tname, expected, values)
+	}
+	return p
+}
+
+// Regional runs one round of regional propagation: Globalping probes each
+// asking their own resolver, three public resolvers asked directly, and the
+// zone's own nameservers as the reference. token is the optional Globalping
+// token.
+func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req RegionalRequest, token string, emit func(engine.Query)) (*engine.Result, *RegionalRound, error) {
+	target, qtype, expected, err := parseRegional(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	tname := engine.TypeName(qtype)
+	name := bare(target.Name)
+	res := &engine.Result{Feature: "regional", Target: target.Input, Started: time.Now().UTC(), Findings: []engine.Finding{}, Queries: []engine.Query{}}
+	start := time.Now()
+	c := &collector{emit: emit}
+	rec := &external.Recorder{}
+
+	var (
+		wg        sync.WaitGroup
+		gp        *external.GPMeasurement
+		gpErr     error
+		resolvers []RegionalPoint
+		auth      []RegionalPoint
+		authErr   error
+		zone      string
+		authNS    []Nameserver
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		gp, gpErr = ext.Globalping(rec.Attach(ctx), external.GPRequest{Name: name, Type: tname, Locations: RegionalProbes}, token)
+	}()
+	go func() {
+		defer wg.Done()
+		byID := map[string]engine.Profile{}
+		for _, p := range engine.Builtins() {
+			byID[p.ID] = p
+		}
+		resolvers = make([]RegionalPoint, len(regionalResolvers))
+		var rw sync.WaitGroup
+		for i, id := range regionalResolvers {
+			rw.Add(1)
+			go func() {
+				defer rw.Done()
+				p := byID[id]
+				pt := RegionalPoint{Kind: "resolver", Label: p.Name, Region: RegionResolvers}
+				ups, err := e.Resolve(ctx, p)
+				if err != nil {
+					pt.State, pt.Error, pt.Answer = PointError, err.Error(), []string{}
+					resolvers[i] = pt
+					return
+				}
+				q := e.ExchangeFirst(ctx, engine.Request{Name: target.Name, Type: qtype}, ups)
+				q.Resolver, q.Tags = p.Name, []string{TagRegional}
+				c.add(q)
+				pt.Resolver = q.Server
+				resolvers[i] = pointFromQuery(pt, q, tname, expected)
+			}()
+		}
+		rw.Wait()
+	}()
+	go func() {
+		defer wg.Done()
+		zone, authNS, authErr = Authoritative(ctx, e, target.Name)
+		if authErr != nil {
+			return
+		}
+		auth = make([]RegionalPoint, len(authNS))
+		var aw sync.WaitGroup
+		for i, s := range authNS {
+			aw.Add(1)
+			go func() {
+				defer aw.Done()
+				q := e.Exchange(ctx, engine.Request{Name: target.Name, Type: qtype, NoRecursion: true, Upstream: engine.Upstream{Transport: "udp", Addr: s.Addr}})
+				q.Resolver, q.Tags = authPrefix+s.Host, []string{TagRegional}
+				c.add(q)
+				auth[i] = pointFromQuery(RegionalPoint{Kind: "authoritative", Label: s.Host, Region: RegionAuthoritative}, q, tname, expected)
+			}()
+		}
+		aw.Wait()
+	}()
+	wg.Wait()
+
+	round := &RegionalRound{At: time.Now().UTC(), Regions: map[string]int{}, OldTTL: req.OldTTL, ProbesAsked: gpErr == nil}
+	var points []RegionalPoint
+	if gp != nil {
+		for _, r := range gp.Results {
+			points = append(points, pointFromProbe(r, tname, expected))
+		}
+	}
+	// Probes in table order, then by place.
+	rank := map[string]int{}
+	for i, r := range Regions {
+		rank[r] = i
+	}
+	sort.SliceStable(points, func(i, j int) bool {
+		if points[i].Region != points[j].Region {
+			ri, iok := rank[points[i].Region]
+			rj, jok := rank[points[j].Region]
+			if iok != jok {
+				return iok
+			}
+			return ri < rj
+		}
+		return points[i].Label < points[j].Label
+	})
+	points = append(points, resolvers...)
+
+	// The table by region, and the totals over every vantage point.
+	rows := map[string]*RegionRow{}
+	var order []string
+	for _, r := range Regions {
+		rows[r] = &RegionRow{Region: r}
+		order = append(order, r)
+	}
+	var maxRemaining uint32
+	negative := false
+	for _, p := range points {
+		row := rows[p.Region]
+		if row == nil {
+			row = &RegionRow{Region: p.Region}
+			rows[p.Region] = row
+			order = append(order, p.Region)
+		}
+		row.Total++
+		switch p.State {
+		case PointNew:
+			row.New++
+			round.New++
+		case PointOld:
+			row.Old++
+			round.Old++
+			if p.HasTTL {
+				if p.TTL > maxRemaining {
+					maxRemaining = p.TTL
+				}
+			} else {
+				negative = true
+			}
+		default:
+			row.Errors++
+			round.Errors++
+		}
+	}
+	pct := func(n, o int) int {
+		if n+o == 0 {
+			return -1
+		}
+		return n * 100 / (n + o)
+	}
+	table := make([]RegionRow, 0, len(order))
+	for _, r := range order {
+		row := rows[r]
+		row.Pct = pct(row.New, row.Old)
+		if row.Total > 0 || rank[r] > 0 || r == Regions[0] {
+			table = append(table, *row)
+		}
+		if row.Pct >= 0 {
+			round.Regions[r] = row.Pct
+		}
+	}
+	round.Overall = pct(round.New, round.Old)
+	if round.Overall < 0 {
+		round.Overall = 0
+	}
+	// Finished only when the probes took part: the three public resolvers
+	// alone say little about the rest of the world.
+	round.Done = round.Old == 0 && round.New > 0 && gpErr == nil
+
+	// A cache that holds "no such record" keeps it for the zone's negative
+	// TTL, which only the zone's SOA record gives.
+	var negTTL uint32
+	if negative && authErr == nil && len(authNS) > 0 {
+		q := e.Exchange(ctx, engine.Request{Name: zone, Type: dns.TypeSOA, NoRecursion: true, Upstream: engine.Upstream{Transport: "udp", Addr: authNS[0].Addr}})
+		q.Resolver, q.Tags = authPrefix+authNS[0].Host, []string{TagRegional}
+		c.add(q)
+		for _, r := range q.Answers {
+			if f := strings.Fields(r.Data); r.Type == "SOA" && len(f) == 7 {
+				if m, err := strconv.ParseUint(f[6], 10, 32); err == nil {
+					negTTL = uint32(m)
+					if r.TTL < negTTL {
+						negTTL = r.TTL
+					}
+				}
+			}
+		}
+	}
+	if maxRemaining > round.OldTTL {
+		round.OldTTL = maxRemaining
+	}
+	if negTTL > round.OldTTL {
+		round.OldTTL = negTTL
+	}
+	if round.Old > 0 && round.OldTTL > 0 {
+		// The caches sampled let go within what is left on their answers; a
+		// cache nobody sampled may have fetched the old value just before the
+		// change, and holds it for the full TTL from then.
+		left := maxRemaining
+		if negative && negTTL > left {
+			left = negTTL
+		}
+		worst := round.At.Add(time.Duration(left) * time.Second)
+		if !req.Since.IsZero() {
+			if t := req.Since.Add(time.Duration(round.OldTTL) * time.Second); t.After(worst) {
+				worst = t
+			}
+		}
+		round.WorstCase = &worst
+	}
+
+	res.Queries = c.qs
+	if res.Queries == nil {
+		res.Queries = []engine.Query{}
+	}
+	res.DurationMS = time.Since(start).Milliseconds()
+
+	// Findings.
+	answered := round.New + round.Old
+	head := engine.Finding{Evidence: map[string]any{
+		"name": name, "type": tname, "expected": strings.TrimSpace(req.Expected), "points": points, "reference": auth, "regions": table,
+		"round": round, "requests": rec.Sent(),
+	}}
+	switch {
+	case answered == 0:
+		head.Severity = SevError
+		head.Title = "No vantage point gave an answer"
+		head.Explanation = fmt.Sprintf("None of the %s asked returned a usable answer for %s %s, so nothing can be said about propagation.", plural(len(points), "vantage point", "vantage points"), name, tname)
+	case round.Done:
+		head.Severity = SevOK
+		head.Title = fmt.Sprintf("All %s return the new value", plural(answered, "vantage point", "vantage points"))
+		head.Explanation = fmt.Sprintf("Every vantage point that answered returned %s for %s %s.", strings.TrimSpace(req.Expected), name, tname)
+	case round.Old == 0:
+		head.Severity = SevInfo
+		head.Title = fmt.Sprintf("The %s asked directly return the new value; the probes are missing", plural(answered, "resolver", "resolvers"))
+		head.Explanation = fmt.Sprintf("Globalping's probes could not be used this round, so only the public resolvers answered for %s %s. That is too few to call the change propagated.", name, tname)
+	default:
+		head.Severity = SevInfo
+		head.Title = fmt.Sprintf("%d of %s return the new value (%d%%)", round.New, plural(answered, "vantage point", "vantage points"), round.Overall)
+		head.Explanation = fmt.Sprintf("%d still %s an older answer for %s %s. Each keeps it until its cached copy runs out.", round.Old,
+			map[bool]string{true: "returns", false: "return"}[round.Old == 1], name, tname)
+	}
+	if round.Errors > 0 {
+		head.Explanation += fmt.Sprintf(" %s gave an error or no answer and %s left out of the percentage.", capital(plural(round.Errors, "vantage point", "vantage points")),
+			map[bool]string{true: "is", false: "are"}[round.Errors == 1])
+	}
+	res.Findings = append(res.Findings, head)
+
+	// The reference: what the zone's own nameservers serve.
+	switch {
+	case authErr != nil:
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "The authoritative servers could not be asked",
+			Explanation: capital(authErr.Error()) + ". Without them there is no reference to say whether the new value is published at all.", Evidence: map[string]any{}})
+	default:
+		var has, lacks []string
+		for _, a := range auth {
+			if a.State == PointNew {
+				has = append(has, a.Label)
+			} else {
+				lacks = append(lacks, a.Label)
+			}
+		}
+		ev := map[string]any{"zone": bare(zone), "serving": has, "not_serving": lacks}
+		switch {
+		case len(lacks) == 0:
+			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: "The authoritative servers all serve the new value",
+				Explanation: fmt.Sprintf("%s for %s all answer with the expected value, so every cache will pick it up once its old copy runs out.", capital(plural(len(has), "nameserver", "nameservers")), zoneLabel(zone)), Evidence: ev})
+		case len(has) == 0:
+			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "The authoritative servers do not serve the expected value",
+				Explanation: fmt.Sprintf("None of the nameservers for %s answers with %s. Until they do, nothing can propagate: check that the change was saved at the DNS host, and that the expected value is written as it is in the zone.", zoneLabel(zone), strings.TrimSpace(req.Expected)), Evidence: ev})
+		default:
+			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Only some authoritative servers serve the new value",
+				Explanation: fmt.Sprintf("%s serve it; %s do not yet. Resolvers that ask the ones behind will keep getting the old answer.", join(has), join(lacks)), Evidence: ev})
+		}
+	}
+
+	if round.WorstCase != nil {
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
+			Title:       fmt.Sprintf("Worst case: fully propagated by %s", round.WorstCase.Local().Format("15:04 on 2 January")),
+			Explanation: fmt.Sprintf("The old answer carries a TTL of up to %s. A resolver that fetched it just before the change may keep it that long, so the last cache should let go by then. Most finish sooner.", span(int64(round.OldTTL))),
+			Evidence:    map[string]any{"old_ttl_s": round.OldTTL, "worst_case": round.WorstCase}})
+	}
+
+	// Globalping: what went wrong, or what is left of the allowance.
+	var used *external.ErrAllowance
+	switch {
+	case errors.As(gpErr, &used):
+		round.Paused, round.PausedWhy = &used.Reset, used.Message
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: "Globalping's allowance is used up",
+			Explanation: fmt.Sprintf("Globalping refused this round's probes: %s The allowance refills by the hour; the next try is at %s. This round shows the public resolvers and the authoritative servers only. A Globalping token, set in the Mac app's settings, raises the limit.",
+				sentence(used.Message), used.Reset.Local().Format("15:04")),
+			Evidence: map[string]any{"retry_at": used.Reset, "message": used.Message}})
+	case gpErr != nil:
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Globalping's probes could not be used",
+			Explanation: capital(gpErr.Error()) + ". This round shows the public resolvers and the authoritative servers only.", Evidence: map[string]any{}})
+	default:
+		ev := map[string]any{"measurement": gp.ID, "probes": len(gp.Results), "allowance": gp.Allowance}
+		expl := fmt.Sprintf("%s reported, each asking the resolver of the network it sits in. This is a sample, not a census: each probe shows what one network's resolver has cached, and each round picks probes afresh.", capital(plural(len(gp.Results), "Globalping probe", "Globalping probes")))
+		if gp.Allowance.Known {
+			expl += fmt.Sprintf(" Globalping counts one test for each probe: %d of this hour's %d are left.", gp.Allowance.Remaining, gp.Allowance.Limit)
+		}
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: "A sample of networks, not a census", Explanation: expl, Evidence: ev})
+	}
+	progress := append(append([]RegionalRound{}, req.Progress...), *round)
+	res.Findings[0].Evidence["progress"] = progress
+	return res, round, nil
+}
+
+// sentence ends a message from a service with a full stop.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, "!") || strings.HasSuffix(s, "?") {
+		return s
+	}
+	return s + "."
+}

@@ -30,6 +30,9 @@ Usage:
   dnsview edge <name-or-ip> [flags]     follow aliases to the final addresses
   dnsview bulk <name>... [flags]        the same lookup for many names
   dnsview bench [name]... [flags]       time the system and public resolvers
+  dnsview registration <domain>         registrar, expiry and registry nameservers
+  dnsview subdomains <domain>           names seen in certificate transparency logs
+  dnsview provider [domain]             your zones at Porkbun; records against live answers
   dnsview watch [command]               the watch list: list, add, remove, check, log
   dnsview history [text]                runs saved by the app; show <id>, clear
   dnsview system [name]                 this Mac's resolvers; which one a name would use
@@ -86,10 +89,23 @@ Health takes --json only. Trace, propagation and dnssec flags:
   -t, --type TYPE     one record type (default A)
       --json          print the same JSON the API returns
 
+Regional propagation (asks Globalping; one round of 20 probes):
+  dnsview propagation <name> --regional --expect VALUE [-t TYPE]
+                      which regions already return the new value VALUE
+
+Registration, subdomains, provider and --regional call third parties, and
+only when you run them: the registry's RDAP or WHOIS server, crt.sh,
+api.porkbun.com and api.globalping.io. They take --json.
+  dnsview provider reads {"porkbun": {"api_key": "…", "secret_key": "…"}}
+  from standard input; the key is used once and never saved. It only reads.
+  --regional reads an optional {"globalping": {"token": "…"}} the same way.
+
 Watch commands:
   dnsview watch                         list the watched names and their last answers
   dnsview watch add <name> [-t TYPE] [-r ID]  watch one record type (default A)
                       through a resolver from "dnsview profiles" (default system)
+  dnsview watch add <domain> -t EXPIRY  watch the registration's expiry date,
+                      read from the registry once a day
   dnsview watch check [id]...           ask now and report what changed
   dnsview watch remove <id>
   dnsview watch log                     every change seen, newest first
@@ -146,7 +162,13 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	case "trace":
 		return trace(args[1:], stdout, stderr, engine.Options{})
 	case "propagation":
-		return propagation(args[1:], stdout, stderr, engine.Options{})
+		return propagation(args[1:], stdin, stdout, stderr, engine.Options{})
+	case "registration":
+		return registration(args[1:], stdout, stderr, engine.Options{})
+	case "subdomains":
+		return subdomains(args[1:], stdout, stderr, engine.Options{})
+	case "provider":
+		return provider(args[1:], stdin, stdout, stderr, engine.Options{})
 	case "dnssec":
 		return dnssec(args[1:], stdout, stderr, engine.Options{})
 	case "health":

@@ -6,12 +6,24 @@ package watch
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"dnsview/checks"
 	"dnsview/engine"
+	"dnsview/external"
 	"dnsview/store"
+)
+
+// A domain's registration expiry is watched as its own kind of entry: the
+// type is TypeExpiry, the source is the registry, and it is re-checked once
+// a day rather than on the watch interval, since registries change slowly
+// and limit how often they may be asked.
+const (
+	TypeExpiry     = "EXPIRY"
+	SourceRegistry = "registry"
+	ExpiryInterval = 24 * time.Hour
 )
 
 // checkTimeout bounds one check of one name.
@@ -27,6 +39,9 @@ type Runner struct {
 	// Profiles returns the saved resolver profiles. Nil means the built-in
 	// ones.
 	Profiles func() []engine.Profile
+	// Expiry reads a domain's expiry date from its registry. Nil means
+	// expiry entries cannot be checked.
+	Expiry func(ctx context.Context, domain string) checks.WatchState
 	// OnChange, if set, is called for every change found.
 	OnChange func(store.Change)
 	// Tick is how often the list is looked over for names that are due.
@@ -69,6 +84,13 @@ func Source(profiles []engine.Profile, id string) (engine.Profile, error) {
 // Add validates a name, record type and resolver and saves them to the
 // watch list. Nothing is sent.
 func (r *Runner) Add(name, typ, source string) (store.Watch, error) {
+	if strings.EqualFold(strings.TrimSpace(typ), TypeExpiry) {
+		domain, err := external.Registrable(name)
+		if err != nil {
+			return store.Watch{}, err
+		}
+		return r.Store.AddWatch(domain, TypeExpiry, SourceRegistry)
+	}
 	name, typ, err := checks.WatchQuestion(name, typ)
 	if err != nil {
 		return store.Watch{}, err
@@ -88,7 +110,15 @@ func (r *Runner) Check(ctx context.Context, id int64) (store.Watch, *store.Chang
 		return w, nil, err
 	}
 	var st checks.WatchState
-	if p, err := Source(r.profiles(), w.Source); err != nil {
+	if w.Type == TypeExpiry {
+		if r.Expiry == nil {
+			st = checks.WatchState{Error: "registration data is not available"}
+		} else {
+			ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+			st = r.Expiry(ctx, w.Name)
+			cancel()
+		}
+	} else if p, err := Source(r.profiles(), w.Source); err != nil {
 		// The resolver was removed or emptied since the name was saved.
 		st = checks.WatchState{Error: err.Error()}
 	} else {
@@ -121,7 +151,11 @@ func (r *Runner) Due() ([]store.Watch, error) {
 	now := r.now()
 	var due []store.Watch
 	for _, w := range all {
-		if !w.Paused && (w.LastChecked.IsZero() || now.Sub(w.LastChecked) >= interval) {
+		every := interval
+		if w.Type == TypeExpiry {
+			every = ExpiryInterval
+		}
+		if !w.Paused && (w.LastChecked.IsZero() || now.Sub(w.LastChecked) >= every) {
 			due = append(due, w)
 		}
 	}

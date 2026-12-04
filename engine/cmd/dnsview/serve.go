@@ -19,21 +19,27 @@ import (
 
 	"dnsview/api"
 	"dnsview/engine"
+	"dnsview/external"
 	"dnsview/store"
 )
 
 // credentials are handed over by the Mac app on standard input at launch and
-// held in memory only. They are never written to disk or logged. Nothing
-// reads them until the provider and regional propagation features exist.
+// held in memory only. They are never written to disk or logged.
 type credentials struct {
 	mu   sync.Mutex
-	data map[string]json.RawMessage
+	data external.Credentials
 }
 
-func (c *credentials) set(d map[string]json.RawMessage) {
+func (c *credentials) set(d external.Credentials) {
 	c.mu.Lock()
 	c.data = d
 	c.mu.Unlock()
+}
+
+func (c *credentials) get() external.Credentials {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data
 }
 
 // serve runs the local API. The Mac app sets DNSVIEW_PORT and DNSVIEW_TOKEN.
@@ -75,8 +81,19 @@ func serve(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	}
 	port = ln.Addr().(*net.TCPAddr).Port
 
+	// The Mac app writes the credentials and closes the pipe straight away.
+	// Wait for that briefly, so the page knows from its first request
+	// whether a provider key is set, but never hang on a pipe left open.
 	creds := &credentials{}
-	go readCredentials(stdin, creds)
+	gotCreds := make(chan struct{})
+	go func() {
+		readCredentials(stdin, creds)
+		close(gotCreds)
+	}()
+	select {
+	case <-gotCreds:
+	case <-time.After(2 * time.Second):
+	}
 
 	db, err := openStore()
 	if err != nil {
@@ -90,6 +107,7 @@ func serve(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		api.Configure(eng, set)
 	}
 	app := api.New(eng, db, token, port, version)
+	app.SetCredentials(creds.get)
 	// The watch list is re-checked for as long as the engine runs.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
@@ -144,23 +162,34 @@ func openStore() (*store.Store, error) {
 
 // readCredentials reads one JSON object from standard input until the pipe
 // is closed. A terminal is skipped so running serve by hand does not wait
-// for typing.
+// for typing. The object looks like
+//
+//	{"porkbun": {"api_key": "…", "secret_key": "…"}, "globalping": {"token": "…"}}
+//
+// and every part of it is optional.
 func readCredentials(stdin *os.File, creds *credentials) {
+	if d, ok := parseCredentials(stdin); ok {
+		creds.set(d)
+	}
+}
+
+func parseCredentials(stdin *os.File) (external.Credentials, bool) {
+	var d external.Credentials
 	if stdin == nil {
-		return
+		return d, false
 	}
 	info, err := stdin.Stat()
 	if err != nil || info.Mode()&os.ModeCharDevice != 0 {
-		return
+		return d, false
 	}
 	b, err := io.ReadAll(io.LimitReader(stdin, 64<<10))
 	if err != nil || len(b) == 0 {
-		return
+		return d, false
 	}
-	var d map[string]json.RawMessage
-	if json.Unmarshal(b, &d) == nil {
-		creds.set(d)
+	if json.Unmarshal(b, &d) != nil {
+		return external.Credentials{}, false
 	}
+	return d, true
 }
 
 // watchParent closes orphaned when the process that started the engine goes

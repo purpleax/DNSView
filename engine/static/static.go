@@ -8,3 +8,10 @@ import _ "embed"
 //
 //go:embed index.html
 var Index []byte
+
+// World is the outline of the world's land for the regional propagation
+// map, so no map tiles are ever fetched. It is made from Natural Earth's
+// public-domain 1:110m land data by scripts/make-world-map.py.
+//
+//go:embed world.svg
+var World []byte

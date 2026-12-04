@@ -16,6 +16,7 @@ var featureLabels = map[string]string{
 	"lookup": "Lookup", "compare": "Resolver comparison", "trace": "Delegation trace",
 	"propagation": "Propagation check", "dnssec": "DNSSEC validation", "health": "Zone health",
 	"email": "Email records", "edge": "Edge and CDN view", "bulk": "Bulk lookup", "bench": "Resolver benchmark",
+	"subdomains": "Subdomain discovery", "registration": "Registration data", "provider": "Provider view", "regional": "Regional propagation",
 }
 
 var severityLabels = map[string]string{SevOK: "OK", SevInfo: "Note", SevWarn: "Warning", SevError: "Problem"}

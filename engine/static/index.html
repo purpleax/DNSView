@@ -160,6 +160,23 @@ svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.cha
 #settings input.numfield { width: 110px; min-width: 0; flex: 0 0 auto; text-align: right; font-family: var(--mono); }
 .danger { color: var(--bad); border-color: var(--bad); }
 .path { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+:root { --s0: #1f77b4; --s1: #c85a02; --s2: #14866a; --s3: #6a64b0; --s4: #cc1f7a; --s5: #8f6614; --s6: #666666; }
+@media (prefers-color-scheme: dark) { :root { --s0: #6baed6; --s1: #fd8d3c; --s2: #66c2a5; --s3: #b3a9e6; --s4: #f781bf; --s5: #d9b566; --s6: #b0b0b0; } }
+svg.map { display: block; width: 100%; height: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; }
+svg.map .land { fill: var(--idle-bg); stroke: var(--line); stroke-width: .6; }
+svg.map .pt { stroke: var(--panel); stroke-width: 1.5; }
+svg.map .pt.new { fill: var(--ok); } svg.map .pt.old { fill: var(--warn); } svg.map .pt.error { fill: var(--bad); }
+.key { white-space: nowrap; font-weight: 600; }
+.key.new { color: var(--ok); } .key.old { color: var(--warn); } .key.error { color: var(--bad); } .key.all { color: var(--text); }
+.key.s0 { color: var(--s0); } .key.s1 { color: var(--s1); } .key.s2 { color: var(--s2); } .key.s3 { color: var(--s3); } .key.s4 { color: var(--s4); } .key.s5 { color: var(--s5); } .key.s6 { color: var(--s6); }
+svg.chart .gridline { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+svg.chart .ln { fill: none; stroke-width: 1.5; stroke-linejoin: round; } svg.chart .ln.all { stroke: var(--text); stroke-width: 3; } svg.chart .dot.all { fill: var(--text); }
+svg.chart .ln.s0 { stroke: var(--s0); } svg.chart .ln.s1 { stroke: var(--s1); } svg.chart .ln.s2 { stroke: var(--s2); } svg.chart .ln.s3 { stroke: var(--s3); } svg.chart .ln.s4 { stroke: var(--s4); } svg.chart .ln.s5 { stroke: var(--s5); } svg.chart .ln.s6 { stroke: var(--s6); }
+svg.chart .dot.s0 { fill: var(--s0); } svg.chart .dot.s1 { fill: var(--s1); } svg.chart .dot.s2 { fill: var(--s2); } svg.chart .dot.s3 { fill: var(--s3); } svg.chart .dot.s4 { fill: var(--s4); } svg.chart .dot.s5 { fill: var(--s5); } svg.chart .dot.s6 { fill: var(--s6); }
+table.kv th { width: 210px; font-size: 13px; vertical-align: top; } table.kv tr:last-child th { border-bottom: 0; }
+pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; margin: 0 0 12px; }
+#subdomains td.data, #provider td.data, #registration td.data { width: auto; }
+#propagation .set input[type=text] { flex: 1 1 260px; }
 </style>
 </head>
 <body>
@@ -186,6 +203,9 @@ svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.cha
     <button role="tab" data-tab="edge" aria-selected="false">Edge</button>
     <button role="tab" data-tab="bench" aria-selected="false">Performance</button>
     <button role="tab" data-tab="bulk" aria-selected="false">Bulk</button>
+    <button role="tab" data-tab="subdomains" aria-selected="false">Subdomains</button>
+    <button role="tab" data-tab="registration" aria-selected="false">Registration</button>
+    <button role="tab" data-tab="provider" id="providertab" class="hidden" aria-selected="false">Provider</button>
     <button role="tab" data-tab="watch" aria-selected="false">Watch<span id="watchbadge" class="badge hidden"></span></button>
     <button role="tab" data-tab="history" aria-selected="false">History</button>
     <button role="tab" data-tab="system" aria-selected="false">This Mac</button>
@@ -207,6 +227,9 @@ svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.cha
   <section id="edge" class="hidden"></section>
   <section id="bench" class="hidden"></section>
   <section id="bulk" class="hidden"></section>
+  <section id="subdomains" class="hidden"></section>
+  <section id="registration" class="hidden"></section>
+  <section id="provider" class="hidden"></section>
   <section id="watch" class="hidden"></section>
   <section id="history" class="hidden"></section>
   <section id="system" class="hidden"></section>
@@ -252,9 +275,9 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "watch", "history", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "subdomains", "registration", "provider", "watch", "history", "system", "settings", "log"];
 // Tabs whose section shows one result, which can be exported.
-const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench"];
+const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench", "subdomains", "registration", "provider"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
@@ -268,6 +291,9 @@ const state = {
   watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
   hist: { items: [], total: 0, q: "", feature: "", more: false, confirm: false, loaded: false },
   benchRuns: null,
+  registration: null, subdomains: null,
+  provider: null, providerZones: null, providerInfo: { configured: false },
+  regional: null, regionalLive: null, regionalOpened: null, regionalForm: { expected: "" }, world: null,
 };
 
 async function api(path, opts = {}) {
@@ -343,14 +369,17 @@ function updateHint() {
   let text = "The name you look up is sent to the resolver chosen here and nowhere else.";
   if (state.tab === "compare") text = "Compare sends the name to every resolver ticked below.";
   else if (state.tab === "trace") text = "Trace asks the system resolver for the root servers, then sends the name to one nameserver of each zone on the way down, and to every nameserver of the last zone.";
-  else if (state.tab === "propagation") text = "Propagation follows the delegations as Trace does, then sends the name to every nameserver of its zone.";
+  else if (state.tab === "propagation") text = "Propagation follows the delegations as Trace does, then sends the name to every nameserver of its zone. Checking by region, further down, also sends it to Globalping and three public resolvers, which are third parties, and only when you press Check by region.";
+  else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
+  else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run. Each name found is then looked up through the system resolver. Nothing is sent until you press Run.";
+  else if (state.tab === "provider") text = "Provider reads your domains and records from Porkbun (api.porkbun.com), a third party, with the key from the Keychain, then asks each zone's own nameservers. It only reads. The name field above is not used.";
   else if (state.tab === "dnssec") text = "DNSSEC follows the delegations as Trace does and asks the nameservers of each zone on the way for its keys and signatures.";
   else if (state.tab === "health") text = "Health sends the name to the nameservers of its zone, and looks up the hosts its records point at through the system resolver.";
   else if (state.tab === "email") text = "Email looks up the domain's mail records through the system resolver, including the domains its SPF record includes.";
   else if (state.tab === "edge") text = "Edge looks the name up through the system resolver. Network owners are looked up at Team Cymru, a third party, only when you tick the box; client subnets are sent to the name's own nameservers.";
   else if (state.tab === "bulk") text = "Bulk sends every name in the list below to the resolver chosen here, at most 20 questions a second. The name field above is not used.";
   else if (state.tab === "bench") text = "Performance sends about " + benchQuestions() + " questions to each resolver ticked below, one at a time. The name field above is not used.";
-  else if (state.tab === "watch") text = "Each watched name is sent to the resolver chosen for it every " + minutes(state.settings ? state.settings.settings.watch_interval_min : 15) + ", only while dnsview is running. The name field above is not used.";
+  else if (state.tab === "watch") text = "Each watched name is sent to the resolver chosen for it every " + minutes(state.settings ? state.settings.settings.watch_interval_min : 15) + ", only while dnsview is running. A watched expiry date is read from the domain's registry, a third party, once a day. The name field above is not used.";
   else if (state.tab === "history") text = "History is kept on this Mac only. Opening a saved run sends nothing.";
   else if (state.tab === "settings" || state.tab === "log") text = "Nothing is sent from this tab.";
   else if (state.tab === "overview") text = "Overview sends the name to the resolver chosen here, then runs the DNSSEC, Health and Email checks, which also send it to the root servers, the nameservers of its zone and the system resolver.";
@@ -455,6 +484,8 @@ async function run() {
     return runFeature("dnssec", "/api/dnssec", { name, type: pick.all ? "A" : pick.types[0] });
   }
   if (state.tab === "health") return runFeature("health", "/api/health", { name });
+  if (state.tab === "registration" || state.tab === "subdomains") return runFeature(state.tab, "/api/" + state.tab, { name });
+  if (state.tab === "provider") return runFeature("provider", "/api/provider", { zone: "" }, "your domains");
   if (state.tab === "edge") return runFeature("edge", "/api/edge", { name, owner: state.edgeOwner, subnets: state.edgeSubnets.split(/[\s,]+/).filter(Boolean) });
   if (state.tab === "bulk") {
     const names = state.bulkNames.split("\n").map(x => x.trim()).filter(x => x && !x.startsWith("#"));
@@ -542,6 +573,7 @@ function summaryLine(res) {
   const all = [...new Set(res.queries.map(q => q.server).filter(Boolean))];
   const servers = all.length > 2 ? all.length + " servers" : all.join(", ");
   const failed = res.queries.filter(q => q.error).length;
+  if (!res.queries.length) return h("p", { class: "summary" }, h("b", {}, res.target), " · no DNS queries · ", res.duration_ms, " ms");
   return h("p", { class: "summary" },
     h("b", {}, res.target), " · ", res.queries.length, res.queries.length === 1 ? " query" : " queries",
     " to ", servers, " · ", res.duration_ms, " ms",
@@ -714,10 +746,10 @@ async function renderLog() {
 // renderFindings is the one renderer every check's findings go through:
 // a count by severity, then each finding with its evidence underneath.
 function renderFindings(findings, root, skip) {
+  const drop = skip ? [].concat(skip) : [];
   findings = (findings || []).map(f => {
-    if (!skip || !f.evidence || !(skip in f.evidence)) return f;
-    const { [skip]: _, ...rest } = f.evidence;
-    return { ...f, evidence: rest };
+    if (!f.evidence || !drop.some(k => k in f.evidence)) return f;
+    return { ...f, evidence: Object.fromEntries(Object.entries(f.evidence).filter(([k]) => !drop.includes(k))) };
   });
   if (findings.length > 1) root.append(h("p", { class: "tally" }, counts(findings)));
   for (const f of findings) {
@@ -1170,9 +1202,15 @@ function mostCommon(values) {
 function renderPropagation() {
   const root = $("propagation");
   root.replaceChildren();
+  root.append(h("h2", {}, "By nameserver"));
+  renderNameservers(root);
+  renderRegional(root);
+}
+
+function renderNameservers(root) {
   const res = state.propagation;
   if (!res) {
-    root.append(h("p", { class: "empty" }, "Enter a name, choose one record type and press Run to ask every nameserver of its zone directly."));
+    root.append(h("p", { class: "note" }, "Enter a name, choose one record type and press Run to ask every nameserver of its zone directly. That part asks no third party."));
     return;
   }
   root.append(summaryLine(res));
@@ -1204,6 +1242,7 @@ function renderPropagation() {
     }
   }
   root.append(allQueries(res));
+  if (res.feature) root.append(exportButtons(res));
 }
 
 function recKey(r) { return r.type + " " + r.data.toLowerCase(); }
@@ -1357,6 +1396,7 @@ function fmtTime(s) {
 }
 
 function profileName(id) {
+  if (id === "registry") return "the domain's registry";
   const p = state.profiles.find(x => x.id === id);
   return p ? (p.kind === "system" ? "System resolver" : p.kind === "authoritative" ? "The zone's own nameservers" : p.name) : id + " (removed)";
 }
@@ -1391,7 +1431,7 @@ async function refreshWatch(quiet) {
   try {
     await loadWatch();
     // A resolver saved since the page loaded: fetch the list again to name it.
-    if (state.watch.entries.some(e => !state.profiles.some(p => p.id === e.source))) await loadProfiles().catch(() => {});
+    if (state.watch.entries.some(e => e.source !== "registry" && !state.profiles.some(p => p.id === e.source))) await loadProfiles().catch(() => {});
     if (state.tab !== "watch") return;
     const fresh = state.watch.changes.filter(c => !c.seen).map(c => c.id);
     if (fresh.length) {
@@ -1420,11 +1460,13 @@ function renderWatch() {
     oninput: () => { form.name = name.value; },
     onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); add(); } } });
   name.value = form.name;
-  const type = h("select", { "aria-label": "Record type to watch", onchange: () => { form.type = type.value; } }, LISTED.map(t => h("option", { value: t }, t)));
+  const type = h("select", { "aria-label": "What to watch", onchange: () => { form.type = type.value; source.disabled = type.value === "EXPIRY"; } },
+    LISTED.map(t => h("option", { value: t }, t)), h("option", { value: "EXPIRY" }, "Expiry date"));
   type.value = form.type;
   const source = h("select", { "aria-label": "Resolver to ask", onchange: () => { form.source = source.value; } },
     state.profiles.filter(usable).map(p => h("option", { value: p.id }, profileName(p.id))));
   source.value = state.profiles.some(p => p.id === form.source && usable(p)) ? form.source : "system";
+  source.disabled = form.type === "EXPIRY";
   const act = async (body, after) => {
     state.watchBusy++;
     try {
@@ -1435,7 +1477,7 @@ function renderWatch() {
     state.watchBusy--;
     if (state.tab === "watch") refreshWatch();
   };
-  const add = () => act({ action: "add", name: form.name.trim(), type: form.type, source: form.source }, v => {
+  const add = () => act({ action: "add", name: form.name.trim(), type: form.type, source: form.type === "EXPIRY" ? "" : form.source }, v => {
     form.name = "";
     // Take the first answer straight away, so the list shows what is being watched.
     if (v.added) act({ action: "check", id: v.added });
@@ -1444,7 +1486,8 @@ function renderWatch() {
   root.append(h("div", { class: "set" },
     h("div", { class: "formrow tight" }, name, type, source, h("button", { class: "primary", type: "button", onclick: add }, "Watch")),
     h("p", { class: "hint" }, "A change is a different set of records; TTLs and record order are ignored. A check that gets no answer is shown as failed, not as a change. " +
-      "Names behind a CDN or load balancer can return different addresses each time and will show as changing; watching them at the zone's own nameservers is steadier." +
+      "Names behind a CDN or load balancer can return different addresses each time and will show as changing; watching them at the zone's own nameservers is steadier. " +
+      "Expiry date watches a domain's registration: the date is read from its registry, a third party, once a day." +
       (third.length ? " Names on this list are sent to " + third.join(", ") + ", run by third parties." : ""))));
 
   if (!view.entries.length) {
@@ -1454,7 +1497,7 @@ function renderWatch() {
     for (const e of view.entries) {
       const pill = e.paused ? ["idle", "Paused"] : e.error ? ["bad", "Check failed"] : !e.has_state ? ["idle", "Not checked yet"] : ["ok", "Watching"];
       tbody.append(h("tr", { class: e.error && !e.paused ? "failed" : "" },
-        h("td", {}, e.name, " ", e.type, h("span", { class: "rec note0" }, "via " + profileName(e.source))),
+        h("td", {}, e.name, " ", e.type === "EXPIRY" ? "expiry" : e.type, h("span", { class: "rec note0" }, "via " + profileName(e.source))),
         h("td", { class: "data" }, answerCell(e.status, e.values), e.error ? h("span", { class: "rec note0" }, e.error) : null),
         h("td", { class: "plain nowrap" }, fmtTime(e.last_checked)),
         h("td", { class: "plain nowrap" }, fmtTime(e.last_changed)),
@@ -1478,7 +1521,7 @@ function renderWatch() {
   for (const c of view.changes) {
     log.append(h("tr", { class: state.watchNew.has(c.id) ? "differs" : "" },
       h("td", { class: "plain nowrap" }, fmtTime(c.at), state.watchNew.has(c.id) ? h("span", { class: "pill warn" }, "New") : null),
-      h("td", {}, c.name, " ", c.type, h("span", { class: "rec note0" }, "via " + profileName(c.source))),
+      h("td", {}, c.name, " ", c.type === "EXPIRY" ? "expiry" : c.type, h("span", { class: "rec note0" }, "via " + profileName(c.source))),
       h("td", { class: "data" }, answerCell(c.before_status, c.before)),
       h("td", { class: "data" }, answerCell(c.after_status, c.after))));
   }
@@ -1486,7 +1529,7 @@ function renderWatch() {
   root.append(h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => { state.watchNew.clear(); act({ action: "clear_changes" }); } }, "Clear change log")));
 }
 
-const FEATURE_NAMES = { lookup: "Lookup", compare: "Compare", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "Edge", bulk: "Bulk", bench: "Performance" };
+const FEATURE_NAMES = { lookup: "Lookup", compare: "Compare", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "Edge", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
 
 async function loadHistory(append) {
   const hist = state.hist;
@@ -1514,8 +1557,12 @@ async function openHistory(id) {
     result.history_id = id;
     result.opened = true;
     if (!(result.feature in FEATURE_NAMES)) throw new Error("This run was saved by a feature this version of dnsview does not have.");
-    state[result.feature] = result;
     showBanner("");
+    if (result.feature === "regional") {
+      state.regionalOpened = result;
+      return switchTab("propagation");
+    }
+    state[result.feature] = result;
     switchTab(result.feature);
   } catch (e) {
     showBanner(e.message);
@@ -1715,15 +1762,380 @@ async function saveProfiles() {
   }
 }
 
+
+// ---- Checkpoint 7: features that ask third parties, on request only ----
+
+function fmtDay(s) { return s ? new Date(s).toLocaleDateString(undefined, { dateStyle: "medium" }) : "–"; }
+function fmtClock(s) { return new Date(s).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); }
+
+// thirdParty lists the requests a run made to outside services.
+function thirdParty(res) {
+  const sent = [];
+  for (const f of res.findings || []) for (const r of (f.evidence || {}).requests || []) {
+    if (!sent.some(x => x.time === r.time && x.question === r.question)) sent.push(r);
+  }
+  if (!sent.length) return null;
+  const tbody = h("tbody", {});
+  for (const r of sent) tbody.append(h("tr", {}, h("td", { class: "plain nowrap" }, fmtTime(r.time)), h("td", {}, r.destination), h("td", { class: "plain" }, r.transport === "whois" ? "WHOIS" : "HTTPS"), h("td", { class: "data" }, r.question)));
+  return h("details", { class: "all" }, h("summary", {}, "Requests to outside services (" + sent.length + ")"), tableBox(["Time", "Destination", "Transport", "Request"], tbody));
+}
+
+async function watchExpiry(domain, btn) {
+  btn.disabled = true;
+  try {
+    const v = await watchAct({ action: "add", name: domain, type: "EXPIRY" });
+    if (v.added) await watchAct({ action: "check", id: v.added });
+    render();
+  } catch (e) {
+    showBanner(e.message);
+    btn.disabled = false;
+  }
+}
+
+function renderRegistration() {
+  const root = $("registration");
+  root.replaceChildren();
+  const res = state.registration;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a domain and press Run to see its registrar, expiry date and the nameservers the registry holds."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  const main = res.findings.find(f => f.evidence && f.evidence.registration);
+  if (main) {
+    const reg = main.evidence.registration, days = main.evidence.days_left;
+    const row = (k, ...v) => h("tr", {}, h("th", { scope: "row" }, k), h("td", { class: "data" }, v));
+    const list = a => (a || []).length ? a.map(x => h("span", { class: "rec" }, x)) : "–";
+    const watched = state.watch && state.watch.entries.some(e => e.type === "EXPIRY" && e.name === reg.domain);
+    const tbody = h("tbody", {},
+      row("Domain", reg.domain),
+      row("Registrar", reg.registrar || "Not given", reg.registrar_id ? h("span", { class: "rec note0" }, "IANA ID " + reg.registrar_id) : null),
+      row("Registered", fmtDay(reg.created)),
+      row("Expires", fmtDay(reg.expires), reg.expires ? h("span", { class: "rec note0" }, days < 0 ? "Expired" : days + (days === 1 ? " day left" : " days left")) : null),
+      row("Last changed", fmtDay(reg.updated)),
+      row("Status codes", list(reg.status)),
+      row("Registry nameservers", list(reg.nameservers)),
+      row("DNSSEC at the registry", reg.signed == null ? "Not stated" : reg.signed ? "Signed (DS records held)" : "Not signed"),
+      row("Source", (reg.source === "rdap" ? "RDAP" : "WHOIS") + " at " + reg.server));
+    root.append(h("div", { class: "query" }, h("table", { class: "kv" }, tbody)));
+    if (main.evidence.can_watch_expiry) {
+      const btn = h("button", { class: "secondary", type: "button", disabled: watched, onclick: () => watchExpiry(reg.domain, btn) }, watched ? "Expiry is on the watch list" : "Watch expiry");
+      root.append(h("div", { class: "buttons" }, btn, h("p", { class: "note" }, "A watched expiry date is read from the registry once a day while dnsview is open.")));
+    }
+  }
+  renderFindings(res.findings, root, ["registration", "raw", "requests"]);
+  const src = res.findings.find(f => f.evidence && f.evidence.raw);
+  if (src) root.append(h("details", { class: "all" }, h("summary", {}, "Raw answer from " + src.evidence.server), h("pre", { class: "rawtext" }, src.evidence.raw)));
+  const sent = thirdParty(res);
+  if (sent) root.append(sent);
+  if (res.queries.length) root.append(allQueries(res));
+}
+
+const SUB_STATE = { "resolves": ["ok", "Resolves"], "no-address": ["idle", "No address"], "gone": ["idle", "No longer exists"], "dangling": ["warn", "Dangling alias"], "failed": ["bad", "Check failed"], "skipped": ["idle", "Not looked up"] };
+
+function renderSubdomains() {
+  const root = $("subdomains");
+  root.replaceChildren();
+  const res = state.subdomains;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a domain and press Run to list the hostnames that appear in public certificate logs for it."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  renderFindings(res.findings, root, ["rows", "requests"]);
+  const rows = ((res.findings[0] || {}).evidence || {}).rows || [];
+  if (rows.length) {
+    const tbody = h("tbody", {});
+    for (const r of rows) {
+      const st = SUB_STATE[r.state] || ["idle", r.state];
+      tbody.append(h("tr", { class: r.state === "dangling" ? "differs" : r.state === "failed" ? "failed" : "" },
+        h("td", {}, r.name), h("td", { class: "plain" }, h("span", { class: "pill " + st[0] }, st[1])),
+        h("td", { class: "data" }, r.error ? r.error : null,
+          (r.alias || []).length ? h("span", { class: "rec note0" }, "alias of " + r.alias.join(" → ")) : null,
+          (r.addresses || []).map(a => h("span", { class: "rec" }, a)),
+          !r.error && !(r.alias || []).length && !(r.addresses || []).length ? "–" : null),
+        h("td", { class: "plain nowrap" }, r.certs), h("td", { class: "plain nowrap" }, fmtDay(r.last_expiry))));
+    }
+    root.append(tableBox(["Name", "Now", "Points to", "Certificates", "Latest certificate ends"], tbody));
+  }
+  const sent = thirdParty(res);
+  if (sent) root.append(sent);
+  if (res.queries.length) root.append(allQueries(res));
+}
+
+const DRIFT_STATE = { match: ["ok", "Match"], differs: ["warn", "Differs"], missing: ["warn", "Missing"], uncertain: ["idle", "May differ"], unchecked: ["bad", "No answer"], skipped: ["idle", "Not compared"] };
+
+function compareZone(zone) {
+  if (state.running) return;
+  runFeature("provider", "/api/provider", { zone }, zone);
+}
+
+function renderProvider() {
+  const root = $("provider");
+  root.replaceChildren();
+  const info = { provider: "your provider", ...state.providerInfo };
+  if (!info.configured && !state.provider) {
+    root.append(h("p", { class: "empty" }, "No provider key is set. Add a Porkbun API key in the app's settings to use this tab."));
+    return;
+  }
+  const res = state.provider;
+  if (res && !res.pending && res.findings.some(f => f.evidence && f.evidence.zones)) state.providerZones = res;
+  const zonesRes = state.providerZones;
+  if (!res && !zonesRes) {
+    root.append(h("p", { class: "empty" }, "Press Run to list the domains in your " + info.provider + " account. dnsview only reads from " + info.provider + "; it cannot change anything there."));
+    return;
+  }
+  if (res) root.append(summaryLine(res));
+  const zones = zonesRes ? (zonesRes.findings.find(f => f.evidence && f.evidence.zones) || { evidence: {} }).evidence.zones || [] : [];
+  const zoneTable = () => {
+    if (!zones.length) return;
+    const tbody = h("tbody", {});
+    for (const z of zones) {
+      tbody.append(h("tr", {},
+        h("td", {}, z.name), h("td", { class: "plain" }, z.status || "–"), h("td", { class: "plain nowrap" }, fmtDay(z.expires)),
+        h("td", { class: "plain" }, z.auto_renew ? "On" : "Off"),
+        h("td", { class: "plain" }, z.api_access ? "On" : h("span", { class: "pill idle" }, "Off")),
+        h("td", { class: "act" }, h("button", { class: "mini", type: "button", disabled: state.running, onclick: () => compareZone(z.name) }, "Compare records"))));
+    }
+    root.append(h("h2", {}, "Domains at " + info.provider), tableBox(["Domain", "Status", "Expires", "Auto-renew", "API access", ""], tbody));
+  };
+  if (!res || res.pending) { zoneTable(); return; }
+  const head = (res.findings[0] || {}).evidence || {};
+  renderFindings(res.findings, root, ["rows", "zones", "requests"]);
+  if ((head.rows || []).length) {
+    const tbody = h("tbody", {});
+    for (const r of head.rows) {
+      const st = DRIFT_STATE[r.state] || ["idle", r.state];
+      const bad = r.state === "differs" || r.state === "missing";
+      tbody.append(h("tr", { class: bad ? "differs" : "" },
+        h("td", {}, r.name), h("td", {}, r.type), h("td", { class: "plain" }, h("span", { class: "pill " + st[0] }, st[1])),
+        h("td", { class: "data" }, r.provider.map(v => h("span", { class: "rec" }, v)), h("span", { class: "rec note0" }, "TTL " + r.provider_ttl + "s")),
+        h("td", { class: "data" }, r.live.length ? r.live.map(v => h("span", { class: "rec" + (bad ? " diff" : "") }, v)) : h("span", { class: "note0" }, r.note || (r.state === "missing" ? "No such record" : "–")),
+          r.live.length && r.live_ttl ? h("span", { class: "rec note0" + (r.ttl_differs ? " diff" : "") }, "TTL " + r.live_ttl + "s") : null,
+          (r.differing || []).length && r.differing.length < (head.servers || []).length ? h("span", { class: "rec note0" }, "at " + r.differing.join(", ")) : null)));
+    }
+    root.append(h("h2", {}, "Records of " + head.zone), tableBox(["Name", "Type", "Result", "At " + info.provider, "Live answer"], tbody));
+  }
+  zoneTable();
+  const sent = thirdParty(res);
+  if (sent) root.append(sent);
+  if (res.queries.length) root.append(allQueries(res));
+}
+
+// loadWorld fetches the embedded map outline from the engine once. It is a
+// file inside the app; nothing is fetched from the network.
+async function loadWorld() {
+  if (state.world) return;
+  state.world = { pending: true };
+  try {
+    const res = await fetch("/world.svg");
+    if (!res.ok) throw new Error("no map");
+    const doc = new DOMParser().parseFromString(await res.text(), "image/svg+xml");
+    const el = doc.documentElement, land = doc.getElementById("land");
+    state.world = { viewBox: el.getAttribute("viewBox"), top: Number(el.getAttribute("data-top")), scale: Number(el.getAttribute("data-scale")), d: land.getAttribute("d") };
+  } catch (e) {
+    state.world = { failed: true };
+  }
+  if (state.tab === "propagation") render();
+}
+
+const POINT_WORD = { "new": "new value", old: "older answer", error: "error or no answer" };
+
+function regionalMap(points) {
+  const w = state.world;
+  if (!w) { loadWorld(); return null; }
+  if (!w.d) return null;
+  const el = svg("svg", { class: "map", viewBox: w.viewBox, role: "img", "aria-label": "World map with a marker for each probe. The table below has the same results." });
+  el.append(svg("path", { class: "land", d: w.d }));
+  const taken = {};
+  // Errors first and new values last, so where markers overlap the ones still waiting stay visible under none.
+  const order = { error: 0, "new": 1, old: 2 };
+  for (const p of points.filter(p => p.has_pos).sort((a, b) => order[a.state] - order[b.state])) {
+    let x = (p.lon + 180) * w.scale, y = (w.top - p.lat) * w.scale;
+    const key = Math.round(x / 8) + "," + Math.round(y / 8);
+    const n = taken[key] = (taken[key] || 0) + 1;
+    x += (n - 1) * 10;
+    const f = v => Math.round(v * 10) / 10;
+    let m;
+    if (p.state === "new") m = svg("circle", { cx: f(x), cy: f(y), r: 5.5 });
+    else if (p.state === "old") m = svg("rect", { x: f(x - 4.5), y: f(y - 4.5), width: 9, height: 9, transform: "rotate(45 " + f(x) + " " + f(y) + ")" });
+    else m = svg("path", { d: "M" + f(x - 6) + " " + f(y + 5) + "L" + f(x + 6) + " " + f(y + 5) + "L" + f(x) + " " + f(y - 6) + "Z" });
+    m.setAttribute("class", "pt " + p.state);
+    m.append(svg("title", {}, p.label + ": " + POINT_WORD[p.state] + ((p.answer || []).length ? " (" + p.answer.join(", ") + ")" : "")));
+    el.append(m);
+  }
+  return el;
+}
+
+const CHART_REGIONS = ["Oceania", "Asia", "Europe", "North America", "South America", "Africa", "Public resolvers"];
+
+// progressChart draws the share of vantage points returning the new value
+// at each round: one heavy line overall and a thin one for each region.
+function progressChart(progress, intervalS) {
+  if (!progress || !progress.length) return null;
+  const W = 900, H = 250, L = 46, R = 18, T = 12, B = 30;
+  const t0 = Date.parse(progress[0].at);
+  const t1 = Math.max(Date.parse(progress[progress.length - 1].at), t0 + Math.max(60, intervalS || 300) * 1000);
+  const x = t => L + (W - L - R) * (Date.parse(t) - t0) / (t1 - t0);
+  const y = v => T + (H - T - B) * (100 - v) / 100;
+  const f = v => Math.round(v * 10) / 10;
+  const el = svg("svg", { class: "chart", viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Percentage of vantage points returning the new value at each round, overall and by region" });
+  for (const v of [0, 25, 50, 75, 100]) {
+    el.append(svg("line", { x1: L, y1: y(v), x2: W - R, y2: y(v), class: v === 0 ? "axis" : "gridline" }), svg("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end", class: "dim" }, v + "%"));
+  }
+  el.append(svg("text", { x: L, y: H - 8, class: "dim" }, fmtClock(progress[0].at)), svg("text", { x: W - R, y: H - 8, "text-anchor": "end", class: "dim" }, fmtClock(new Date(t1).toISOString())));
+  const line = (pts, cls) => {
+    if (!pts.length) return;
+    if (pts.length > 1) el.append(svg("polyline", { points: pts.map(p => f(p[0]) + "," + f(p[1])).join(" "), class: "ln " + cls }));
+    for (const p of pts) el.append(svg("circle", { cx: f(p[0]), cy: f(p[1]), r: cls === "all" ? 3.5 : 2.5, class: "dot " + cls }));
+  };
+  CHART_REGIONS.forEach((region, i) => line(progress.filter(r => r.regions && region in r.regions).map(r => [x(r.at), y(r.regions[region])]), "s" + i));
+  line(progress.filter(r => r["new"] + r.old > 0).map(r => [x(r.at), y(r.overall)]), "all");
+  return el;
+}
+
+async function loadRegional() { state.regional = await apiJSON("/api/propagation"); }
+
+// refreshRegional re-reads the regional run from the engine and redraws,
+// unless that would rebuild a field someone is typing in.
+async function refreshRegional(quiet) {
+  if (state.regionalLive) return;
+  try {
+    await loadRegional();
+  } catch (e) {
+    if (!quiet) showBanner(e.message);
+    return;
+  }
+  if (state.tab !== "propagation") return;
+  const active = document.activeElement;
+  if (active && $("propagation").contains(active) && active.tagName === "INPUT") return;
+  render();
+}
+
+async function startRegional() {
+  if (state.regionalLive) return;
+  const pick = selectedTypes();
+  const name = $("name").value.trim();
+  showBanner("");
+  state.regionalOpened = null;
+  const live = { target: name, queries: [], pending: true };
+  state.regionalLive = live;
+  render();
+  try {
+    const { run_id } = await apiJSON("/api/propagation", { method: "POST", body: JSON.stringify({ name, type: pick.all ? "A" : pick.types[0], expected: state.regionalForm.expected, regional: true }) });
+    await streamRun(run_id, (ev, data) => {
+      if (ev === "query") live.queries.push(data);
+      else if (ev === "error") throw new Error(data.error);
+    });
+  } catch (e) {
+    showBanner(e.message);
+  }
+  state.regionalLive = null;
+  state.hist.loaded = false;
+  await loadRegional().catch(() => {});
+  render();
+}
+
+async function regionalAct(action) {
+  try {
+    state.regional = await apiJSON("/api/propagation", { method: "POST", body: JSON.stringify({ action }) });
+  } catch (e) {
+    showBanner(e.message);
+  }
+  render();
+}
+
+const JOB_STATE = { running: ["idle", "Checking now"], waiting: ["idle", "Waiting for the next check"], paused: ["warn", "Paused"], done: ["ok", "Propagated"], stopped: ["idle", "Stopped"], expired: ["warn", "Stopped after 24 hours"] };
+
+function renderRegional(root) {
+  const view = state.regional, job = view && view.job, form = state.regionalForm;
+  const start = () => { if (!busy) startRegional(); };
+  const exp = h("input", { type: "text", placeholder: "The new value you expect, such as 203.0.113.10", "aria-label": "Expected new value", spellcheck: "false", autocapitalize: "off",
+    oninput: () => { form.expected = exp.value; }, onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); start(); } } });
+  exp.value = form.expected;
+  const busy = !!state.regionalLive || !!(job && job.active) || state.running;
+  const perRound = view ? view.probes.reduce((n, p) => n + p.limit, 0) : 20;
+  const every = view ? Math.max(1, Math.round(view.interval_s / 60)) : 5;
+  root.append(h("h2", {}, "Around the world"), h("div", { class: "set" },
+    h("div", { class: "formrow tight" }, exp, h("button", { class: "primary", type: "button", disabled: busy, onclick: start }, "Check by region")),
+    h("p", { class: "hint" }, "Uses the name and record type from the bar at the top. They are sent to Globalping (api.globalping.io), whose probes around the world each ask the resolver of their own network, and to Google, Quad9 and OpenDNS. All four are third parties. " +
+      "A round uses " + perRound + " probes and is repeated every " + minutes(every) + " until every vantage point returns the new value, for at most 24 hours, and only while dnsview is open. " +
+      (view && view.token ? "A Globalping token is set, which raises its hourly limit." : "Without a token Globalping allows 250 probe tests an hour, which this pace stays inside; one run goes at a time."))));
+  if (state.regionalLive) {
+    root.append(h("p", { class: "summary" }, "Running the first round for ", h("b", {}, state.regionalLive.target), ": waiting for Globalping's probes to report…"));
+    return;
+  }
+  const opened = state.regionalOpened;
+  if (job && !opened) {
+    const st = JOB_STATE[job.status] || ["idle", job.status];
+    root.append(h("div", { class: "set" },
+      h("div", { class: "formrow tight" },
+        h("span", { class: "pill " + st[0] }, st[1]), h("b", {}, job.name + " " + (job.type || "A")), h("span", { class: "path" }, "expecting " + job.expected), h("span", { class: "spacer" }),
+        job.active ? h("button", { class: "secondary", type: "button", onclick: () => regionalAct("stop") }, "Stop")
+          : h("button", { class: "secondary", type: "button", onclick: () => regionalAct("stop") }, "Clear")),
+      h("p", { class: "hint" }, "Started " + fmtTime(job.started) + ". " + job.rounds.length + (job.rounds.length === 1 ? " round" : " rounds") + " so far." +
+        (job.next_at ? " Next check at " + fmtClock(job.next_at) + "." : "") + (job.completed_at ? " Finished " + fmtTime(job.completed_at) + "." : "") + (job.message ? " " + job.message : ""))));
+  }
+  const res = opened || (job && job.latest);
+  if (!res) return;
+  if (opened) root.append(h("div", { class: "buttons" },
+    h("button", { class: "secondary", type: "button", onclick: () => { state.regionalOpened = null; render(); } }, "Close saved round"),
+    h("p", { class: "note" }, "This is a saved round for " + res.target + " from " + fmtTime(res.started) + ", opened from History.")));
+  if (!opened && job.rounds.length) res.history_id = job.rounds[job.rounds.length - 1].history_id || undefined;
+  const ev = (res.findings[0] || {}).evidence || {};
+  const points = ev.points || [], reference = ev.reference || [];
+  renderFindings(res.findings, root, ["points", "reference", "regions", "progress", "requests", "round"]);
+
+  const map = regionalMap(points);
+  if (map) {
+    root.append(h("h2", {}, "Map"), map, h("p", { class: "legend" },
+      h("span", { class: "key new" }, "● New value"), h("span", { class: "key old" }, "◆ Older answer"), h("span", { class: "key error" }, "▲ Error or no answer"),
+      h("span", {}, "One marker for each probe, placed at the probe's city. The public resolvers answer from many places at once, so they are in the table only.")));
+  }
+  if ((ev.regions || []).length) {
+    const tbody = h("tbody", {});
+    for (const r of ev.regions) {
+      tbody.append(h("tr", {}, h("td", { class: "plain" }, r.region),
+        h("td", { class: "plain" }, r.pct < 0 ? "–" : h("span", { class: "pill " + (r.pct === 100 ? "ok" : r.pct === 0 ? "warn" : "idle") }, r.pct + "%")),
+        h("td", {}, r["new"]), h("td", {}, r.old), h("td", {}, r.errors)));
+    }
+    root.append(h("h2", {}, "By region"), tableBox(["Region", "Propagated", "New value", "Older answer", "Error or no answer"], tbody));
+  }
+  if (points.length || reference.length) {
+    const tbody = h("tbody", {});
+    for (const p of [...points, ...reference]) {
+      const cls = p.state === "new" ? "ok" : p.state === "old" ? "warn" : "bad";
+      tbody.append(h("tr", { class: p.state === "error" ? "failed" : "" },
+        h("td", { class: "plain" }, p.kind === "authoritative" ? "Authoritative (reference)" : p.region), h("td", { class: "plain" }, p.label),
+        h("td", { class: "plain" }, h("span", { class: "pill " + cls }, p.state === "new" ? "New" : p.state === "old" ? "Old" : "Error")),
+        h("td", { class: "data" }, p.error ? p.error : (p.answer || []).length ? p.answer.map(a => h("span", { class: "rec" }, a)) : h("span", { class: "note0" }, p.status === "NXDOMAIN" ? "The name does not exist" : "No records of this type")),
+        h("td", { class: "nowrap" }, p.has_ttl ? p.ttl + "s" : "–")));
+    }
+    root.append(h("h2", {}, "Each vantage point"), tableBox(["Region", "Vantage point", "Result", "Answer seen", "TTL left"], tbody));
+  }
+  const chart = progressChart(ev.progress, view ? view.interval_s : 300);
+  if (chart) {
+    root.append(h("h2", {}, "Progress"),
+      h("p", { class: "legend" }, h("span", { class: "key all" }, "━ All vantage points"), CHART_REGIONS.map((r, i) => h("span", { class: "key s" + i }, "─ " + r))),
+      chart);
+  }
+  root.append(h("h2", {}, "Export this round"), exportButtons(res));
+  const sent = thirdParty(res);
+  if (sent) root.append(sent);
+  if (res.queries.length) root.append(allQueries(res));
+}
+
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
   // Every finished result can be exported. Bulk and Performance place
   // their own buttons beside their tables.
   const res = RESULT_TABS.includes(state.tab) ? state[state.tab] : null;
   if (!res || res.pending || !res.feature) return;
   const root = $(state.tab);
   if (res.opened) root.prepend(h("p", { class: "note" }, "This is a saved run from " + fmtTime(res.started) + ", opened from History. Press Run to ask again."));
-  if (state.tab !== "bulk" && state.tab !== "bench") root.append(h("h2", {}, "Export"), exportButtons(res));
+  if (!["bulk", "bench", "propagation"].includes(state.tab)) root.append(h("h2", {}, "Export"), exportButtons(res));
 }
 
 // Tabs where the Run button has nothing to run.
@@ -1736,8 +2148,8 @@ function switchTab(tab) {
   // The type picker applies to Lookup, Compare, Trace and Propagation;
   // Overview always runs the common set. The resolver picker applies to
   // Overview and Lookup.
-  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", ...NO_RUN].includes(tab);
-  $("name").disabled = !token || tab === "bulk" || tab === "bench" || NO_RUN.includes(tab);
+  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "subdomains", "registration", "provider", ...NO_RUN].includes(tab);
+  $("name").disabled = !token || tab === "bulk" || tab === "bench" || tab === "provider" || NO_RUN.includes(tab);
   const typed = ["lookup", "compare", "trace", "propagation", "dnssec"].includes(tab);
   $("type").disabled = !typed;
   $("typenum").disabled = !typed;
@@ -1748,6 +2160,7 @@ function switchTab(tab) {
   render();
   if (!token) return;
   if (tab === "watch") refreshWatch();
+  if (tab === "propagation") refreshRegional();
   if (tab === "history" && !state.hist.loaded) loadHistory();
   if (tab === "bench" && !state.benchRuns) loadBenchRuns();
   // Show the saved values afresh, unless there are edits not yet saved.
@@ -1777,6 +2190,9 @@ async function init() {
     await loadProfiles();
     await loadSettings();
     await loadWatch();
+    state.providerInfo = await apiJSON("/api/provider");
+    $("providertab").classList.toggle("hidden", !state.providerInfo.configured);
+    await loadRegional();
   } catch (e) {
     showBanner(e.message);
   }
@@ -1784,6 +2200,8 @@ async function init() {
   // Keep the Watch tab and its badge current. This asks only the local
   // engine; the engine does the checking.
   setInterval(() => { if (!document.hidden) refreshWatch(true); }, 30000);
+  // The same for a regional run: the engine re-checks, the page reads the state.
+  setInterval(() => { if (!document.hidden && state.regional && state.regional.job && state.regional.job.active) refreshRegional(true); }, 15000);
 }
 init();
 </script>

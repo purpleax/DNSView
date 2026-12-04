@@ -16,10 +16,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dnsview/checks"
 	"dnsview/engine"
+	"dnsview/external"
 	"dnsview/static"
 	"dnsview/store"
 	"dnsview/watch"
@@ -42,6 +44,16 @@ type Server struct {
 	profs   *profileStore
 	store   *store.Store
 	watch   *watch.Runner
+
+	// ext asks the third-party services; creds reads the credentials handed
+	// over at launch, which the server never stores.
+	ext   *external.Client
+	creds func() external.Credentials
+	// regional is the one regional propagation run, if any.
+	regMu          sync.Mutex
+	regional       *regionalJob
+	regionalEvery  time.Duration
+	regionalMaxAge time.Duration
 }
 
 // New returns a Server for the given engine. token is the per-launch secret
@@ -52,7 +64,13 @@ type Server struct {
 func New(eng *engine.Engine, db *store.Store, token string, port int, version string) *Server {
 	s := &Server{eng: eng, token: token, port: port, version: version, started: time.Now(), runs: newRunStore(),
 		profs: newProfileStore(db), store: db}
-	s.watch = &watch.Runner{Store: db, Engine: eng, Profiles: s.profs.all}
+	s.ext = external.New(external.Options{Log: eng.Log(), Version: version})
+	s.creds = func() external.Credentials { return external.Credentials{} }
+	s.regionalEvery, s.regionalMaxAge = checks.RegionalInterval, checks.RegionalMaxAge
+	s.watch = &watch.Runner{Store: db, Engine: eng, Profiles: s.profs.all,
+		Expiry: func(ctx context.Context, domain string) checks.WatchState {
+			return checks.ExpiryWatch(ctx, s.ext, domain)
+		}}
 	return s
 }
 
@@ -83,6 +101,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/compare", s.handleCompare)
 	mux.HandleFunc("POST /api/trace", s.handleTrace)
 	mux.HandleFunc("POST /api/propagation", s.handlePropagation)
+	mux.HandleFunc("GET /api/propagation", s.handlePropagationGet)
+	mux.HandleFunc("POST /api/registration", s.handleRegistration)
+	mux.HandleFunc("POST /api/subdomains", s.handleSubdomains)
+	mux.HandleFunc("GET /api/provider", s.handleProviderGet)
+	mux.HandleFunc("POST /api/provider", s.handleProvider)
+	mux.HandleFunc("GET /world.svg", s.handleWorldMap)
 	mux.HandleFunc("POST /api/dnssec", s.handleDNSSEC)
 	mux.HandleFunc("POST /api/health", s.handleZoneHealth)
 	mux.HandleFunc("POST /api/email", s.handleEmail)
@@ -315,10 +339,30 @@ func (s *Server) handleTrace(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handlePropagation serves the per-nameserver check and, with "regional"
+// set, starts regional propagation. An "action" acts on the regional run.
 func (s *Server) handlePropagation(w http.ResponseWriter, r *http.Request) {
-	body, ok := readQuestion(w, r)
-	if !ok {
+	var body propagationBody
+	if !readJSON(w, r, &body) {
 		return
+	}
+	if body.Action != "" {
+		s.regionalAction(w, body.Action)
+		return
+	}
+	if body.Regional {
+		s.startRegional(w, body)
+		return
+	}
+	if _, err := engine.ParseTarget(body.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Type != "" {
+		if _, err := engine.ParseType(body.Type); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
 		return checks.Propagation(ctx, s.eng, checks.PropagationRequest{Name: body.Name, Type: body.Type}, emit)

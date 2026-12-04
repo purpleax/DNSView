@@ -16,3 +16,6 @@ func PaceForTest(domains []string, gap, interval time.Duration) (restore func())
 	benchDomains, benchGap, bulkInterval = domains, gap, interval
 	return func() { benchDomains, benchGap, bulkInterval = d, g, i }
 }
+
+// NormValue is the record-value comparison form.
+var NormValue = normValue

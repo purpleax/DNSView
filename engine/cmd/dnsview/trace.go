@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 
@@ -150,7 +151,16 @@ func serialOf(q engine.Query) string {
 	return "-"
 }
 
-func propagation(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+func propagation(in []string, stdin *os.File, stdout, stderr io.Writer, opts engine.Options) int {
+	for _, arg := range in {
+		if arg == "--regional" {
+			a, err := parseArgs(in, map[string]string{"-t": "type", "--type": "type", "--expect": "expect"}, "--json", "--regional")
+			if err != nil {
+				return usageError(stderr, err)
+			}
+			return regional(a, stdin, stdout, stderr, opts)
+		}
+	}
 	name, typ, asJSON, err := questionArgs(in, "propagation")
 	if err != nil {
 		return usageError(stderr, err)

@@ -213,7 +213,11 @@ func watchCmd(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 		return 1
 	}
 	defer db.Close()
-	runner := &watch.Runner{Store: db, Engine: engine.New(opts), Profiles: func() []engine.Profile { return savedProfiles(db) }}
+	eng := engine.New(opts)
+	runner := &watch.Runner{Store: db, Engine: eng, Profiles: func() []engine.Profile { return savedProfiles(db) },
+		Expiry: func(ctx context.Context, domain string) checks.WatchState {
+			return checks.ExpiryWatch(ctx, newExternal(eng.Log()), domain)
+		}}
 	fail := func(err error) int {
 		if errors.Is(err, store.ErrNotFound) {
 			err = errors.New("there is no watched name with that ID")

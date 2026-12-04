@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"dnsview/checks"
 	"dnsview/engine"
 	"dnsview/internal/testdns"
 	"dnsview/store"
@@ -258,5 +259,58 @@ func TestCheckOfMissingResolverOrEntry(t *testing.T) {
 	}
 	if seen := f.dns.Seen(); len(seen) != 0 {
 		t.Errorf("queries were sent: %v", seen)
+	}
+}
+
+func TestExpiryIsWatchedDaily(t *testing.T) {
+	f := setup(t)
+	expires := "expires 2027-08-13"
+	asked := 0
+	f.runner.Expiry = func(_ context.Context, domain string) checks.WatchState {
+		asked++
+		if domain != "example.co.uk" {
+			t.Errorf("asked about %q", domain)
+		}
+		return checks.WatchState{Status: "REGISTERED", Values: []string{expires}}
+	}
+	// The registrable domain is what is saved, whatever host was entered.
+	w, err := f.runner.Add("www.Example.co.uk", "expiry", "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Name != "example.co.uk" || w.Type != watch.TypeExpiry || w.Source != watch.SourceRegistry {
+		t.Fatalf("saved as %+v", w)
+	}
+	if _, err := f.runner.Add("192.0.2.1", "EXPIRY", ""); err == nil {
+		t.Error("an IP address was accepted for an expiry watch")
+	}
+
+	// The first check sets the baseline; nothing was sent to a resolver.
+	if _, err := f.runner.CheckDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 || len(f.dns.Seen()) != 0 {
+		t.Fatalf("asked %d times, DNS saw %v", asked, f.dns.Seen())
+	}
+	// It is not due again on the watch interval, only after a day.
+	f.advance(23 * time.Hour)
+	if due, _ := f.runner.Due(); len(due) != 0 {
+		t.Errorf("due after 23 hours: %+v", due)
+	}
+	f.advance(2 * time.Hour)
+	expires = "expires 2028-08-13" // renewed
+	changes, err := f.runner.CheckDue(context.Background())
+	if err != nil || len(changes) != 1 {
+		t.Fatalf("changes %v, err %v", changes, err)
+	}
+	if c := changes[0]; c.Type != watch.TypeExpiry || c.Before[0] != "expires 2027-08-13" || c.After[0] != "expires 2028-08-13" {
+		t.Errorf("change: %+v", c)
+	}
+
+	// With no registry client the entry reports an error and keeps its value.
+	f.runner.Expiry = nil
+	got, ch, err := f.runner.Check(context.Background(), w.ID)
+	if err != nil || ch != nil || got.Error == "" || got.Values[0] != "expires 2028-08-13" {
+		t.Errorf("entry %+v, change %v, err %v", got, ch, err)
 	}
 }
