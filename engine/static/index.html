@@ -176,6 +176,13 @@ svg.chart .whisk { stroke: var(--text); stroke-width: 1; opacity: .55; } svg.cha
 svg.map { display: block; width: 100%; height: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; }
 svg.map .land { fill: var(--idle-bg); stroke: var(--line); stroke-width: .6; }
 svg.map .pt { stroke: var(--panel); stroke-width: 1.5; }
+svg.map .hit { fill: transparent; cursor: pointer; outline: none; }
+svg.map g:hover .pt, svg.map g:focus-within .pt { stroke: var(--text); stroke-width: 2; }
+.mapwrap { position: relative; }
+.maptip { position: absolute; z-index: 5; max-width: 300px; pointer-events: none; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+.maptip b { display: block; font-size: 13.5px; }
+.maptip span { display: block; overflow-wrap: anywhere; }
+.maptip .muted { color: var(--muted); }
 svg.map .pt.new { fill: var(--ok); } svg.map .pt.old { fill: var(--warn); } svg.map .pt.error { fill: var(--bad); }
 .key { white-space: nowrap; font-weight: 600; }
 .key.new { color: var(--ok); } .key.old { color: var(--warn); } .key.error { color: var(--bad); } .key.all { color: var(--text); }
@@ -1956,12 +1963,48 @@ async function loadWorld() {
 
 const POINT_WORD = { "new": "new value", old: "older answer", error: "error or no answer" };
 
+// placeName turns a probe's city and country code into "Sydney, Australia".
+const COUNTRY = (() => { try { return new Intl.DisplayNames(undefined, { type: "region" }); } catch (e) { return null; } })();
+function placeName(p) {
+  let country = p.country || "";
+  try { if (COUNTRY && /^[A-Z]{2}$/.test(country)) country = COUNTRY.of(country) || country; } catch (e) {}
+  // A city state is named once: "Singapore", not "Singapore, Singapore".
+  return [p.city, country].filter((v, i, all) => v && all.indexOf(v) === i).join(", ") || p.label || "Probe";
+}
+
+// tipLines is what the map shows for one probe: where it is, whose network
+// and resolver it used, and what it got.
+function tipLines(p) {
+  const lines = [h("b", {}, placeName(p))];
+  if (p.network) lines.push(h("span", {}, "Network: " + p.network));
+  if (p.resolver) lines.push(h("span", { class: "muted" }, p.resolver === "private" ? "Asked the resolver of its own network" : "Asked the resolver " + p.resolver));
+  const word = POINT_WORD[p.state] || "";
+  lines.push(h("span", {}, word.charAt(0).toUpperCase() + word.slice(1) + (p.error ? ": " + p.error : (p.answer || []).length ? ": " + p.answer.join(", ") : "")));
+  if (p.has_ttl && p.state !== "error") lines.push(h("span", { class: "muted" }, "Cached for another " + p.ttl + " s"));
+  return lines;
+}
+
 function regionalMap(points) {
   const w = state.world;
   if (!w) { loadWorld(); return null; }
   if (!w.d) return null;
-  const el = svg("svg", { class: "map", viewBox: w.viewBox, role: "img", "aria-label": "World map with a marker for each probe. The table below has the same results." });
+  const el = svg("svg", { class: "map", viewBox: w.viewBox, role: "group", "aria-label": "World map with a marker for each probe. Point at a marker to see where it is. The table below has the same results." });
   el.append(svg("path", { class: "land", d: w.d }));
+  const wrap = h("div", { class: "mapwrap" }, el);
+  const tip = h("div", { class: "maptip hidden", role: "status" });
+  wrap.append(tip);
+  // The label sits beside the pointer, or beside the marker for the keyboard, and stays inside the map.
+  const show = (p, at) => {
+    tip.replaceChildren(...tipLines(p));
+    tip.classList.remove("hidden");
+    const box = wrap.getBoundingClientRect();
+    let left = at.x - box.left + 14, top = at.y - box.top + 14;
+    if (left + tip.offsetWidth > box.width - 4) left = at.x - box.left - tip.offsetWidth - 14;
+    if (top + tip.offsetHeight > box.height - 4) top = at.y - box.top - tip.offsetHeight - 14;
+    tip.style.left = Math.max(4, left) + "px";
+    tip.style.top = Math.max(4, top) + "px";
+  };
+  const hide = () => tip.classList.add("hidden");
   const taken = {};
   // Errors first and new values last, so where markers overlap the ones still waiting stay visible under none.
   const order = { error: 0, "new": 1, old: 2 };
@@ -1976,10 +2019,17 @@ function regionalMap(points) {
     else if (p.state === "old") m = svg("rect", { x: f(x - 4.5), y: f(y - 4.5), width: 9, height: 9, transform: "rotate(45 " + f(x) + " " + f(y) + ")" });
     else m = svg("path", { d: "M" + f(x - 6) + " " + f(y + 5) + "L" + f(x + 6) + " " + f(y + 5) + "L" + f(x) + " " + f(y - 6) + "Z" });
     m.setAttribute("class", "pt " + p.state);
-    m.append(svg("title", {}, p.label + ": " + POINT_WORD[p.state] + ((p.answer || []).length ? " (" + p.answer.join(", ") + ")" : "")));
-    el.append(m);
+    // A wider invisible target, so a small marker is easy to point at.
+    const hit = svg("circle", { class: "hit", cx: f(x), cy: f(y), r: 11, tabindex: "0", role: "img",
+      "aria-label": placeName(p) + (p.network ? ", " + p.network : "") + ": " + POINT_WORD[p.state] + ((p.answer || []).length ? " (" + p.answer.join(", ") + ")" : "") });
+    hit.addEventListener("mouseenter", e => show(p, { x: e.clientX, y: e.clientY }));
+    hit.addEventListener("mousemove", e => show(p, { x: e.clientX, y: e.clientY }));
+    hit.addEventListener("mouseleave", hide);
+    hit.addEventListener("focus", () => { const r = hit.getBoundingClientRect(); show(p, { x: r.right - 8, y: r.bottom - 8 }); });
+    hit.addEventListener("blur", hide);
+    el.append(svg("g", {}, m, hit));
   }
-  return el;
+  return wrap;
 }
 
 const CHART_REGIONS = ["Oceania", "Asia", "Europe", "North America", "South America", "Africa", "Public resolvers"];
@@ -2133,7 +2183,7 @@ function renderRegional(root) {
   if (map) {
     root.append(h("h2", {}, "Map"), map, h("p", { class: "legend" },
       h("span", { class: "key new" }, "● New value"), h("span", { class: "key old" }, "◆ Older answer"), h("span", { class: "key error" }, "▲ Error or no answer"),
-      h("span", {}, "One marker for each probe, placed at the probe's city. The public resolvers answer from many places at once, so they are in the table only.")));
+      h("span", {}, "One marker for each probe, placed at the probe's city. Point at a marker to see where it is and what it returned. The public resolvers answer from many places at once, so they are in the table only.")));
   }
   if ((ev.regions || []).length) {
     const tbody = h("tbody", {});
