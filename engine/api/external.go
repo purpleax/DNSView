@@ -82,6 +82,26 @@ func (s *Server) handleVendors(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleCutover(w http.ResponseWriter, r *http.Request) {
+	var req checks.CutoverRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := checks.ValidateCutover(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Cutover(ctx, s.eng, req, emit)
+	})
+}
+
+// handleServices lists the CDNs and hosting services built into dnsview,
+// for the provider picker. Nothing is looked up.
+func (s *Server) handleServices(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"services": checks.Services()})
+}
+
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	var req checks.ReportRequest
 	if !readJSON(w, r, &req) {

@@ -129,6 +129,13 @@ The regional view is a sample, not a census: each probe reports what one network
 - Every tab opens with a short description, in plain words, of what it is for
 - Multi-CDN and steering: when a service is named, the name's own nameservers are asked five more times, following the aliases at each zone's nameservers, to see whether the answers move between CDNs or pass through a traffic manager
 - Vendors: names the companies a domain's NS, MX and TXT records point to (DNS host, mail provider, services in its SPF record, services it has proved ownership to), from built-in lists. TXT records are shown in full
+- Cutover readiness: for a hostname about to be pointed at a new CDN or host, checks four things through the system resolver and the name's own nameservers, and changes nothing. No request goes to another service
+  - TTL: the TTL its own nameservers publish for the record, which is how long a cutover or a rollback takes to reach everyone; 300 seconds or less passes
+  - Alias: whether the name is the top of its zone, where a CNAME is not allowed, and what its DNS host offers there (ALIAS, ANAME or CNAME flattening) from a built-in list; below the top, whether MX or TXT records at the same name would be displaced by a CNAME
+  - CAA: the closest CAA records at or above the name, compared with the certificate authorities the new provider uses, from a built-in list; with no provider known, the authorities allowed are listed
+  - Certificate ahead of time: whether an `_acme-challenge` record exists and which provider it hands the proof to
+  - The new provider is optional: it is picked from the built-in list of CDNs and hosting services, or worked out from the target hostname the provider gave, which is also checked to lead to an address. No provider is treated specially
+  - The built-in lists of certificate authorities and of DNS hosts' apex features are written from public documentation and can fall behind; findings that rest on them say so
 - Discovery report: runs the hosting, vendor, email, DNSSEC and health checks for a domain and gathers their headlines under sections, exportable as Markdown. The CDN map (crt.sh), registration (the registry) and network-owner lookup (Team Cymru) are each included only when ticked; all three are ticked by default in the page and off on the command line
 - Overview opens with a card for each area giving its headline: hosting (from the aliases only), email, DNS provider (named from the nameservers with a built-in list) and DNSSEC run with the lookup; registration, subdomains and the network-owner check wait for a button on their card, because they contact a third party
 - EDNS Client Subnet testing: send a chosen source subnet to see how answers change by region
@@ -320,7 +327,8 @@ UI and menu bar to engine:
 
 - Every request carries `Authorization: Bearer <token>`; the shell injects the token into the web view at load, and the menu bar code uses it directly
 - `GET /api/health` returns version and uptime
-- `POST /api/<feature>` starts a run for each feature: `lookup`, `compare`, `trace`, `propagation`, `dnssec`, `health`, `email`, `edge`, `bulk`, `bench`, `subdomains`, `registration`, `provider`
+- `POST /api/<feature>` starts a run for each feature: `lookup`, `compare`, `trace`, `propagation`, `dnssec`, `health`, `email`, `edge`, `bulk`, `bench`, `subdomains`, `registration`, `provider`, `cutover`
+- `GET /api/services` returns the built-in list of CDNs and hosting services, for the provider picker; it looks nothing up
 - Long runs return a run ID at once and stream results from `GET /api/runs/<id>/events` as server-sent events
 - `GET` and `POST` on `/api/profiles`, `/api/watch`, `/api/history` and `/api/settings` manage stored data
 - `GET /api/system` returns the This Mac view; `GET /api/log` returns the request log

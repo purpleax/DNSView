@@ -34,6 +34,7 @@ Usage:
   dnsview subdomains <domain>           names seen in certificate transparency logs
   dnsview vendors <domain>              companies its DNS, mail and TXT records point to
   dnsview report <domain> [flags]       discovery report: hosting, vendors, email, DNS
+  dnsview cutover <name> [flags]        is a hostname ready to move to a new CDN or host
   dnsview provider [domain]             your zones at Porkbun; records against live answers
   dnsview watch [command]               the watch list: list, add, remove, check, log
   dnsview history [text]                runs saved by the app; show <id>, clear
@@ -79,6 +80,12 @@ Bulk flags:
       --csv           print the table as CSV
       --json          print the same JSON the API returns
   At most 500 names and 20 questions a second.
+
+Cutover flags:
+      --to PROVIDER   the CDN or host it is moving to, by its name on the built-in list
+      --target HOST   the hostname the new provider says to point it at
+      --json          print the same JSON the API returns
+  Both are optional. With neither, the certificate checks report what is published.
 
 Report flags:
       --subdomains    add the CDN map; asks crt.sh, a third party
@@ -180,6 +187,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return subdomains(args[1:], stdout, stderr, engine.Options{})
 	case "vendors":
 		return vendors(args[1:], stdout, stderr, engine.Options{})
+	case "cutover":
+		return cutover(args[1:], stdout, stderr, engine.Options{})
 	case "report":
 		return report(args[1:], stdout, stderr, engine.Options{})
 	case "provider":

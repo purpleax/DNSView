@@ -134,6 +134,37 @@ func vendors(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 	return worst(res)
 }
 
+// cutover prints the cutover readiness check for a hostname.
+func cutover(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+	a, err := parseArgs(in, map[string]string{"--to": "to", "--target": "target"}, "--json")
+	if err == nil && len(a.names) != 1 {
+		err = fmt.Errorf("give exactly one hostname")
+	}
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	last := func(key string) string {
+		if v := a.values[key]; len(v) > 0 {
+			return v[len(v)-1]
+		}
+		return ""
+	}
+	req := checks.CutoverRequest{Name: a.names[0], Provider: last("to"), Target: last("target")}
+	if err := checks.ValidateCutover(req); err != nil {
+		return usageError(stderr, err)
+	}
+	res, err := checks.Cutover(context.Background(), engine.New(opts), req, nil)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if a.bools["--json"] {
+		printJSON(stdout, res)
+		return worst(res)
+	}
+	printFindings(stdout, res.Findings)
+	return worst(res)
+}
+
 // report prints a discovery report. The parts that contact a third party
 // are left out unless asked for.
 func report(in []string, stdout, stderr io.Writer, opts engine.Options) int {

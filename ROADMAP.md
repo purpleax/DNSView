@@ -2,20 +2,11 @@
 
 Ideas for future versions of dnsview. Nothing below is built yet, and nothing is promised or dated. The list was written on 5 December 2026 for anyone finding out how a domain's sites are set up, or moving a hostname from one CDN or host to another. No feature is tied to one provider: each works from the built-in list of CDNs and hosting services, or from a target the user enters.
 
-The suggested next item is the cutover readiness check.
+The suggested next item is the before and after snapshot.
 
-Built since this list was written: all four customer discovery items. The whole-estate CDN map is in Subdomains & CDN map, the vendor footprint is in Vendors, multi-CDN and steering detection is in CDN & Hosting, and the discovery report is its own section. The report exports as Markdown; a PDF export is not built.
+Built since this list was written: all four customer discovery items. The whole-estate CDN map is in Subdomains & CDN map, the vendor footprint is in Vendors, multi-CDN and steering detection is in CDN & Hosting, and the discovery report is its own section. The report exports as Markdown; a PDF export is not built. The cutover readiness check is built too, as its own section under Change and cutover.
 
 ## Proof of concept and cutover (DNS only)
-
-### Cutover readiness check
-
-For a hostname about to move to a new CDN or host, which the user picks from the built-in list or gives as a target hostname, check:
-
-- whether its TTL is low enough to cut over and roll back quickly
-- whether it is an apex name, which cannot hold a CNAME, and whether its DNS provider offers ALIAS or ANAME records
-- whether its CAA records would stop the certificate authorities the new provider uses from issuing a certificate, for the providers whose authorities dnsview knows; otherwise the CAA records are shown with the authorities they allow
-- whether an `_acme-challenge` record exists and where it points, since most providers ask for one to issue a certificate before the cutover
 
 ### Before and after snapshot
 
