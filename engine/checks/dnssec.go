@@ -147,6 +147,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Title:    fmt.Sprintf("Could not reach the nameservers for %s", bare(target.Name)),
 			Explanation: fmt.Sprintf("Following the delegations from the root stopped at %s, so there is nothing to validate: %s. Run a trace for the full path.",
 				zoneLabel(last.Zone), last.Why),
+			Plain:    fmt.Sprintf("The servers that hold the records for %s could not be reached, so its protection against forged answers could not be checked. Ask whoever runs the domain's DNS to look at it.", bare(target.Name)),
 			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why, EvSources: walkSources(d, c.qs)},
 		})
 		return finish()
@@ -178,6 +179,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Title:    fmt.Sprintf("%s is signed and validates from the root", question),
 			Explanation: fmt.Sprintf("Every link holds: %s. Each zone's keys match the DS record its parent publishes, and %s",
 				strings.Join(zones, " → "), answerNote),
+			Plain:    fmt.Sprintf("Answers for %s are signed (DNSSEC), so they cannot be tampered with on the way to a visitor. Every signature was checked and is valid.", bare(target.Name)),
 			Evidence: ev,
 		})
 	case chainUnsigned:
@@ -187,6 +189,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Title:    fmt.Sprintf("%s is not signed with DNSSEC", zoneLabel(r.unsignedAt)),
 			Explanation: fmt.Sprintf("The parent zone has no DS record for %s, so resolvers do not validate answers from it. That is common and not a fault: lookups work, they are just not protected against forged answers.",
 				zoneLabel(r.unsignedAt)),
+			Plain:    fmt.Sprintf("Answers for %s are not signed, so nothing proves they were not altered on the way. That is common and nothing is broken; signing (DNSSEC) is an optional extra protection that the domain's DNS host can switch on.", bare(target.Name)),
 			Evidence: ev,
 		})
 	default:
@@ -195,6 +198,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Severity:    SevError,
 			Title:       "DNSSEC validation fails: " + r.brokenTitle,
 			Explanation: r.brokenDetail + " Resolvers that validate, such as Google, Quad9 and Cloudflare, answer SERVFAIL for this name until the link is fixed; resolvers that do not validate still answer.",
+			Plain:       fmt.Sprintf("The signing that protects %s against forged answers is broken. Many internet providers will refuse to load the site or deliver its email until the domain's DNS host repairs it.", bare(target.Name)),
 			Evidence:    ev,
 		})
 	}
@@ -208,6 +212,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Title:    fmt.Sprintf("A signature expires on %s", stamp(s.when)),
 			Explanation: fmt.Sprintf("The signature over %s runs out in %s. Signatures are normally renewed well before that; if this one is not, validation starts failing at that moment.",
 				s.what, roughly(s.when.Sub(r.now))),
+			Plain: fmt.Sprintf("One of the signatures that protects the domain runs out in %s, on %s. They are normally renewed automatically; if this one is not, the domain stops working for many visitors, so check with the DNS host.", roughly(s.when.Sub(r.now)), stamp(s.when)),
 			Evidence: map[string]any{"expires": stamp(s.when), "signature_over": s.what, "others_expiring_soon": len(r.soon) - 1,
 				EvSources: []engine.Source{s.from, srcNote("time left", "the expiry time in the RRSIG record over "+s.what, "worked out by dnsview from this Mac's clock",
 					"expires "+stamp(s.when), "checked "+stamp(r.now))}},
@@ -227,6 +232,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Severity:    SevWarn,
 			Title:       "An outdated signing algorithm is in use",
 			Explanation: strings.Join(parts, "; ") + ". Algorithms based on SHA-1 are being retired and some validators already treat zones signed with them as unsigned. Move to ECDSA P-256 (13) or RSA/SHA-256 (8).",
+			Plain:       "The domain is signed with an old method that is being retired, and some services already ignore it. Ask the DNS host to move to a current one.",
 			Evidence:    map[string]any{"zones": r.weak, EvSources: weakSrc},
 		})
 	}
@@ -557,6 +563,7 @@ func (r *dnssecRun) unsigned(l *zoneLink, m *dns.Msg, zone string, parentSide, z
 				Title:    fmt.Sprintf("DNSSEC keys are published for %s, but nothing points at them", zoneLabel(zone)),
 				Explanation: fmt.Sprintf("The zone has DNSKEY records, so it is signed at the DNS host, but its parent has no DS record for it. Until the DS record is added at the registrar, resolvers treat %s as unsigned.",
 					zoneLabel(zone)),
+				Plain:    fmt.Sprintf("Signing has been set up for %s at its DNS host but not finished: the company the domain is registered with has not been given the signing keys, so the protection is not yet in effect.", zoneLabel(zone)),
 				Evidence: map[string]any{"keys": l.Keys, EvSources: noDSSources(l, keySrc)},
 			})
 		}
@@ -731,6 +738,7 @@ func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question
 					Severity:    SevInfo,
 					Title:       fmt.Sprintf("%s is an alias for %s", bare(name), target),
 					Explanation: "The alias record itself validates. The name it points at has its own chain of trust; run the DNSSEC check on it to validate the final answer.",
+					Plain:       fmt.Sprintf("%s hands visitors on to %s. The hand-over is signed and valid; the name it points at is protected separately.", bare(name), target),
 					Evidence:    map[string]any{"cname": target, EvSources: []engine.Source{ansSrc}},
 				})
 			}
@@ -762,6 +770,7 @@ func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question
 		Severity:    SevInfo,
 		Title:       fmt.Sprintf("%s %s, and that answer is signed", bare(name), kind),
 		Explanation: "The zone's signed NSEC or NSEC3 records and their signatures validate. dnsview checks those signatures; it does not re-derive the full proof of which names the records cover.",
+		Plain:       fmt.Sprintf("%s %s, and that answer is signed too, so nobody can fake it.", bare(name), kind),
 		Evidence:    map[string]any{"rcode": q.Rcode, EvSources: []engine.Source{ansSrc}},
 	})
 	return chainSecure, "the answer that there are no such records is signed."

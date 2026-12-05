@@ -116,6 +116,25 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
 .finding p { margin: 0; color: var(--muted); }
 .finding details { margin-top: 6px; } .finding summary { cursor: pointer; color: var(--accent); font-size: 12.5px; }
 .finding pre { margin: 6px 0 0; padding: 8px 10px; background: var(--code); border-radius: 6px; font: 12px/1.45 var(--mono); overflow-x: auto; }
+.rcard { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 4px 14px; margin-bottom: 12px; }
+.rsum { display: flex; gap: 18px; align-items: center; padding: 14px; flex-wrap: wrap; } .rsum > div { flex: 1 1 260px; } .rsum p { margin: 4px 0; }
+.rtitle { font-size: 17px; font-weight: 600; }
+svg.ring { width: 92px; height: 92px; flex: 0 0 auto; } svg.ring circle { fill: none; stroke-width: 9; } svg.ring .track { stroke: var(--line); }
+svg.ring .ok { stroke: var(--ok); } svg.ring .warn { stroke: var(--warn); } svg.ring .bad { stroke: var(--bad); }
+svg.ring text { fill: var(--text); } svg.ring .big { font-size: 20px; font-weight: 600; } svg.ring .small { font-size: 10.5px; fill: var(--muted); }
+.rgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 12px; } .rgrid .rcard { margin: 0; padding: 12px 14px; }
+.rfact { background: var(--row); border-radius: 8px; padding: 10px 12px; } .rbig { font-size: 16px; font-weight: 600; margin: 2px 0 6px; overflow-wrap: anywhere; } .rbig.bad { color: var(--bad); }
+.rfact .rbig { margin-bottom: 0; }
+.rline { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--line); } .rline:first-child, summary + .rline { border-top: 0; }
+.rtext { flex: 1 1 auto; min-width: 0; } .rtags { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.sdot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; margin-top: 6px; display: inline-block; background: var(--idle); } .sdot.big { width: 12px; height: 12px; margin-top: 0; }
+.sdot.ok { background: var(--ok); } .sdot.warn { background: var(--warn); } .sdot.bad { background: var(--bad); }
+.evlink { font-size: 12px; white-space: nowrap; flex: 0 0 auto; }
+.rhead { display: flex; gap: 8px; align-items: center; } .rfactline { display: flex; gap: 8px; font-size: 13px; padding: 2px 0; } .rcount { margin-top: 8px; }
+details.rall, .revi details { padding: 8px 14px; } .revi { padding: 0; } .revi details { border-top: 1px solid var(--line); } .revi details:first-child { border-top: 0; }
+details.rall > summary, .revi summary, details.reportparts > summary { cursor: pointer; } .revi summary .sdot { margin-right: 8px; } .revi details > div { margin-top: 10px; }
+h3.rsub { font-size: 13px; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
+details.reportparts .formrow.tight:first-of-type { margin-top: 10px; }
 .set { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
 .set .chips { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .set label { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
@@ -367,7 +386,7 @@ const state = {
   watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
   hist: { items: [], total: 0, q: "", feature: "", more: false, confirm: false, loaded: false },
   benchRuns: null,
-  registration: null, subdomains: null, vendors: null, report: null, cutover: null, web: null, hosts: null, hostsNew: "", snapshot: null, snaps: null, snapsFor: 0, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true, web: false }, subOwner: true, subFilter: "",
+  registration: null, subdomains: null, vendors: null, report: null, cutover: null, web: null, hosts: null, hostsNew: "", snapshot: null, snaps: null, snapsFor: 0, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true, web: true }, subOwner: true, subFilter: "",
   provider: null, providerZones: null, providerInfo: { configured: false },
   regional: null, regionalLive: null, regionalOpened: null, regionalForm: { expected: "", movedProvider: "", movedTo: "" }, world: null,
 };
@@ -451,7 +470,7 @@ function updateHint() {
   else if (state.tab === "hosts") text = "Compare hosts connects to the website itself: 3 requests to the host its DNS points at and 3 to the new host you enter, asking for the same address. Only the response headers and the certificate are read, and no redirect is followed.";
   else if (state.tab === "snapshot") text = "A snapshot asks the name's own nameservers for each common record type, so no cache is in between. It is saved on this Mac with the rest of your history. Nothing goes to another service.";
   else if (state.tab === "vendors") text = "Vendors looks up the domain's NS, MX and TXT records through the system resolver, and nothing else. The companies are recognised from a list built into dnsview.";
-  else if (state.tab === "report") text = "The report runs the hosting, vendor, email, DNSSEC and health checks through the system resolver and the domain's nameservers. The website box, if ticked, connects to the site itself. The three boxes ticked below add crt.sh, the domain's registry and Team Cymru, which are third parties.";
+  else if (state.tab === "report") text = "The report runs the hosting, vendor, email, DNSSEC and health checks through the system resolver and the domain's nameservers. Unless unticked below, it also connects to the website itself and asks crt.sh, the domain's registry and Team Cymru, which are third parties.";
   else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
   else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run, and up to three more times if crt.sh answers that it is busy. Each name found is then looked up through the system resolver, and one address from each network is sent to Team Cymru, a third party, unless you untick the box. Nothing is sent until you press Run.";
   else if (state.tab === "provider") text = "Provider reads your domains and records from Porkbun (api.porkbun.com), a third party, with the key from the Keychain, then asks each zone's own nameservers. It only reads. The name field above is not used.";
@@ -2290,6 +2309,44 @@ function renderHosts() {
   renderFindings(res.findings.slice(1), root, ["cert", "header_diffs", "current_ms", "new_ms"]);
 }
 
+// The areas of a report's "whole picture", each drawn from one or more of
+// the engine's sections.
+const REPORT_AREAS = [
+  { name: "Website", sections: ["Hosting", "Website"] },
+  { name: "Email", sections: ["Email"] },
+  { name: "DNS", sections: ["DNS"] },
+  { name: "Subdomains", sections: ["Subdomains"] },
+  { name: "Services in use", sections: ["Services in use"] },
+  { name: "Registration", sections: ["Registration"] },
+];
+const SEV_RANK = { error: 0, warn: 1, ok: 2, info: 3 };
+const SEV_DOT = { error: "bad", warn: "warn", ok: "ok", info: "idle" };
+
+function svgEl(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  el.append(...kids.filter(Boolean));
+  return el;
+}
+
+// reportRing draws how many findings were fine, worth a look and urgent.
+function reportRing(o) {
+  const total = o.fine + o.look + o.urgent, r = 38, round = 2 * Math.PI * r;
+  const svg = svgEl("svg", { class: "ring", viewBox: "0 0 92 92", role: "img", "aria-label": o.fine + " of " + total + " checks fine" },
+    svgEl("circle", { class: "track", cx: 46, cy: 46, r }));
+  let at = 0;
+  for (const [n, cls] of [[o.fine, "ok"], [o.look, "warn"], [o.urgent, "bad"]]) {
+    if (!n || !total) continue;
+    const len = round * n / total;
+    svg.append(svgEl("circle", { class: cls, cx: 46, cy: 46, r, "stroke-dasharray": len + " " + round, "stroke-dashoffset": -at, transform: "rotate(-90 46 46)" }));
+    at += len;
+  }
+  const big = svgEl("text", { class: "big", x: 46, y: 45, "text-anchor": "middle" }); big.textContent = String(o.fine);
+  const small = svgEl("text", { class: "small", x: 46, y: 60, "text-anchor": "middle" }); small.textContent = "of " + total + " fine";
+  svg.append(big, small);
+  return svg;
+}
+
 function renderReport() {
   const root = $("report");
   root.replaceChildren();
@@ -2299,43 +2356,135 @@ function renderReport() {
     box.checked = parts[key];
     return h("div", { class: "formrow tight" }, h("label", {}, box, text));
   };
-  root.append(h("div", { class: "set" },
-    tick("subdomains", "Include the CDN map of its subdomains. This sends the domain to crt.sh, a third party."),
-    tick("registration", "Include its registrar and expiry date. This asks the domain's registry, a third party."),
-    tick("owner", "Place hosts by their network as well as their aliases. This sends addresses to Team Cymru, a third party."),
-    tick("web", "Include the response headers and certificate of the domain and its www name. This connects to the website itself."),
-    h("p", { class: "hint" }, "Untick a box to leave that part out and send nothing to that service. With the CDN map, a report can take a minute.")));
+  const choices = h("details", { class: "set reportparts" }, h("summary", {}, "A complete check contacts four outside parties. Choose what to leave out"),
+    tick("subdomains", "Its subdomains. This sends the domain to crt.sh, a third party."),
+    tick("registration", "Its registrar and expiry date. This asks the domain's registry, a third party."),
+    tick("owner", "The networks its hosts are in. This sends addresses to Team Cymru, a third party."),
+    tick("web", "The website's response headers and certificate. This connects to the website itself."),
+    h("p", { class: "hint" }, "Every box is ticked to begin with. Untick one to leave that part out and send nothing there. A complete report can take a minute."));
+  choices.open = !Object.values(parts).every(Boolean);
+  root.append(choices);
   const res = state.report;
   if (!res) {
-    root.append(h("p", { class: "empty" }, "Enter a domain, such as example.com, and press Run to build its report."));
+    root.append(h("p", { class: "empty" }, "Enter a domain, such as example.com, and press Run for a complete report on it."));
     return;
   }
-  root.append(summaryLine(res));
-  if (res.pending) return;
-  const sections = [];
-  for (const f of res.findings) {
-    const name = (f.evidence && f.evidence.section) || "Other";
-    let sec = sections.find(x => x.name === name);
-    if (!sec) sections.push(sec = { name, findings: [] });
-    sec.findings.push(f);
+  if (res.pending) { root.append(summaryLine(res)); return; }
+  const head = res.findings.find(f => f.evidence && f.evidence.overview);
+  if (!head) {
+    // A report saved by an older version: show it as a plain list.
+    root.append(summaryLine(res));
+    renderFindings(res.findings, root, ["rows", "requests", "samples", "vendors"]);
+    return;
   }
-  for (const sec of sections) {
-    root.append(h("h2", {}, sec.name));
-    const box = h("div", { class: "reportsec" });
-    renderFindings(sec.findings, box, ["rows", "requests", "section", "samples", "vendors"]);
-    for (const t of box.querySelectorAll(".tally")) t.remove();
-    root.append(box);
-    const rows = sec.findings.map(f => f.evidence && f.evidence.rows).find(Boolean);
-    const live = (rows || []).filter(r => r.state === "resolves");
-    if (live.length) {
+  const o = head.evidence.overview;
+  const body = res.findings.filter(f => f !== head);
+  const sec = f => (f.evidence && f.evidence.section) || "Other";
+  const plain = f => f.plain || f.title;
+  // A tile has room for one sentence of each finding.
+  const brief = f => { const t = plain(f), end = t.search(/[.:] /); return end > 0 ? t.slice(0, end) + "." : t; };
+  // Evidence is numbered in the order it is listed at the end.
+  const order = [], groups = [];
+  for (const name of ["Security", ...REPORT_AREAS.flatMap(a => a.sections), "About this report", "Other"]) {
+    const list = body.filter(f => sec(f) === name || (name === "Other" && !order.includes(f)));
+    if (list.length) { groups.push({ name, list }); order.push(...list); }
+  }
+  const num = f => order.indexOf(f) + 1;
+  const boxes = new Map();
+  const link = f => h("button", { class: "link evlink", type: "button", onclick: () => {
+    const d = boxes.get(f);
+    if (d) { d.open = true; d.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  } }, "Evidence " + num(f));
+  const dot = f => h("span", { class: "sdot " + (SEV_DOT[f.severity] || "idle") });
+  const line = f => h("div", { class: "rline" }, dot(f), h("div", { class: "rtext" }, plain(f)), link(f));
+
+  // In short.
+  root.append(h("div", { class: "rcard rsum" }, reportRing(o), h("div", {},
+    h("div", { class: "rtitle" }, o.urgent ? "Needs attention now" : o.look ? "Mostly healthy" : "Healthy"),
+    h("p", {}, head.plain),
+    h("p", { class: "tally" },
+      o.urgent ? h("span", { class: "pill bad" }, o.urgent + " urgent") : null,
+      o.look ? h("span", { class: "pill warn" }, o.look + " to look at") : null,
+      h("span", { class: "pill ok" }, o.fine + " fine"),
+      o.noted ? h("span", { class: "pill idle" }, o.noted + " noted") : null,
+      o.complete ? null : h("span", { class: "pill idle" }, "Not a complete check")),
+    h("p", { class: "note0" }, fmtTime(res.started) + " · " + res.queries.length + " questions asked · " + (res.duration_ms / 1000).toFixed(0) + " seconds"))));
+  const fact = (label, value, cls) => h("div", { class: "rfact" }, h("div", { class: "note0" }, label), h("div", { class: "rbig " + (cls || "") }, value || "Not identified"));
+  root.append(h("div", { class: "rgrid rfacts" },
+    fact(o.website && o.website_kind !== "cdn" ? "Website hosted at" : "Website delivered by", o.website),
+    fact("Email handled by", (o.email || []).join(", ")),
+    fact("DNS run by", (o.dns || []).join(", ")),
+    fact("Registered until", o.expires || (parts.registration ? "Not given" : "Not checked"), o.days_left >= 0 && o.days_left <= 30 ? "bad" : "")));
+
+  // What needs attention.
+  const problems = body.filter(f => f.severity === "error" || f.severity === "warn").sort((x, y) => SEV_RANK[x.severity] - SEV_RANK[y.severity]);
+  root.append(h("h2", {}, "Needs attention"));
+  root.append(problems.length ? h("div", { class: "rcard" }, problems.map(line)) : h("p", { class: "note" }, "Nothing found needs attention."));
+
+  // Security.
+  const security = body.filter(f => f.evidence && f.evidence.security);
+  if (security.length) {
+    const TAG = { found: "ok", partial: "warn", none: "idle", unknown: "idle" };
+    const WORD = { partial: "Partial", none: "None visible", unknown: "Not checked" };
+    root.append(h("h2", {}, "Security"));
+    root.append(h("div", { class: "rcard" }, security.map(f => {
+      const row = f.evidence.security;
+      const tags = row.state === "found" && row.key !== "browser" && row.key !== "certificates" ? row.products.map(p => h("span", { class: "pill " + TAG.found }, p))
+        : [h("span", { class: "pill " + (TAG[row.state] || "idle") }, row.state === "found" ? "In place" : WORD[row.state] || row.state)];
+      return h("div", { class: "rline" }, dot(f), h("div", { class: "rtext" }, h("b", {}, row.label), h("div", { class: "note0" }, plain(f))), h("span", { class: "rtags" }, tags), link(f));
+    })));
+    root.append(h("p", { class: "note0" }, "Only tools that show themselves from outside are listed. A tool not shown here may still be in use."));
+  }
+
+  // The whole picture: one tile per area, then everything checked.
+  const live = (body.map(f => f.evidence && f.evidence.rows).find(Boolean) || []).filter(r => r.state === "resolves");
+  const vendors = body.map(f => f.evidence && f.evidence.vendors).find(Boolean) || [];
+  const headline = {
+    "Website": o.website || "Not identified", "Email": (o.email || []).join(", ") || "Not identified", "DNS": (o.dns || []).join(", ") || "Not identified",
+    "Subdomains": live.length + " live", "Services in use": new Set(vendors.map(v => v.service)).size + " found", "Registration": o.registrar || "Registrar not given",
+  };
+  const areas = REPORT_AREAS.map(a => ({ ...a, list: body.filter(f => a.sections.includes(sec(f))).sort((x, y) => SEV_RANK[x.severity] - SEV_RANK[y.severity]) })).filter(a => a.list.length);
+  root.append(h("h2", {}, "The whole picture"));
+  root.append(h("div", { class: "rgrid" }, areas.map(a => {
+    const worst = a.list[0].severity, bad = a.list.filter(f => f.severity === "error" || f.severity === "warn").length;
+    return h("div", { class: "rcard rtile" },
+      h("div", { class: "rhead" }, h("span", { class: "sdot big " + (SEV_DOT[worst === "info" ? "ok" : worst]) }), h("span", { class: "note0" }, a.name)),
+      h("div", { class: "rbig" }, headline[a.name]),
+      a.list.slice(0, 3).map(f => h("div", { class: "rfactline" }, dot(f), h("span", {}, brief(f)))),
+      h("div", { class: "note0 rcount" }, a.list.length + (a.list.length === 1 ? " check" : " checks") + (bad ? ", " + bad + " to look at" : ", none to look at")));
+  })));
+  root.append(h("h2", {}, "Everything that was checked"));
+  for (const a of areas) {
+    const d = h("details", { class: "rcard rall" }, h("summary", {}, a.name + " (" + a.list.length + ")"), a.list.map(line));
+    if (a.name === "Subdomains" && live.length) {
       const tbody = h("tbody", {});
       for (const r of live) tbody.append(h("tr", {}, h("td", {}, r.name), h("td", { class: "plain" }, r.service ? h("b", {}, r.service) : (r.network || "–")),
-        h("td", { class: "data" }, (r.alias || []).length ? h("span", { class: "rec note0" }, "alias of " + r.alias.join(" → ")) : null, (r.addresses || []).map(a => h("span", { class: "rec" }, a)))));
-      root.append(tableBox(["Live name", "Hosted by", "Points to"], tbody));
+        h("td", { class: "data" }, (r.alias || []).length ? h("span", { class: "rec note0" }, "alias of " + r.alias.join(" → ")) : null, (r.addresses || []).map(x => h("span", { class: "rec" }, x)))));
+      d.append(tableBox(["Live name", "Hosted by", "Points to"], tbody));
     }
+    root.append(d);
+  }
+  const about = body.filter(f => sec(f) === "About this report");
+  if (about.length) root.append(h("div", { class: "rcard" }, about.map(line)));
+
+  // Evidence, at the end.
+  root.append(h("h2", {}, "Evidence"));
+  root.append(h("p", { class: "note" }, "Every statement above in technical terms, with each question asked, who answered and the answer in full."));
+  for (const g of groups) {
+    root.append(h("h3", { class: "rsub" }, g.name));
+    const card = h("div", { class: "rcard revi" });
+    for (const f of g.list) {
+      const inner = h("div", {});
+      renderFindings([f], inner, ["rows", "requests", "section", "samples", "vendors", "about", "security", "hops"]);
+      const d = h("details", {}, h("summary", {}, dot(f), num(f) + " · " + f.title), inner);
+      boxes.set(f, d);
+      card.append(d);
+    }
+    root.append(card);
   }
   const sent = thirdParty(res);
   if (sent) root.append(sent);
+  if (res.queries.length) root.append(allQueries(res));
 }
 
 function renderSubdomains() {
@@ -2766,7 +2915,7 @@ const ABOUT = {
   snapshot: ["See exactly what a DNS change did.", "Take a snapshot of a hostname's records before a change. Afterwards, press Compare with now beside it: dnsview reads the records again and lists what was added, what was removed and which TTLs moved. Both readings come straight from the zone's own nameservers, so the comparison shows what is published and not what a resolver still remembers. Snapshots are kept on this Mac until you clear your history."],
   cutover: ["Check a hostname is ready to move to a new CDN or host.", "Before a site's DNS record is pointed somewhere new, four things decide whether the move goes smoothly: how long resolvers keep the old answer, whether the name is allowed to be an alias, whether the new provider is allowed to get a certificate for it, and whether that certificate can be ready beforehand. This checks each one and changes nothing. Choosing the provider, or entering the hostname it gave you, makes the certificate checks specific."],
   vendors: ["See which companies a domain relies on.", "A domain's public records give away who runs its DNS, who handles its email, which services may send mail in its name, and which products it has signed up to and proved its ownership for. This reads those records and names the companies."],
-  report: ["One page about a domain, ready to share.", "This runs the discovery checks together and gathers their headlines: where the site is hosted, the CDN map of its subdomains, the companies it relies on, its email setup, its DNS security and its registration. Download it as Markdown to paste into your notes."],
+  report: ["Everything about a domain on one page, in plain words.", "This runs every discovery check together: who delivers the website, the security tools that show from outside, email, DNS, subdomains, the services the domain relies on and its registration. It opens with a summary and what needs attention; the technical evidence for every statement is at the end. Download it as Markdown to share."],
   registration: ["See who a domain is registered with and when it expires.", "This reads the public registration record: the registrar, the important dates and the nameservers the registry has on file."],
   provider: ["Compare what your DNS provider holds with what the world sees.", "This reads your zones from your provider account and checks each record against the live answers. It only reads; it never changes anything at the provider."],
   watch: ["Be told when a record changes.", "Add names to keep an eye on. While dnsview is running it checks them regularly and sends a notification when an answer changes."],

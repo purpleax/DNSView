@@ -12,7 +12,7 @@ It is a native Mac app with a window and a menu bar icon, and the same program i
 - Checks zone health, email records (SPF, DKIM, DMARC, MTA-STS, BIMI) and edge/CDN aliases
 - Names the CDN or host behind a name, maps a whole domain's subdomains to their CDNs, and spots multi-CDN setups
 - Lists the companies a domain relies on, from its DNS, mail and TXT records
-- Builds a one-page discovery report for a domain, exportable as Markdown
+- Builds a complete discovery report for a domain: a plain-language summary, what needs attention, the security tools that show from outside, and the technical evidence at the end; exportable as Markdown
 - Checks whether a hostname is ready to move to a new CDN or host: TTL, alias rules, CAA and certificate challenge
 - Takes a snapshot of a hostname's records before a change and shows exactly what differs afterwards
 - Reads a website's response headers and certificate to confirm its CDN, spot a second layer or firewall, and check expiry

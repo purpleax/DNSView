@@ -366,7 +366,8 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 		asked = append(asked, q)
 		if !q.OK() {
 			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("Could not look up %s", bare(cur)),
-				Explanation: "The system resolver did not answer: " + q.Error + ".", Evidence: ev()}, nil
+				Explanation: "The system resolver did not answer: " + q.Error + ".",
+				Plain:       fmt.Sprintf("This Mac could not find out where %s leads, so nothing can be said about it yet. Try again in a moment.", bare(cur)), Evidence: ev()}, nil
 		}
 		more, end, found, loop := follow(q.Answers, cur, "A", seen)
 		steps = append(steps, more...)
@@ -374,6 +375,7 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 			cur = end
 			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("The aliases of %s go round in a loop", host),
 				Explanation: fmt.Sprintf("Following the CNAME records leads back to a name already passed: %s. Nothing can connect to this name until the loop is removed.", path()),
+				Plain:       fmt.Sprintf("%s is set up to point at another name that points back again, so visitors can never reach it. One of the pointers needs to be removed.", host),
 				Evidence:    ev()}, nil
 		}
 		moved := end != cur
@@ -389,21 +391,25 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 		}
 		if hop == maxChain {
 			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("%s has more than %d aliases in a row", host, maxChain),
-				Explanation: "Resolvers give up on chains this long. " + path() + ".", Evidence: ev()}, nil
+				Explanation: "Resolvers give up on chains this long. " + path() + ".",
+				Plain:       fmt.Sprintf("%s is passed from one name to the next more than %d times before reaching a server, which is too many for visitors to follow. Shorten the chain.", host, maxChain), Evidence: ev()}, nil
 		}
 	}
 	if last.Rcode == "NXDOMAIN" {
 		if len(steps) == 0 {
 			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("%s does not exist", host),
-				Explanation: "The system resolver answered NXDOMAIN: there are no records of any type at this name.", Evidence: ev()}, nil
+				Explanation: "The system resolver answered NXDOMAIN: there are no records of any type at this name.",
+				Plain:       fmt.Sprintf("Nothing is set up at %s, so visitors cannot reach it. Check the spelling, or add it where the domain's records are kept.", host), Evidence: ev()}, nil
 		}
 		return engine.Finding{Severity: SevError, Title: fmt.Sprintf("The alias chain of %s ends at a name that does not exist", host),
 			Explanation: fmt.Sprintf("%s. The last name, %s, has no records, so nothing can connect. If it belonged to a hosting or CDN service that has been closed, someone else may be able to claim it.", path(), bare(cur)),
+			Plain:       fmt.Sprintf("%s points at %s, which is no longer there, so visitors cannot reach it. Remove the pointer or aim it at a service that exists; left as it is, someone else may be able to claim it.", host, bare(cur)),
 			Evidence:    ev()}, nil
 	}
 	if last.Rcode != "NOERROR" {
 		return engine.Finding{Severity: SevError, Title: fmt.Sprintf("Looking up %s failed with %s", bare(cur), last.Rcode),
-			Explanation: "The system resolver could not get an answer for this name.", Evidence: ev()}, nil
+			Explanation: "The system resolver could not get an answer for this name.",
+			Plain:       fmt.Sprintf("Looking up %s failed, so visitors may not be able to reach it. The servers that hold the domain's records need checking.", bare(cur)), Evidence: ev()}, nil
 	}
 
 	q6 := r.sys(cur, dns.TypeAAAA, TagChain)
@@ -422,17 +428,21 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 	switch {
 	case len(addrs) == 0 && len(steps) == 0:
 		return engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("%s has no addresses", host),
-			Explanation: "The name exists but has neither A nor AAAA records, so nothing can connect to it.", Evidence: ev()}, nil
+			Explanation: "The name exists but has neither A nor AAAA records, so nothing can connect to it.",
+			Plain:       fmt.Sprintf("%s exists but does not lead to any server, so nothing can connect to it. Point it at a server if it should be reachable.", host), Evidence: ev()}, nil
 	case len(addrs) == 0:
 		return engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("The alias chain of %s ends with no addresses", host),
-			Explanation: fmt.Sprintf("%s. The last name exists but has neither A nor AAAA records.", path()), Evidence: ev()}, nil
+			Explanation: fmt.Sprintf("%s. The last name exists but has neither A nor AAAA records.", path()),
+			Plain:       fmt.Sprintf("%s is passed on to %s, which does not lead to any server, so nothing can connect to it. Point it somewhere that answers.", host, bare(cur)), Evidence: ev()}, nil
 	case len(steps) == 0:
 		return engine.Finding{Severity: SevOK, Title: fmt.Sprintf("%s points straight at %s", host, n),
-			Explanation: "There is no alias (CNAME) in between: the name holds its own address records.", Evidence: ev()}, addrs
+			Explanation: "There is no alias (CNAME) in between: the name holds its own address records.",
+			Plain:       fmt.Sprintf("%s leads directly to %s, with no other name in between.", host, n), Evidence: ev()}, addrs
 	}
 	return engine.Finding{Severity: SevOK,
 		Title:       fmt.Sprintf("%s reaches %s through %s", host, n, plural(len(steps), "alias", "aliases")),
 		Explanation: fmt.Sprintf("%s. The addresses belong to the last name in the chain, so whoever runs %s decides where visitors go.", path(), bare(cur)),
+		Plain:       fmt.Sprintf("%s is passed on to %s, and whoever runs that name decides which servers visitors reach.", host, bare(cur)),
 		Evidence:    ev()}, addrs
 }
 
@@ -626,18 +636,24 @@ func (r *edgeRun) owners(addrs []netip.Addr) engine.Finding {
 	switch {
 	case len(list) == 0:
 		return engine.Finding{Severity: SevWarn, Title: "Could not find the network owner of any address",
-			Explanation: "Team Cymru's IP-to-ASN service gave no usable answer for these addresses. It can be slow to answer the first question about a network; running the lookup again a little later often works.", Evidence: ev}
+			Explanation: "Team Cymru's IP-to-ASN service gave no usable answer for these addresses. It can be slow to answer the first question about a network; running the lookup again a little later often works.",
+			Plain:       "The company that runs the servers behind these addresses could not be looked up this time. Running the check again a little later often works.", Evidence: ev}
 	case len(list) == 1 && unknown == 0:
 		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Every address is in a network run by %s", list[0]),
 			Explanation: fmt.Sprintf("%s checked against the internet's routing table through Team Cymru.%s", capital(plural(len(addrs), "address", "addresses")), note),
+			Plain:       fmt.Sprintf("All the servers behind this name sit in a network run by %s.", list[0]),
 			Evidence:    ev}
 	}
 	title := fmt.Sprintf("The addresses are spread over %d network operators", len(list))
 	if len(list) == 1 {
 		title = fmt.Sprintf("The addresses that could be placed are in a network run by %s", list[0])
 	}
+	plain := fmt.Sprintf("The servers behind this name are spread over the networks of %d companies: %s.", len(list), strings.Join(list, "; "))
+	if len(list) == 1 {
+		plain = fmt.Sprintf("The servers that could be placed sit in a network run by %s; the rest could not be placed.", list[0])
+	}
 	return engine.Finding{Severity: SevInfo, Title: title,
-		Explanation: fmt.Sprintf("%s.%s", strings.Join(list, "; "), note), Evidence: ev}
+		Explanation: fmt.Sprintf("%s.%s", strings.Join(list, "; "), note), Plain: plain, Evidence: ev}
 }
 
 // servers finds the nameservers of the zone that holds name by following
@@ -801,25 +817,30 @@ func (r *edgeRun) subnets(name string, subnets []netip.Prefix) engine.Finding {
 	switch {
 	case failed == len(rows):
 		return engine.Finding{Severity: SevError, Title: fmt.Sprintf("Could not test client subnets for %s", host),
-			Explanation: "None of the questions got an answer: " + rows[0].Problem + ".", Evidence: ev}
+			Explanation: "None of the questions got an answer: " + rows[0].Problem + ".",
+			Plain:       fmt.Sprintf("The test of whether %s sends visitors to different servers by location could not be run, because none of the questions got an answer.", host), Evidence: ev}
 	case len(distinct) > 1:
 		return engine.Finding{Severity: SevInfo,
 			Title:       fmt.Sprintf("The answer for %s changes with the client's network", host),
 			Explanation: fmt.Sprintf("%d different answers came back across %s. %s Visitors are steered to different servers depending on where their resolver says they are.", len(distinct), plural(n, "subnet", "subnets"), how),
+			Plain:       fmt.Sprintf("%s sends visitors to different servers depending on where they are.", host),
 			Evidence:    ev}
 	case used > 0:
 		return engine.Finding{Severity: SevInfo,
 			Title:       fmt.Sprintf("The nameservers use the client subnet, but every subnet tested got the same answer for %s", host),
 			Explanation: how + " The servers said their answer was specific to the network sent, yet the networks tried all map to the same place. Try subnets from regions further apart.",
+			Plain:       fmt.Sprintf("%s can send visitors to different servers by location, but every location tried was sent to the same place. Try locations further apart.", host),
 			Evidence:    ev}
 	case ignored == n:
 		return engine.Finding{Severity: SevInfo,
 			Title:       fmt.Sprintf("The nameservers of %s ignore the client subnet", host),
 			Explanation: how + " None of them returned the client-subnet option, so the answer does not depend on it. A service may still steer visitors by the address of the resolver that asks, which this test cannot see.",
+			Plain:       fmt.Sprintf("%s does not use the visitor's own network to choose a server. It may still choose by a rougher measure of location that this test cannot see.", host),
 			Evidence:    ev}
 	}
 	return engine.Finding{Severity: SevInfo,
 		Title:       fmt.Sprintf("%s gets the same answer whatever the client's network", host),
 		Explanation: how + " The servers understood the option and said the answer is the same for every network.",
+		Plain:       fmt.Sprintf("%s sends every visitor to the same servers, wherever they are.", host),
 		Evidence:    ev}
 }

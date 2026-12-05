@@ -154,14 +154,17 @@ func whoServes(host string, steps []AliasStep, ownerRan bool, asns, ownerNames [
 		switch {
 		case !ownerRan:
 			return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Could not tell which service is behind %s", host),
-				Explanation: "Its aliases do not match a CDN or hosting service dnsview knows. Tick the network-owner box and run again to identify it from the network its addresses are in.", Evidence: ev}
+				Explanation: "Its aliases do not match a CDN or hosting service dnsview knows. Tick the network-owner box and run again to identify it from the network its addresses are in.",
+				Plain:       fmt.Sprintf("It is not clear from its name records which company delivers or hosts %s. Ticking the network-owner box and running again may name it.", host), Evidence: ev}
 		case len(ownerNames) > 0:
 			ev["network_owner"] = strings.Join(ownerNames, "; ")
 			return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s does not use a CDN dnsview recognises", host),
-				Explanation: fmt.Sprintf("Its addresses are in a network run by %s, which is not one of the CDNs or hosting services dnsview knows. That usually means the site is served straight from its own host.", strings.Join(ownerNames, "; ")), Evidence: ev}
+				Explanation: fmt.Sprintf("Its addresses are in a network run by %s, which is not one of the CDNs or hosting services dnsview knows. That usually means the site is served straight from its own host.", strings.Join(ownerNames, "; ")),
+				Plain:       fmt.Sprintf("%s does not appear to sit behind a delivery network. Its servers are in a network run by %s, so it is probably served straight from its own host.", host, strings.Join(ownerNames, "; ")), Evidence: ev}
 		}
 		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Could not tell which service is behind %s", host),
-			Explanation: "Neither its aliases nor the network-owner lookup pointed to a CDN or hosting service dnsview knows.", Evidence: ev}
+			Explanation: "Neither its aliases nor the network-owner lookup pointed to a CDN or hosting service dnsview knows.",
+			Plain:       fmt.Sprintf("It is not clear which company delivers or hosts %s: nothing about it matched a service dnsview knows.", host), Evidence: ev}
 	}
 
 	ev["service"], ev["kind"], ev["how"] = best.Name, best.Kind, how
@@ -191,7 +194,17 @@ func whoServes(host string, steps []AliasStep, ownerRan bool, asns, ownerNames [
 	if len(also) > 0 {
 		expl += fmt.Sprintf(" Also involved: %s.", strings.Join(also, ", "))
 	}
-	return engine.Finding{Severity: SevOK, Title: title, Explanation: expl, Evidence: ev}
+	plain := fmt.Sprintf("Visitors to %s are served by %s, a delivery network that sits in front of the site. Where the site itself is hosted cannot be seen from outside.", host, best.Name)
+	switch best.Kind {
+	case "platform":
+		plain = fmt.Sprintf("%s is built and hosted on %s.", host, best.Name)
+	case "cloud":
+		plain = fmt.Sprintf("%s runs on servers at %s, with no delivery network seen in front of it.", host, best.Name)
+	}
+	if len(also) > 0 {
+		plain += fmt.Sprintf(" %s also plays a part.", strings.Join(also, ", "))
+	}
+	return engine.Finding{Severity: SevOK, Title: title, Explanation: expl, Plain: plain, Evidence: ev}
 }
 
 // dnsHosts maps the domains DNS hosting companies run their nameservers
@@ -349,7 +362,8 @@ func (r *edgeRun) steering(name string) (engine.Finding, bool) {
 		if len(mgr) > 0 {
 			expl += " The split is made by " + strings.Join(mgr, " and ") + "."
 		}
-		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s uses more than one CDN: %s", host, strings.Join(names, " and ")), Explanation: expl, Evidence: ev}, true
+		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s uses more than one CDN: %s", host, strings.Join(names, " and ")), Explanation: expl,
+			Plain: fmt.Sprintf("%s shares its visitors between %s delivery networks: %s.", host, fmt.Sprint(len(names)), strings.Join(names, " and ")), Evidence: ev}, true
 	case len(mgr) > 0:
 		expl := how + " The aliases pass through " + strings.Join(mgr, " and ") + ", which chooses a destination for each visitor, by location, load or a set share."
 		if len(names) == 1 {
@@ -357,10 +371,12 @@ func (r *edgeRun) steering(name string) (engine.Finding, bool) {
 		} else {
 			expl += " Where it sends other visitors cannot be seen from here."
 		}
-		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Traffic for %s is steered by %s", host, strings.Join(mgr, " and ")), Explanation: expl, Evidence: ev}, true
+		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Traffic for %s is steered by %s", host, strings.Join(mgr, " and ")), Explanation: expl,
+			Plain: fmt.Sprintf("A traffic-steering service, %s, decides where each visitor to %s is sent, so different visitors may reach different providers.", strings.Join(mgr, " and "), host), Evidence: ev}, true
 	}
 	return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("No sign of a second CDN for %s", host),
 		Explanation: how + fmt.Sprintf(" Every answer led to %s, and no traffic manager is in the aliases. A split made by visitor location would not show from one place; enter client subnets to test that.", names[0]),
+		Plain:       fmt.Sprintf("%s uses one delivery network, %s. No second one showed from here.", host, names[0]),
 		Evidence:    ev}, true
 }
 

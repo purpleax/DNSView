@@ -252,17 +252,21 @@ func certFinding(h external.WebHop, now time.Time) engine.Finding {
 		f.Severity = SevError
 		f.Title = fmt.Sprintf("The certificate of %s expired on %s", h.Host, until)
 		f.Explanation = "Browsers refuse an expired certificate and show visitors a warning in place of the site."
+		f.Plain = fmt.Sprintf("The security certificate of %s ran out on %s, so visitors see a warning in place of the site. It needs renewing now.", h.Host, until)
 	case h.CertProblem != "":
 		f.Severity = SevError
 		f.Title = fmt.Sprintf("Browsers would refuse the certificate of %s", h.Host)
 		f.Explanation = fmt.Sprintf("Checked as a browser checks it, the certificate fails: %s. It was issued by %s for %s.", h.CertProblem, issuerName(c.Issuer), orNoNames(c.Names))
+		f.Plain = fmt.Sprintf("Browsers would not trust the security certificate of %s, so visitors would see a warning in place of the site. It needs replacing with one that covers this name.", h.Host)
 	case days < 14:
 		f.Severity = SevWarn
 		f.Title = fmt.Sprintf("The certificate of %s expires in %s, on %s", h.Host, plural(days, "day", "days"), until)
 		f.Explanation = fmt.Sprintf("It was issued by %s. Certificates renewed automatically are usually replaced well before this; one this close to expiry suggests the renewal is not working.", issuerName(c.Issuer))
+		f.Plain = fmt.Sprintf("The security certificate of %s runs out in %s, on %s. Check that its renewal is working, or visitors will soon see a warning.", h.Host, plural(days, "day", "days"), until)
 	default:
 		f.Title = fmt.Sprintf("The certificate of %s is valid until %s, issued by %s", h.Host, until, issuerName(c.Issuer))
 		f.Explanation = fmt.Sprintf("It has %s left and covers %s. The connection used %s.", plural(days, "day", "days"), orNoNames(c.Names), h.TLS)
+		f.Plain = fmt.Sprintf("The security certificate of %s is in order, with %s left before it needs renewing.", h.Host, plural(days, "day", "days"))
 	}
 	return f
 }
@@ -293,17 +297,21 @@ func servedFinding(h external.WebHop) (engine.Finding, []WebSeen) {
 		f.Severity = SevInfo
 		f.Title = fmt.Sprintf("%s answers through more than one layer: %s", h.Host, join(front))
 		f.Explanation = "Its response carries headers from each of them, so a request passes through one on its way to the other. DNS shows only the outermost."
+		f.Plain = fmt.Sprintf("The website at %s passes through more than one service before it reaches visitors: %s.", h.Host, join(front))
 	case len(front) == 1:
 		f.Title = fmt.Sprintf("%s answers through %s", h.Host, front[0])
 		f.Explanation = fmt.Sprintf("Its response carries headers only %s adds. This confirms what the DNS records suggest by looking at the answer itself.", front[0])
+		f.Plain = fmt.Sprintf("The website at %s is delivered to visitors by %s; its own response confirms it.", h.Host, front[0])
 	case len(software) > 0:
 		f.Severity = SevInfo
 		f.Title = fmt.Sprintf("%s shows no CDN in its headers; the server is %s", h.Host, join(software))
 		f.Explanation = "None of the headers matches a CDN or hosting platform on dnsview's built-in list. Either the site is served directly, or what is in front of it does not mark its responses."
+		f.Plain = fmt.Sprintf("The website at %s shows no delivery network in front of it. It appears to be served directly, by %s.", h.Host, join(software))
 	default:
 		f.Severity = SevInfo
 		f.Title = fmt.Sprintf("%s gives nothing away in its headers", h.Host)
 		f.Explanation = "None of the headers matches a CDN, platform or server on dnsview's built-in list."
+		f.Plain = fmt.Sprintf("The website at %s does not reveal which service or software delivers it.", h.Host)
 		srcs = append(srcs, webSrc("", h))
 	}
 	if len(front) > 0 && len(software) > 0 {
@@ -311,6 +319,7 @@ func servedFinding(h external.WebHop) (engine.Finding, []WebSeen) {
 	}
 	if len(guard) > 0 {
 		f.Explanation += fmt.Sprintf(" Security products seen: %s.", join(guard))
+		f.Plain += fmt.Sprintf(" Security tools seen in front of it: %s.", join(guard))
 	}
 	var cache []string
 	for _, k := range []string{"x-cache", "cf-cache-status", "x-cache-hits", "age", "cache-control", "x-served-by", "via"} {
@@ -373,26 +382,32 @@ func webFindings(hops []external.WebHop, now time.Time) []engine.Finding {
 		head.Severity = SevError
 		head.Title = fmt.Sprintf("%s did not answer", first.Host)
 		head.Explanation = capital(last.Error) + "."
+		head.Plain = fmt.Sprintf("The website at %s could not be reached from this Mac. If it should be online, check that its server is running.", first.Host)
 		return []engine.Finding{head}
 	case !last.OK():
 		head.Severity = SevError
 		head.Title = fmt.Sprintf("%s redirects to %s, which did not answer", first.Host, last.Host)
 		head.Explanation = capital(last.Error) + "."
+		head.Plain = fmt.Sprintf("Visitors to %s are sent on to %s, which could not be reached. Check where the site forwards to.", first.Host, last.Host)
 	case last.Location != "":
 		head.Severity = SevWarn
 		head.Title = fmt.Sprintf("%s is still redirecting after %d requests", first.Host, len(hops))
 		head.Explanation = fmt.Sprintf("dnsview follows at most %d redirects. The last one pointed at %s.", external.MaxRedirects, last.Location)
+		head.Plain = fmt.Sprintf("Visitors to %s are forwarded from one address to another more than %d times without arriving at a page. The forwarding needs untangling.", first.Host, external.MaxRedirects)
 	case last.Status >= 500:
 		head.Severity = SevError
 		head.Title = fmt.Sprintf("%s answered %s", last.Host, last.StatusText)
 		head.Explanation = "A status in the 500s means the server, or something in front of it, failed to produce the page."
+		head.Plain = fmt.Sprintf("The website at %s answered with an error, so visitors are not getting the page. The server or the service in front of it needs attention.", last.Host)
 	case last.Status >= 400:
 		head.Severity = SevWarn
 		head.Title = fmt.Sprintf("%s answered %s", last.Host, last.StatusText)
 		head.Explanation = "A status in the 400s means the server refused or could not find what was asked for. Some sites answer this way to anything that is not a browser."
+		head.Plain = fmt.Sprintf("The website at %s turned the request away. Some sites do this to anything that is not a browser, so check it in a browser before treating it as a fault.", last.Host)
 	default:
 		head.Title = fmt.Sprintf("%s answered %s over %s", last.Host, last.StatusText, last.Proto)
 		head.Explanation = fmt.Sprintf("The first byte of the answer came %.0f ms after the request was sent, on a connection that took %.0f ms to open and %.0f ms to secure. Only the headers of the response were read, not the page.", last.FirstByteMS, last.ConnectMS, last.TLSMS)
+		head.Plain = fmt.Sprintf("The website at %s is up and answering normally.", last.Host)
 	}
 	out := []engine.Finding{head}
 	if len(hops) > 1 {
@@ -408,10 +423,12 @@ func webFindings(hops []external.WebHop, now time.Time) []engine.Finding {
 		out[0] = head
 		f := engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s redirects to %s", first.URL, last.URL),
 			Explanation: strings.Join(path, " → ") + ". Every address in the chain was contacted and is in the request log.",
+			Plain:       fmt.Sprintf("Visitors who go to %s are forwarded to %s.", first.Host, last.URL),
 			Evidence:    map[string]any{"chain": path}}
 		if down {
 			f.Severity = SevWarn
 			f.Explanation += " One step goes from https back to http, where the connection is not encrypted."
+			f.Plain += " One step of the way is not encrypted, which should be fixed."
 		}
 		var srcs []engine.Source
 		for i, h := range hops[:len(hops)-1] {
@@ -436,6 +453,7 @@ func webFindings(hops []external.WebHop, now time.Time) []engine.Finding {
 	if last.OK() && strings.HasPrefix(last.URL, "http://") {
 		out = append(out, engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("%s was answered without encryption", last.Host),
 			Explanation: "The final address is plain http, so there is no certificate to read and anyone on the path can read or change the page.",
+			Plain:       fmt.Sprintf("The website at %s is served without encryption, so others on the network can read or alter what visitors see. Turn on https.", last.Host),
 			Evidence:    map[string]any{EvSources: []engine.Source{webSrc("", last, last.Proto+" "+last.StatusText)}}})
 	}
 	return out
@@ -551,15 +569,18 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 	case !nw.OK():
 		add(engine.Finding{Severity: SevError, Title: fmt.Sprintf("The new host %s did not answer for %s", via, host),
 			Explanation: capital(nw.Error) + ". Pointing the name at it now would take the site off the air.",
+			Plain:       fmt.Sprintf("The new host did not answer for %s. Moving the site there now would take it offline, so fix the new host first.", host),
 			Evidence:    map[string]any{EvSources: []engine.Source{webSrc("New host", nw)}}})
 	case !cur.OK():
 		add(engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("The current host did not answer for %s, so there is nothing to compare with", host),
 			Explanation: capital(cur.Error) + fmt.Sprintf(". The new host answered %s.", nw.StatusText),
+			Plain:       fmt.Sprintf("The host that serves %s today did not answer, so the new host could not be compared with it. The new host did answer.", host),
 			Evidence:    map[string]any{EvSources: []engine.Source{webSrc("Current host", cur), webSrc("New host", nw, nw.Proto+" "+nw.StatusText)}}})
 	default:
 		// Status.
 		st := engine.Finding{Severity: SevOK, Title: fmt.Sprintf("Both hosts answer %s", cur.StatusText),
 			Explanation: "The new host gives the same status as the one visitors reach today.",
+			Plain:       "The new host responds to visitors the same way as the host in use today.",
 			Evidence: map[string]any{"current": cur.Status, "new": nw.Status, EvSources: []engine.Source{
 				webSrc("Current host", cur, cur.Proto+" "+cur.StatusText, "location: "+cur.Header("location")), webSrc("New host", nw, nw.Proto+" "+nw.StatusText, "location: "+nw.Header("location"))}}}
 		switch {
@@ -570,6 +591,7 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 			}
 			st.Title = fmt.Sprintf("The new host answers %s where the current one answers %s", nw.StatusText, cur.StatusText)
 			st.Explanation = "The same request gets a different result on the new host. Check that it is set up for this hostname and can reach the site behind it."
+			st.Plain = fmt.Sprintf("The new host responds differently from the host in use today for %s. Check that it is set up for this site before moving.", host)
 		case cur.Location != nw.Location:
 			st.Severity = SevWarn
 			st.Title = "Both hosts redirect, but to different places"
@@ -590,6 +612,7 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 		}
 		w.Title = fmt.Sprintf("The current host answers through %s; the new one through %s", name(was), name(is))
 		w.Explanation = "Read from the headers each response carries, matched against dnsview's built-in list."
+		w.Plain = fmt.Sprintf("Today the site is delivered by %s; on the new host it would be delivered by %s.", name(was), name(is))
 		var ws []engine.Source
 		for _, s := range fingerprint(cur) {
 			ws = append(ws, webSrc("Current host: "+s.Name, cur, s.Lines...))
@@ -623,6 +646,7 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 		}
 		hf := engine.Finding{Severity: SevOK, Title: "The headers that matter are the same on both hosts",
 			Explanation: "Headers that change with every request, such as dates, request IDs, cookies and cache markers, are left out of the comparison.",
+			Plain:       "The two hosts send browsers the same instructions about the page.",
 			Evidence:    map[string]any{"header_diffs": diffs}}
 		if len(diffs) > 0 {
 			hf.Severity = SevInfo
@@ -635,6 +659,7 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 			}
 			hf.Title = fmt.Sprintf("%s between the hosts: %s", capital(plural(len(diffs), "header differs", "headers differ")), strings.Join(list, ", "))
 			hf.Explanation = "Some difference is expected when the provider changes. Look for ones that change behaviour: content-type, cache-control, content-encoding, strict-transport-security and anything the site's own code relies on. " + hf.Explanation
+			hf.Plain = fmt.Sprintf("The two hosts send browsers slightly different instructions about the page, in %s. Some difference is normal when changing provider; someone technical should check none of them matters.", plural(len(diffs), "place", "places"))
 			hf.Evidence[EvSources] = []engine.Source{webSrc("Current host", cur, a...), webSrc("New host", nw, b...)}
 		} else {
 			hf.Evidence[EvSources] = []engine.Source{webSrc("Current host", cur), webSrc("New host", nw)}
@@ -646,12 +671,15 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 	if nw.OK() && nw.Cert != nil {
 		f := certFinding(nw, time.Now())
 		f.Title = strings.Replace(f.Title, "of "+host, "the new host presents for "+host, 1)
+		f.Plain = strings.Replace(f.Plain, "of "+host, "the new host presents for "+host, 1)
 		if f.Severity == SevError {
 			f.Explanation += " After the cutover every visitor would get this certificate."
+			f.Plain = fmt.Sprintf("The new host does not have a security certificate browsers would trust for %s. Visitors would see a warning after the move, so fix this first.", host)
 		}
 		add(f)
 	} else if nw.OK() && u.Scheme == "https" {
 		add(engine.Finding{Severity: SevError, Title: "The new host presented no certificate", Explanation: "The connection was not secured.",
+			Plain:    fmt.Sprintf("The new host has no security certificate for %s, so visitors would see a warning after the move. Set one up first.", host),
 			Evidence: map[string]any{EvSources: []engine.Source{webSrc("New host", nw)}}})
 	}
 
@@ -661,6 +689,7 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 		f := engine.Finding{Severity: SevInfo, Evidence: map[string]any{"current_ms": curTimes, "new_ms": newTimes}}
 		f.Title = fmt.Sprintf("First byte: %.0f ms from the current host, %.0f ms from the new one", a, b)
 		f.Explanation = fmt.Sprintf("The middle of %d requests to each, timed by this Mac from sending the request to the first byte of the answer, each on a fresh connection. It reflects this Mac's location and whether each host had the page cached, so treat it as a rough guide.", hostSamples)
+		f.Plain = fmt.Sprintf("The host in use today began answering in about %.0f thousandths of a second and the new host in about %.0f, measured from this Mac. Treat it as a rough guide.", a, b)
 		line := func(v []float64) []string {
 			var out []string
 			for i, t := range v {
@@ -677,13 +706,16 @@ func Hosts(ctx context.Context, ext *external.Client, req HostsRequest, emit fun
 		head.Severity = SevError
 		head.Title = fmt.Sprintf("The new host %s is not ready to serve %s", via, host)
 		head.Explanation = "At least one difference below would break the site for visitors if the name were pointed at the new host now."
+		head.Plain = fmt.Sprintf("The new host is not ready for %s. Moving the site there now would break it for visitors.", host)
 	case warnings > 0:
 		head.Severity = SevWarn
 		head.Title = fmt.Sprintf("The new host %s answers for %s, with differences to check", via, host)
 		head.Explanation = "Nothing would break outright, but the new host does not answer quite as the current one does."
+		head.Plain = fmt.Sprintf("The new host can serve %s, but it does not behave quite like the host in use today. Check the differences before moving.", host)
 	default:
 		head.Title = fmt.Sprintf("The new host %s answers for %s as the current one does", via, host)
 		head.Explanation = "The same request got the same status from both, and the new host presents a certificate browsers accept for this name."
+		head.Plain = fmt.Sprintf("The new host serves %s the same way as the host in use today. Nothing was changed to test this.", host)
 	}
 	head.Explanation += fmt.Sprintf(" dnsview connected to the new host directly while asking for %s by name; no DNS record was changed. Only the headers were read, so the page content itself is not compared.", host)
 	res.Findings = append([]engine.Finding{head}, body...)

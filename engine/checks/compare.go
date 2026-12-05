@@ -147,6 +147,7 @@ func Compare(ctx context.Context, e *engine.Engine, req CompareRequest, emit fun
 			Severity:    SevInfo,
 			Title:       strings.Join(skipped, ", ") + " was left out",
 			Explanation: "It has no address yet, so there was nothing to ask. Add one in Settings to include it.",
+			Plain:       strings.Join(skipped, ", ") + " could not be included because no address has been entered for it. Enter one in Settings to compare it too.",
 			Evidence: map[string]any{"resolvers": skipped, EvSources: []engine.Source{
 				srcNote("", "Which resolvers in Settings have an address", "dnsview's own settings on this Mac", "No address set for "+join(skipped)+", so no question was sent")}},
 		})
@@ -308,6 +309,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    sev,
 			Title:       title,
 			Explanation: join(failed) + " gave no usable response, so there is nothing to compare for them. The reason for each is in the evidence.",
+			Plain:       fmt.Sprintf("%d of the %d DNS services asked gave no reply (%s), so they could not be compared. Try again, and check your connection if none replied.", len(failed), len(qs), join(failed)),
 			Evidence:    map[string]any{"errors": failures, EvSources: pickSources(qs, func(i int) bool { return !qs[i].OK() })},
 		})
 	}
@@ -426,6 +428,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevWarn,
 			Title:       "The authoritative servers disagree with each other",
 			Explanation: "The zone's own nameservers gave different answers to the same question. That usually means a change has not reached all of them yet, or one of them is out of sync.",
+			Plain:       "The servers that hold this domain's records do not all give the same answer, so visitors can get different results. Wait if a change was made recently; otherwise ask the DNS provider to check its servers.",
 			Evidence:    map[string]any{"answers": evGroups, EvSources: auths},
 		})
 	}
@@ -438,6 +441,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevWarn,
 			Title:       join(filtered) + " " + verb + " filtered",
 			Explanation: "A filtering resolver blocks a name by answering with an address that goes nowhere, or by refusing, while other resolvers return the real records. If the block is not intended, this resolver is why the name fails for anyone using it.",
+			Plain:       join(filtered) + " " + map[bool]string{true: "appear", false: "appears"}[len(filtered) > 1] + " to block this name while other DNS services let it through. Anyone relying on a service that blocks it will not reach the name; if that is not intended, ask the operator to unblock it.",
 			Evidence:    map[string]any{"why": filterWhy, "answers": evGroups, EvSources: named(filtered)},
 		})
 	}
@@ -464,6 +468,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d resolvers that answered agree", answered),
 			Explanation: "Every resolver returned the same records for this question, ignoring TTLs and order." + aliasNote,
+			Plain:       fmt.Sprintf("All %d DNS services that replied give the same answer for this name, so people see the same thing whichever one they use.", answered),
 			Evidence:    map[string]any{"answers": evGroups, EvSources: everyone},
 		})
 	case allDiffer == 0 && answered > 1:
@@ -475,6 +480,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d resolvers that answered return the same alias; %s %s other addresses through it", answered, join(vary), verb),
 			Explanation: "The name is an alias for " + aliasTarget + ", and every server agrees on that. Each resolver follows the alias itself, and the service behind it can give different addresses to different resolvers. That is normal for a CDN, which answers by location." + aliasNote,
+			Plain:       fmt.Sprintf("All %d DNS services that replied agree the name points at %s. Some are sent to different servers behind it, which is normal for a service that answers by location.", answered, aliasTarget),
 			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary, "answers": evGroups, EvSources: everyone},
 		})
 	case len(differ) > 0:
@@ -486,7 +492,9 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevInfo,
 			Title:       join(differ) + " " + verb + " a different answer from " + basis,
 			Explanation: "Different answers are normal for names served through a CDN or geo-DNS, which answer by location, and while a change is still spreading. Otherwise they point at a stale cache or an override on that resolver.",
-			Evidence:    map[string]any{"answers": evGroups, "compared_with": basis, EvSources: named(differ)},
+			Plain: join(differ) + " " + verb + " a different answer from " + map[bool]string{true: "the domain's own servers", false: "most of the others"}[strings.Contains(basis, "authoritative")] +
+				". That is normal for a site served by location or while a change is still spreading; otherwise an old or altered answer is being held there.",
+			Evidence: map[string]any{"answers": evGroups, "compared_with": basis, EvSources: named(differ)},
 		})
 	}
 	if allDiffer > 0 && len(vary) > 0 {
@@ -498,6 +506,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevInfo,
 			Title:       join(vary) + " " + verb + " other addresses through the same alias",
 			Explanation: "These resolvers return the same alias, " + aliasTarget + ", as the reference, but follow it to different addresses. That is normal for a CDN, which answers by location." + aliasNote,
+			Plain:       join(vary) + " " + map[bool]string{true: "agree", false: "agrees"}[len(vary) > 1] + " the name points at " + aliasTarget + " but " + map[bool]string{true: "are", false: "is"}[len(vary) > 1] + " sent to different servers behind it. That is normal for a service that answers by location.",
 			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary, EvSources: named(vary)},
 		})
 	}

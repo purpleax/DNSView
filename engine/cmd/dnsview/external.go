@@ -276,7 +276,7 @@ func report(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 	all := a.bools["--all"]
 	e := engine.New(opts)
 	res, err := checks.Report(context.Background(), e, newExternal(e.Log()), checks.ReportRequest{Name: a.names[0],
-		Subdomains: all || a.bools["--subdomains"], Registration: all || a.bools["--registration"], Owner: all || a.bools["--owner"], Web: a.bools["--web"]}, nil)
+		Subdomains: all || a.bools["--subdomains"], Registration: all || a.bools["--registration"], Owner: all || a.bools["--owner"], Web: all || a.bools["--web"]}, nil)
 	if err != nil {
 		return usageError(stderr, err)
 	}
@@ -284,7 +284,22 @@ func report(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 		printJSON(stdout, res)
 		return worst(res)
 	}
+	// The plain account first, section by section; the technical findings
+	// and what each rests on follow under EVIDENCE.
 	section := ""
+	for _, f := range res.Findings {
+		if sec, _ := f.Evidence["section"].(string); sec != section {
+			section = sec
+			fmt.Fprintf(stdout, "\n%s\n", strings.ToUpper(sec))
+		}
+		text := f.Plain
+		if text == "" {
+			text = f.Title
+		}
+		fmt.Fprintf(stdout, "  [%s] %s\n", f.Severity, text)
+	}
+	fmt.Fprintf(stdout, "\nEVIDENCE\n")
+	section = ""
 	for _, f := range res.Findings {
 		if sec, _ := f.Evidence["section"].(string); sec != section {
 			section = sec

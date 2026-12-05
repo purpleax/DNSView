@@ -483,14 +483,19 @@ func Bench(ctx context.Context, e *engine.Engine, req BenchRequest, emit func(en
 	const how = "Cached: each name is asked once to put it in the resolver's cache, then timed. Uncached: every question is for a made-up name under a well-known unsigned domain, so the resolver has to go and ask. Each resolver gets one question at a time."
 	if ranked == 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: "No resolver answered the benchmark",
-			Explanation: "Every resolver failed before any question was answered. Check that this Mac is online.", Evidence: ev})
+			Explanation: "Every resolver failed before any question was answered. Check that this Mac is online.",
+			Plain:       "None of the DNS services tested gave a reply, so no speeds could be measured. Check that this Mac is online and try again.", Evidence: ev})
 	} else {
 		best := rows[0]
 		title := fmt.Sprintf("%s is the fastest of %s", label(best), plural(len(rows), "resolver", "resolvers"))
 		if len(rows) == 1 {
 			title = fmt.Sprintf("%s answers cached names in %s", label(best), ms(best.Cached.Median))
 		}
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: title,
+		plain := fmt.Sprintf("The fastest of the %d DNS services tested was %s, which typically replies in %s for names it already knows and %s for names it has to look up.", len(rows), label(best), ms(best.Cached.Median), ms(best.Uncached.Median))
+		if len(rows) == 1 {
+			plain = fmt.Sprintf("%s typically replies in %s for names it already knows and %s for names it has to look up. It was the only DNS service tested.", label(best), ms(best.Cached.Median), ms(best.Uncached.Median))
+		}
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: title, Plain: plain,
 			Explanation: fmt.Sprintf("Its median is %s for cached names (95th percentile %s) and %s for uncached ones (95th percentile %s). Resolvers are ranked by cached median, then uncached. %s",
 				ms(best.Cached.Median), ms(best.Cached.P95), ms(best.Uncached.Median), ms(best.Uncached.P95), how),
 			Evidence: ev})
@@ -503,12 +508,14 @@ func Bench(ctx context.Context, e *engine.Engine, req BenchRequest, emit func(en
 		case r.Problem != "":
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn,
 				Title:       fmt.Sprintf("%s could not be measured fully", label(r)),
-				Explanation: capital(r.Problem) + ".", Evidence: one})
+				Explanation: capital(r.Problem) + ".",
+				Plain:       fmt.Sprintf("%s could not be tested properly, so its speed is not a fair comparison. Check its address in Settings and that it can be reached from this network.", label(r)), Evidence: one})
 		case sent > 0 && float64(lost)/float64(sent) >= 0.02:
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn,
 				Title: fmt.Sprintf("%s did not answer %d of %d questions", label(r), lost, sent),
 				Explanation: fmt.Sprintf("%d timed out and %d failed in another way. Its times above cover only the questions it answered, so it is less reliable than its rank suggests.",
 					r.Cached.Timeouts+r.Uncached.Timeouts, r.Cached.Failures+r.Uncached.Failures),
+				Plain:    fmt.Sprintf("%s failed to reply to %d of the %d questions it was sent, so it is less dependable than its speed suggests.", label(r), lost, sent),
 				Evidence: one})
 		}
 	}

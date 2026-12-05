@@ -27,6 +27,7 @@ func TestBulkTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	rows := checks.BulkRows(res)
 	got := ""
 	for _, r := range rows {
@@ -80,6 +81,7 @@ func TestBulkResolverAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	if len(system.Seen()) != 0 || len(srv.Seen()) != 3 { // the big answer is retried over TCP
 		t.Errorf("system saw %v, server saw %v", system.Seen(), srv.Seen())
 	}
@@ -92,6 +94,7 @@ func TestBulkResolverAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	rows := checks.BulkRows(res)
 	if len(rows) != 2 || rows[0].Status != "FAILED" || !strings.Contains(rows[0].Error, "no response") || res.Findings[0].Severity != checks.SevError {
 		t.Errorf("failed rows: %+v, finding %+v", rows, res.Findings[0])
@@ -129,6 +132,7 @@ func TestBulkIsRateLimited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	if took := time.Since(start); took < 8*gap-5*time.Millisecond {
 		t.Errorf("9 questions took %v; at one every %v they need at least %v", took, gap, 8*gap)
 	}
@@ -187,6 +191,7 @@ func TestBulkCSVEscapesRecordContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	out := string(checks.BulkCSV(res))
 	recs, err := csv.NewReader(strings.NewReader(out)).ReadAll()
 	if err != nil {

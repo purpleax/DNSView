@@ -127,14 +127,16 @@ func Email(ctx context.Context, e *engine.Engine, req EmailRequest, emit func(en
 			if known && len(own) == 0 {
 				expl += fmt.Sprintf(" %s has no MX or SPF record of its own, so it does not handle mail itself.", bare(domain))
 			}
-			moved = &engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Showing the email records of %s itself", bare(domain)), Explanation: expl, Evidence: ev}
+			moved = &engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Showing the email records of %s itself", bare(domain)), Explanation: expl,
+				Plain: fmt.Sprintf("The email checks below look at %s exactly as you entered it, not at its parent domain %s.", bare(domain), bare(org)), Evidence: ev}
 		default:
 			ev["checked"] = bare(org)
 			expl := fmt.Sprintf("Mail for an organisation is set up at its registered domain, so the checks below read %s and not %s.", bare(org), bare(domain))
 			if len(own) > 0 {
 				expl += fmt.Sprintf(" %s also has its own %s; check the name exactly as entered to see those.", bare(domain), join(own))
 			}
-			moved = &engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Showing the email records of %s", bare(org)), Explanation: expl, Evidence: ev}
+			moved = &engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Showing the email records of %s", bare(org)), Explanation: expl,
+				Plain: fmt.Sprintf("Email is set up for the whole of %s, so the checks below look there and not at %s.", bare(org), bare(domain)), Evidence: ev}
 			domain = org
 		}
 	}
@@ -332,6 +334,7 @@ func lookupFailed(what string, q engine.Query) engine.Finding {
 		Severity:    SevWarn,
 		Title:       "Could not look up the " + what,
 		Explanation: "The system resolver gave no usable response, so this part was not checked: " + q.Error + ".",
+		Plain:       "One part of the email setup could not be read this time, so it was not checked. Run the check again; if it keeps failing, this Mac's network connection may be the cause.",
 		Evidence:    map[string]any{"question": q.Question, "error": q.Error, EvSources: srcs(q)},
 	}
 }
@@ -373,15 +376,18 @@ func (m *emailRun) mx(domain string) []engine.Finding {
 	switch {
 	case null && len(hosts) == 0:
 		return []engine.Finding{{Severity: SevInfo, Title: bare(domain) + " says it accepts no mail",
+			Plain:       bare(domain) + " is set up to receive no email at all. That is deliberate, and fine for a domain that is not used for mail.",
 			Explanation: "It publishes a null MX record (a single dot), which tells senders not to try. SPF and DMARC still matter, to stop others sending mail in its name.",
 			Evidence:    map[string]any{"mx": []string{"0 ."}, EvSources: srcs(q)}}}
 	case len(hosts) == 0:
 		return []engine.Finding{{Severity: SevInfo, Title: bare(domain) + " has no MX records",
+			Plain:       bare(domain) + " has nowhere for incoming email to go, so mail sent to it is not delivered in the normal way. Nothing needs doing if the domain is not used for email.",
 			Explanation: "Nothing says where mail for this domain goes, so it does not receive mail in the normal way. If it sends none either, an SPF record of \"v=spf1 -all\" and a DMARC policy of reject stop others using its name.",
 			Evidence:    map[string]any{"rcode": q.Rcode, EvSources: srcs(q)}}}
 	}
 	return []engine.Finding{{Severity: SevOK, Title: fmt.Sprintf("Mail for %s goes to %s", bare(domain), plural(len(hosts), "server", "servers")),
 		Explanation: "MX records, lowest number first: " + strings.Join(hosts, ", ") + ".",
+		Plain:       fmt.Sprintf("Incoming email for %s is delivered to %s, so the domain can receive mail.", bare(domain), plural(len(hosts), "mail server", "mail servers")),
 		Evidence:    map[string]any{"mx": hosts, EvSources: srcs(q)}}}
 }
 
@@ -401,6 +407,7 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 		return []engine.Finding{{
 			Severity:    SevWarn,
 			Title:       bare(domain) + " has no SPF record",
+			Plain:       bare(domain) + " does not publish a list of the services allowed to send its email (SPF). Forged mail is harder to spot and genuine mail may be treated as suspect; ask whoever manages the domain to add the list.",
 			Explanation: "SPF lists the servers allowed to send mail for a domain. Without it, receivers cannot tell real mail from forged mail by sender address, and some treat the domain's mail as suspect.",
 			Evidence:    map[string]any{"name": bare(domain), EvSources: srcs(q)},
 		}}
@@ -409,6 +416,7 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 		return []engine.Finding{{
 			Severity:    SevError,
 			Title:       fmt.Sprintf("%s has %d SPF records", bare(domain), len(recs)),
+			Plain:       fmt.Sprintf("%s publishes %d separate lists of services allowed to send its email, and only one is permitted. Mail systems ignore them all, so genuine mail can fail checks; the lists need merging into one.", bare(domain), len(recs)),
 			Explanation: "A domain may have only one. With more than one, receivers give up with a permanent error and SPF fails for all of the domain's mail. Merge them into a single record.",
 			Evidence:    map[string]any{"records": recs, EvSources: []engine.Source{mailTXT("", q, "v=spf1")}},
 		}}
@@ -430,6 +438,7 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 		out = append(out, engine.Finding{
 			Severity:    SevError,
 			Title:       fmt.Sprintf("SPF needs %d DNS lookups; the limit is %d", total, SPFLookupLimit),
+			Plain:       fmt.Sprintf("The list of services allowed to send email for %s has grown too long for mail systems to read (%d steps against a limit of %d), so genuine mail can fail checks. Remove services no longer used.", bare(domain), total, SPFLookupLimit),
 			Explanation: "Receivers stop after ten lookups and return a permanent error, so SPF fails for the domain's mail even from allowed servers. Every include, a, mx, exists and redirect costs one, including those inside included records. Remove includes for services no longer used, or replace small ones with their ip4 and ip6 ranges.",
 			Evidence:    ev,
 		})
@@ -437,6 +446,7 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 		out = append(out, engine.Finding{
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("SPF is valid and uses %d of %d DNS lookups", total, SPFLookupLimit),
+			Plain:       fmt.Sprintf("%s publishes a working list of the services allowed to send its email, which helps mail systems spot forgeries.", bare(domain)),
 			Explanation: "The record parses, every included record exists, and the lookup count is within the limit. " + policy,
 			Evidence:    ev,
 		})
@@ -444,6 +454,7 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 		out = append(out, engine.Finding{
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("SPF uses %d of %d DNS lookups", total, SPFLookupLimit),
+			Plain:       fmt.Sprintf("%s publishes a list of the services allowed to send its email, and its length is within the limit, but the list has faults that are set out next.", bare(domain)),
 			Explanation: "The lookup count is within the limit, but the record has other problems, listed next. " + policy,
 			Evidence:    ev,
 		})
@@ -458,7 +469,13 @@ func (m *emailRun) walkSPF(record, domain string, path []string, trail spfTrail)
 	top := len(path) == 1
 	problem := func(n *SPFNode, sev, title, why string) {
 		n.Problem = why
-		problems = append(problems, engine.Finding{Severity: sev, Title: title, Explanation: why,
+		plain := "The list of services allowed to send email for " + bare(domain) + " has a weak spot that makes it less effective at stopping forged mail. Whoever manages the domain should tidy it."
+		if sev == SevError {
+			plain = "The list of services allowed to send email for " + bare(domain) + " contains a mistake, so genuine mail can fail checks. Whoever manages the domain should correct it."
+		} else if sev == SevInfo {
+			plain = "The list of services allowed to send email for " + bare(domain) + " contains an entry worth a second look, though nothing is broken."
+		}
+		problems = append(problems, engine.Finding{Severity: sev, Title: title, Explanation: why, Plain: plain,
 			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1], EvSources: append([]engine.Source{}, trail.chain...)}})
 	}
 	seenAll := false
@@ -567,6 +584,7 @@ func (m *emailRun) walkSPF(record, domain string, path []string, trail spfTrail)
 			problems = append(problems, engine.Finding{
 				Severity:    SevWarn,
 				Title:       "SPF does not end in \"all\"",
+				Plain:       "The list of services allowed to send email for " + bare(domain) + " does not say what to do with mail from anyone else, so forged mail is not flagged. Whoever manages the domain should add that final instruction.",
 				Explanation: "Without -all or ~all at the end, mail from servers the record does not list gets a neutral result, as if there were no SPF record for them. Add ~all, or -all once you are sure every sending service is listed.",
 				Evidence:    map[string]any{"record": record, EvSources: append([]engine.Source{}, trail.chain...)},
 			})
@@ -591,6 +609,7 @@ func (m *emailRun) follow(n *SPFNode, path []string, problems *[]engine.Finding,
 	fail := func(title, why string) {
 		n.Problem = why
 		*problems = append(*problems, engine.Finding{Severity: SevError, Title: title, Explanation: why,
+			Plain: "The list of services allowed to send email points at another list that is missing or broken, so genuine mail can fail checks. Whoever manages the domain should remove or correct that entry.",
 			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1], "path": append(append([]string{}, path...), n.Domain),
 				EvSources: append(append([]engine.Source{}, trail.chain...), looked...)}})
 	}
@@ -715,22 +734,26 @@ func (m *emailRun) dkim(domain string, selectors []string, typed bool) []engine.
 			case t["p"] == "":
 				row["key"] = "revoked"
 				out = append(out, engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("The DKIM key for selector %s is revoked", s),
+					Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) has been withdrawn. That is the normal way to retire a key and only matters if mail is still signed with it.", s),
 					Explanation: "The record exists with an empty key (p=), which tells receivers that signatures made with this selector are no longer valid. That is the right way to retire a key; it is a problem only if mail is still being signed with it.",
 					Evidence:    map[string]any{"selector": s, "record": r.records[0], EvSources: one}})
 			case err != nil:
 				row["key"] = "unreadable"
 				out = append(out, engine.Finding{Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s cannot be read", s),
+					Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) is damaged, so mail signed with it fails checks. It needs publishing again, copied exactly from the mail service.", s),
 					Explanation: "The p= value is not a valid public key, so receivers cannot check signatures made with this selector and DKIM fails. It is usually a copy-and-paste error: a missing piece, or quote marks inside the value.",
 					Evidence:    map[string]any{"selector": s, "record": r.records[0], "error": err.Error(), EvSources: one}})
 			default:
 				row["key"] = fmt.Sprintf("%s %d bits", kind, bits)
 				if kind == "RSA" && bits < 1024 {
 					out = append(out, engine.Finding{Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s is too short (%d bits)", s, bits),
+						Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) is too weak to be trusted, so large mail providers ignore it. Replace it with a stronger key from the mail service.", s),
 						Explanation: "RSA keys under 1024 bits can be broken and large receivers ignore signatures made with them. Publish a 2048-bit key.",
 						Evidence: map[string]any{"selector": s, "bits": bits, EvSources: append(append([]engine.Source{}, one...),
 							srcNote("Key size", "Size of the public key in p=", "Decoded by dnsview from the record above (no lookup)", fmt.Sprintf("%s, %d bits", kind, bits)))}})
 				} else if kind == "RSA" && bits < 2048 {
 					out = append(out, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("The DKIM key for selector %s is %d bits", s, bits),
+						Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) works but is smaller than now recommended. Consider a stronger key when convenient.", s),
 						Explanation: "It still works, but 2048 bits is now the recommended size for RSA keys.",
 						Evidence: map[string]any{"selector": s, "bits": bits, EvSources: append(append([]engine.Source{}, one...),
 							srcNote("Key size", "Size of the public key in p=", "Decoded by dnsview from the record above (no lookup)", fmt.Sprintf("%s, %d bits", kind, bits)))}})
@@ -744,7 +767,8 @@ func (m *emailRun) dkim(domain string, selectors []string, typed bool) []engine.
 	switch {
 	case len(found) > 0:
 		head = engine.Finding{Severity: SevOK, Title: fmt.Sprintf("DKIM key found for %s %s", map[bool]string{true: "selector", false: "selectors"}[len(found) == 1], join(found)),
-			Explanation: "A DKIM record lets receivers check that a message was signed by the domain and not changed on the way."}
+			Explanation: "A DKIM record lets receivers check that a message was signed by the domain and not changed on the way.",
+			Plain:       fmt.Sprintf("Email from %s can be signed, so receivers can check a message really came from the domain and was not altered (DKIM).", bare(domain))}
 		if !typed {
 			head.Explanation += " dnsview tried the common selector names; a mail service using another name is not shown unless you enter its selector."
 		} else if len(missing) > 0 {
@@ -752,10 +776,12 @@ func (m *emailRun) dkim(domain string, selectors []string, typed bool) []engine.
 		}
 	case typed:
 		head = engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("No DKIM key found for %s %s", map[bool]string{true: "selector", false: "selectors"}[len(selectors) == 1], join(selectors)),
-			Explanation: "Nothing is published at that selector, so signatures naming it cannot be checked and DKIM fails for them. Check the selector against the s= value in the DKIM-Signature header of a message the domain sent."}
+			Explanation: "Nothing is published at that selector, so signatures naming it cannot be checked and DKIM fails for them. Check the selector against the s= value in the DKIM-Signature header of a message the domain sent.",
+			Plain:       "No signing key was found under the name you entered, so email signed with that name cannot be verified. Check the name against a message the domain has sent."}
 	default:
 		head = engine.Finding{Severity: SevInfo, Title: "No DKIM key found at the common selectors",
-			Explanation: "DKIM keys cannot be listed, only fetched by selector name, and none of the usual names has one. The domain may sign with another selector: find it in the s= value of the DKIM-Signature header of a message it sent, and enter it in the selector field."}
+			Explanation: "DKIM keys cannot be listed, only fetched by selector name, and none of the usual names has one. The domain may sign with another selector: find it in the s= value of the DKIM-Signature header of a message it sent, and enter it in the selector field.",
+			Plain:       "No email signing key was found under the usual names. The domain may still sign its mail under a name this check did not try, so this is not proof that signing is missing."}
 	}
 	head.Evidence = ev
 	return append([]engine.Finding{head}, out...)
@@ -816,6 +842,7 @@ func (m *emailRun) dmarc(domain string) ([]engine.Finding, string) {
 		}
 		if len(recs) > 1 {
 			return []engine.Finding{{Severity: SevError, Title: fmt.Sprintf("%s has %d DMARC records", at, len(recs)),
+				Plain:       fmt.Sprintf("%s publishes %d forged-mail policies and only one is permitted, so mail systems ignore them all. Remove the extras.", at, len(recs)),
 				Explanation: "A domain may have only one. With more than one, receivers ignore them all and apply no DMARC policy.",
 				Evidence:    map[string]any{"records": recs, EvSources: asked}}}, ""
 		}
@@ -824,6 +851,7 @@ func (m *emailRun) dmarc(domain string) ([]engine.Finding, string) {
 	return []engine.Finding{{
 		Severity:    SevWarn,
 		Title:       bare(domain) + " has no DMARC record",
+		Plain:       bare(domain) + " has no policy telling mail systems what to do with email that pretends to come from it (DMARC), so forged mail may be delivered. Ask whoever manages the domain to add one.",
 		Explanation: "DMARC tells receivers what to do with mail that fails SPF and DKIM, and where to send reports. Without it, forged mail using this domain is judged by each receiver's own rules, and the large mailbox providers now expect bulk senders to have one. Start with \"v=DMARC1; p=none; rua=mailto:…\" to collect reports.",
 		Evidence:    map[string]any{"looked_at": tried, EvSources: asked},
 	}}, ""
@@ -845,15 +873,19 @@ func dmarcFindings(record, domain, at string, inherited bool, asked []engine.Sou
 	switch policy {
 	case "reject":
 		head = engine.Finding{Severity: SevOK, Title: "DMARC tells receivers to reject mail that fails",
-			Explanation: "Mail that claims to be from this domain but passes neither SPF nor DKIM for it is refused. This is the strongest setting." + where}
+			Explanation: "Mail that claims to be from this domain but passes neither SPF nor DKIM for it is refused. This is the strongest setting." + where,
+			Plain:       "Email that pretends to come from " + domain + " is refused by mail systems. This is the strongest protection against forgery."}
 	case "quarantine":
 		head = engine.Finding{Severity: SevOK, Title: "DMARC tells receivers to quarantine mail that fails",
-			Explanation: "Mail that claims to be from this domain but passes neither SPF nor DKIM for it goes to the spam folder." + where}
+			Explanation: "Mail that claims to be from this domain but passes neither SPF nor DKIM for it goes to the spam folder." + where,
+			Plain:       "Email that pretends to come from " + domain + " is sent to the spam folder. That is good protection; refusing it outright would be one step stronger."}
 	case "none":
 		head = engine.Finding{Severity: SevWarn, Title: "DMARC is in monitoring mode only (p=none)",
-			Explanation: "Receivers deliver failing mail as usual and only send reports, so forged mail is not stopped. That is the right first step; once the reports show all real mail passing, move to quarantine and then reject." + where}
+			Explanation: "Receivers deliver failing mail as usual and only send reports, so forged mail is not stopped. That is the right first step; once the reports show all real mail passing, move to quarantine and then reject." + where,
+			Plain:       "Email that pretends to come from " + domain + " is reported but still delivered, so forgeries are not blocked. Once the reports show genuine mail passing, tighten the policy."}
 	default:
 		return []engine.Finding{{Severity: SevError, Title: "The DMARC record has no valid policy",
+			Plain:       "The policy for email that pretends to come from " + domain + " is written incorrectly, so mail systems ignore it and forgeries are not blocked. It needs correcting.",
 			Explanation: fmt.Sprintf("A DMARC record must have p=none, p=quarantine or p=reject; this one has p=%q. Receivers ignore a record they cannot read.", t["p"]) + where,
 			Evidence:    ev}}, ""
 	}
@@ -874,6 +906,7 @@ func dmarcFindings(record, domain, at string, inherited bool, asked []engine.Sou
 	out = append(out, head)
 	if t["rua"] == "" {
 		out = append(out, engine.Finding{Severity: SevInfo, Title: "DMARC has no address for reports",
+			Plain:       "Nobody receives the reports that show who is sending email as " + domain + ". Adding a reporting address would make problems and forgeries visible.",
 			Explanation: "Without rua=, receivers send no summary reports, so there is no way to see who is sending mail as this domain or whether real mail is failing.",
 			Evidence:    map[string]any{"record": record, EvSources: asked[len(asked)-1:]}})
 	}
@@ -888,10 +921,12 @@ func (m *emailRun) mtaSTS(domain string) []engine.Finding {
 	recs := withPrefix(all, "v=STSv1")
 	if len(recs) == 0 {
 		return []engine.Finding{{Severity: SevInfo, Title: "No MTA-STS record",
+			Plain:       "The domain does not insist that email sent to it travels encrypted. That is optional and most domains do not set it.",
 			Explanation: "MTA-STS lets a domain require that mail sent to it travels over verified TLS. It is optional; without it, delivery falls back to unencrypted when TLS cannot be set up.",
 			Evidence:    map[string]any{"name": "_mta-sts." + bare(domain), EvSources: srcs(q)}}}
 	}
 	return []engine.Finding{{Severity: SevOK, Title: "MTA-STS record is present",
+		Plain:       "The domain asks that email sent to it travels encrypted, which protects messages on the way in.",
 		Explanation: fmt.Sprintf("The record announces a policy with id %q. dnsview checks the DNS record only; the policy file itself, served over HTTPS at mta-sts.%s, is not fetched.", tags(recs[0])["id"], bare(domain)),
 		Evidence:    map[string]any{"record": recs[0], EvSources: []engine.Source{mailTXT("", q, "v=STSv1")}}}}
 }
@@ -904,11 +939,13 @@ func (m *emailRun) bimi(domain, dmarcPolicy string) []engine.Finding {
 	recs := withPrefix(all, "v=BIMI1")
 	if len(recs) == 0 {
 		return []engine.Finding{{Severity: SevInfo, Title: "No BIMI record",
+			Plain:       "The domain has not set a brand logo for mail apps to show beside its messages. That is optional.",
 			Explanation: "BIMI lets mail apps show a brand logo beside messages that pass DMARC. It is optional.",
 			Evidence:    map[string]any{"name": "default._bimi." + bare(domain), EvSources: srcs(q)}}}
 	}
 	t := tags(recs[0])
 	f := engine.Finding{Severity: SevOK, Title: "BIMI record is present",
+		Plain:       "The domain has set a brand logo for mail apps to show beside its messages.",
 		Explanation: "The record names a logo for mail apps to show. dnsview checks the DNS record only; the logo and its certificate are not fetched.",
 		Evidence:    map[string]any{"record": recs[0], "logo": t["l"], "certificate": t["a"], EvSources: []engine.Source{mailTXT("", q, "v=BIMI1")}}}
 	if dmarcPolicy != "quarantine" && dmarcPolicy != "reject" {
@@ -920,6 +957,7 @@ func (m *emailRun) bimi(domain, dmarcPolicy string) []engine.Finding {
 		f.Severity = SevWarn
 		f.Title = "BIMI record is present, but DMARC is not enforcing"
 		f.Explanation = "Mail apps only show a BIMI logo for domains whose DMARC policy is quarantine or reject, so this record has no effect yet."
+		f.Plain = "The domain has set a brand logo for its email, but mail apps will not show it until forged mail is blocked and not only reported."
 	}
 	return []engine.Finding{f}
 }

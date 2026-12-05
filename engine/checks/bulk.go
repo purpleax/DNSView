@@ -257,6 +257,7 @@ send:
 			plural(len(names), "name", "names"), resolver),
 		Explanation: fmt.Sprintf("Of the %s: %s. Questions were sent no faster than %d a second.",
 			plural(len(rows), "question", "questions"), strings.Join(parts, ", "), BulkRate),
+		Plain: bulkPlain(len(names), len(rows), counts),
 		Evidence: map[string]any{"rows": rows, "types": typeList, "names": len(names), "resolver": resolver, "counts": counts,
 			EvSources: bulkSources(res.Queries)},
 	})
@@ -372,4 +373,21 @@ func bulkSources(qs []engine.Query) []engine.Source {
 		out = append(out, src(q))
 	}
 	return out
+}
+
+// bulkPlain sums a bulk run up for someone who does not work with DNS.
+func bulkPlain(names, rows int, counts map[string]int) string {
+	out := fmt.Sprintf("%s looked up for %s.", capital(plural(rows, "question was", "questions were")), plural(names, "name", "names"))
+	missing, failed := counts["NXDOMAIN"], counts["FAILED"]+counts["other"]
+	switch {
+	case failed == rows:
+		return out + " None of them got a reply; check that this Mac is online and try again."
+	case failed > 0 && missing > 0:
+		return out + fmt.Sprintf(" %d did not get a proper reply and %d asked about names that do not exist; the table shows which.", failed, missing)
+	case failed > 0:
+		return out + fmt.Sprintf(" %d did not get a proper reply; the table shows which, and they are worth trying again.", failed)
+	case missing > 0:
+		return out + fmt.Sprintf(" %d asked about names that do not exist; check those for spelling.", missing)
+	}
+	return out + " Every one got a reply."
 }

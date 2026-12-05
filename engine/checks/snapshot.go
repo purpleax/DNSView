@@ -222,22 +222,26 @@ func Snapshot(ctx context.Context, e *engine.Engine, req SnapshotRequest, emit f
 	head := engine.Finding{Severity: SevOK,
 		Title:       fmt.Sprintf("Snapshot of %s: %s of %s", host, plural(len(records), "record", "records"), plural(len(types), "type", "types")),
 		Explanation: fmt.Sprintf("Read from %s on %s. Make the change, then compare with this snapshot to see exactly what differs.", from, res.Started.Format("2 January 2006 at 15:04 UTC")),
+		Plain:       fmt.Sprintf("A copy of the %s that %s publishes now has been saved. Make your change, then compare with this copy to see what is different.", plural(len(records), "setting", "settings"), host),
 		Evidence:    map[string]any{"records": records, "source": source, "zone": bare(zone), "unread": unread, EvSources: asked}}
 	if len(records) == 0 {
 		head.Severity = SevInfo
 		head.Title = fmt.Sprintf("Snapshot of %s: no records", host)
 		head.Explanation = fmt.Sprintf("Read from %s on %s. There is nothing at this name now; a later comparison will show whatever is added.", from, res.Started.Format("2 January 2006 at 15:04 UTC"))
+		head.Plain = fmt.Sprintf("%s has nothing published at the moment, and that has been saved. A later comparison will show anything that gets added.", host)
 	}
 	if len(unread) == len(snapshotTypes) {
 		head.Severity = SevError
 		head.Title = fmt.Sprintf("Could not read the records of %s", host)
 		head.Explanation = fmt.Sprintf("None of the questions put to %s got a usable answer, so this is not a snapshot to compare with.", from)
+		head.Plain = fmt.Sprintf("The settings of %s could not be read, so no usable copy was saved. Check the name and your connection, then take the snapshot again.", host)
 	}
 	res.Findings = append(res.Findings, head)
 	if source == SnapResolver {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn,
 			Title:       "Read through the system resolver, not the zone's nameservers",
 			Explanation: capital(fellBack) + ". The resolver may be answering from its cache, so a change can take up to the record's TTL to show here, and the TTLs are the time left in the cache and are not compared.",
+			Plain:       "The domain's own servers could not be asked, so this copy was read through this Mac's usual DNS service. It may be slightly out of date, so a very recent change might not show yet.",
 			Evidence:    map[string]any{EvSources: walkSources(d, c.qs)}})
 	}
 	if len(unread) > 0 && len(unread) < len(snapshotTypes) {
@@ -248,6 +252,7 @@ func Snapshot(ctx context.Context, e *engine.Engine, req SnapshotRequest, emit f
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn,
 			Title:       fmt.Sprintf("%s could not be read", capital(plural(len(unread), "record type", "record types"))),
 			Explanation: fmt.Sprintf("The questions for %s got no usable answer, so the snapshot says nothing about them and a comparison leaves them out.", join(unread)),
+			Plain:       fmt.Sprintf("%d of the %d kinds of setting could not be read, so this copy is incomplete and a comparison will leave those out. Take the snapshot again for a full copy.", len(unread), len(snapshotTypes)),
 			Evidence:    map[string]any{"types": unread, EvSources: failed}})
 	}
 
@@ -439,12 +444,15 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		case len(was) == 0:
 			f.Title = fmt.Sprintf("%s added: %s", plural(len(is), t+" record", t+" records"), strings.Join(is, ", "))
 			f.Explanation = fmt.Sprintf("There was no %s record at %s in the earlier snapshot.", t, host)
+			f.Plain = fmt.Sprintf("%s now has %s that it did not have before.", host, plural(len(is), plainKind(t)+" entry", plainKind(t)+" entries"))
 		case len(is) == 0:
 			f.Title = fmt.Sprintf("%s removed: %s", plural(len(was), t+" record", t+" records"), strings.Join(was, ", "))
 			f.Explanation = fmt.Sprintf("%s has no %s record now.", host, t)
+			f.Plain = fmt.Sprintf("%s no longer has the %s it had before.", host, plural(len(was), plainKind(t)+" entry", plainKind(t)+" entries"))
 		default:
 			f.Title = fmt.Sprintf("%s records changed", t)
 			f.Explanation = fmt.Sprintf("Before: %s. Now: %s.", strings.Join(was, ", "), strings.Join(is, ", "))
+			f.Plain = fmt.Sprintf("The %s entries of %s are different from before: there were %d and there are now %d.", plainKind(t), host, len(was), len(is))
 		}
 		if t == "CNAME" {
 			var from, to *service
@@ -457,10 +465,13 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 			switch {
 			case from != nil && to != nil && from.Name != to.Name:
 				f.Explanation += fmt.Sprintf(" The name has moved from %s to %s, going by dnsview's built-in list.", from.Name, to.Name)
+				f.Plain += fmt.Sprintf(" The name has moved from %s to %s.", from.Name, to.Name)
 			case to != nil && from == nil:
 				f.Explanation += fmt.Sprintf(" The new alias belongs to %s, going by dnsview's built-in list.", to.Name)
+				f.Plain += fmt.Sprintf(" It now points at %s.", to.Name)
 			case from != nil && to == nil:
 				f.Explanation += fmt.Sprintf(" The old alias belonged to %s, going by dnsview's built-in list.", from.Name)
+				f.Plain += fmt.Sprintf(" It used to point at %s.", from.Name)
 			}
 		}
 		out = append(out, f)
@@ -484,6 +495,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 			out = append(out, engine.Finding{Severity: SevInfo,
 				Title:       fmt.Sprintf("%s changed on %s", capital(plural(len(lines), "TTL", "TTLs")), plural(len(lines), "record that is otherwise the same", "records that are otherwise the same")),
 				Explanation: capital(strings.Join(lines, "; ")) + ". A TTL is how long resolvers keep the answer before asking again.",
+				Plain:       fmt.Sprintf("How long answers are remembered has changed for %s. The values themselves are the same, so nothing points anywhere new.", plural(len(lines), "entry", "entries")),
 				Evidence:    map[string]any{"ttl_changes": lines, EvSources: srcs}})
 		} else {
 			ttls = 0
@@ -493,6 +505,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		out = append(out, engine.Finding{Severity: SevInfo,
 			Title:       fmt.Sprintf("The zone's serial moved from %s to %s", serialWas, serialIs),
 			Explanation: "The serial is the zone's version number, so the zone has been edited since the earlier snapshot. That alone is not a change at this name; any that were made are listed above.",
+			Plain:       "The domain's settings have been edited somewhere since the earlier copy. That alone does not change this name.",
 			Evidence:    map[string]any{"serial_before": serialWas, "serial_after": serialIs, EvSources: []engine.Source{earlier("SOA"), latest("SOA")}}})
 	}
 
@@ -513,6 +526,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 	if added+removed+ttls == 0 {
 		head.Title = fmt.Sprintf("Nothing has changed at %s since %s", host, when)
 		head.Explanation = fmt.Sprintf("Every one of the %s is the same as in the earlier snapshot.", plural(len(now.Records), "record", "records"))
+		head.Plain = fmt.Sprintf("Nothing is different at %s: all %s match the copy saved on %s.", host, plural(len(now.Records), "setting", "settings"), when)
 		if serialOnly {
 			head.Explanation = "The records at this name are the same as in the earlier snapshot, though the zone has been edited elsewhere."
 		}
@@ -529,13 +543,38 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		}
 		head.Severity = SevInfo
 		head.Title = fmt.Sprintf("%s has changed since %s: %s", host, when, strings.Join(parts, ", "))
+		head.Plain = fmt.Sprintf("The settings of %s are different from the copy saved on %s: %d added, %d removed and %d kept with a new remembering time. The lines below say which.", host, when, added, removed, ttls)
 		head.Explanation = "The findings below say what differs, record type by record type. Both snapshots were read without a cache in between, so this is what the zone publishes, not what a resolver still remembers."
 		if !compareTTL {
 			head.Explanation = "The findings below say what differs, record type by record type. One of the two snapshots was read through the system resolver, so TTLs are not compared and a recent change may not show yet."
 		}
 	}
 	if len(skip) > 0 {
+		head.Plain += fmt.Sprintf(" %s could not be compared because one of the copies is incomplete.", capital(plural(len(skip), "kind of setting", "kinds of setting")))
 		head.Explanation += fmt.Sprintf(" %s left out because one of the snapshots could not read them.", capital(join(keys(skip))+map[bool]string{true: " is", false: " are"}[len(skip) == 1]))
 	}
 	return append([]engine.Finding{head}, out...)
+}
+
+// plainKind names a record type for someone who does not work with DNS.
+func plainKind(t string) string {
+	switch t {
+	case "A", "AAAA":
+		return "address"
+	case "CNAME":
+		return "alias"
+	case "MX":
+		return "mail server"
+	case "NS":
+		return "nameserver"
+	case "TXT":
+		return "text"
+	case "CAA":
+		return "certificate permission"
+	case "HTTPS":
+		return "connection hint"
+	case "SOA":
+		return "zone details"
+	}
+	return "other"
 }

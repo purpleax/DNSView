@@ -66,6 +66,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Title:    fmt.Sprintf("Could not find the nameservers for %s", bare(target.Name)),
 			Explanation: fmt.Sprintf("Following the delegations from the root stopped at %s: %s. Run a trace for the full path.",
 				zoneLabel(last.Zone), last.Why),
+			Plain:    fmt.Sprintf("The servers that hold the records for %s could not be found, so nothing could be compared. Check the name is spelt correctly and the domain is still registered.", bare(target.Name)),
 			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why, EvSources: propReferral(d, c)},
 		})
 		return finish()
@@ -133,6 +134,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 		Severity:    SevInfo,
 		Title:       fmt.Sprintf("%s is in the zone %s, served by %s", bare(target.Name), zoneLabel(zone), plural(len(reports), "nameserver", "nameservers")),
 		Explanation: explain,
+		Plain:       fmt.Sprintf("The records for %s are held by %s, and each one was asked directly.", bare(target.Name), plural(len(reports), "nameserver", "nameservers")),
 		Evidence:    withSources(overview, append(propReferral(d, c), reportSources(reports, "soa")...)...),
 	})
 
@@ -153,11 +155,13 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%d of %d nameservers did not answer for the zone", len(bad), len(reports)),
 			Explanation: join(bad) + " gave no authoritative answer for the zone's SOA record. Resolvers that pick one of them wait and try another, so lookups are slower and can fail. The reason for each is in the evidence.",
+			Plain:       fmt.Sprintf("%d of the domain's %d nameservers did not reply properly (%s), which makes lookups slower and sometimes fail. Ask the DNS provider to check them.", len(bad), len(reports), join(bad)),
 			Evidence:    map[string]any{"errors": why, EvSources: reportSources(failedReports(reports), "soa")},
 		}
 		if len(good) == 0 {
 			f.Severity, f.Title = SevError, "No nameserver answered for the zone"
 			f.Explanation = "None of the zone's nameservers gave an authoritative answer, so there is nothing to compare. Names in this zone will fail to resolve. The reason for each is in the evidence."
+			f.Plain = "None of the domain's nameservers replied properly, so names under it will not work. Contact the DNS provider straight away."
 		}
 		res.Findings = append(res.Findings, f)
 	}
@@ -182,6 +186,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Title:    "The nameservers have different SOA serials",
 			Explanation: "The serial is the zone's version number: " + strings.Join(parts, "; ") +
 				". Either a change is still being copied from the primary to the others, or one of them has stopped updating. If the serials still differ after the zone's refresh time, check zone transfers to the server that is behind.",
+			Plain:    "The domain's nameservers hold different versions of its records. A recent change may still be copying across; if it stays like this, ask the DNS provider why one server is behind.",
 			Evidence: map[string]any{"serials": bySerial, EvSources: reportSources(good, "soa")},
 		})
 	case len(good) > 1:
@@ -189,6 +194,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d nameservers have the same SOA serial (%s)", len(good), serials[0]),
 			Explanation: "Every nameserver holds the same version of the zone.",
+			Plain:       fmt.Sprintf("All %d of the domain's nameservers hold the same version of its records.", len(good)),
 			Evidence:    map[string]any{"serials": bySerial, EvSources: reportSources(good, "soa")},
 		})
 	default:
@@ -196,6 +202,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevInfo,
 			Title:       "Only one nameserver answered, so there is nothing to compare",
 			Explanation: fmt.Sprintf("%s has SOA serial %s.", good[0].host, good[0].serial),
+			Plain:       fmt.Sprintf("Only %s replied, so there was no second server to compare it with.", good[0].host),
 			Evidence:    map[string]any{"serials": bySerial, EvSources: reportSources(good, "soa")},
 		})
 	}
@@ -223,6 +230,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("The nameservers give different answers for %s", question),
 			Explanation: "Which answer a resolver gets depends on which nameserver it happens to ask, so people will see different results until every nameserver has the same data. The evidence lists who gives which answer.",
+			Plain:       fmt.Sprintf("The domain's nameservers give different answers for %s, so people will see different results until they match. Wait if a change was made recently; otherwise ask the DNS provider to check.", bare(target.Name)),
 			Evidence:    map[string]any{"answers": answers, EvSources: reportSources(good, "answer")},
 		})
 	case answered > 1:
@@ -230,6 +238,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d nameservers give the same answer for %s", answered, question),
 			Explanation: "The record is the same at the source everywhere. If a resolver still shows something else, it is serving an older copy from its cache until the TTL runs out.",
+			Plain:       fmt.Sprintf("All %d nameservers that replied give the same answer for %s, so the change is complete at the source. Anywhere still showing an older answer will catch up by itself.", answered, bare(target.Name)),
 			Evidence:    map[string]any{"answers": answers, EvSources: reportSources(good, "answer")},
 		})
 	}
@@ -247,6 +256,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevWarn,
 			Title:       "The nameservers disagree about the zone's NS records",
 			Explanation: "Each nameserver was asked which nameservers serve the zone and they gave different lists, which means they hold different versions of the zone.",
+			Plain:       "The domain's nameservers do not agree on which servers look after the domain, so they hold different versions of its records. Ask the DNS provider to bring them into line.",
 			Evidence:    map[string]any{"lists": lists, EvSources: reportSources(good, "ns")},
 		})
 	}
@@ -259,6 +269,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 				Severity:    SevOK,
 				Title:       "The parent zone and the zone itself list the same nameservers",
 				Explanation: "The delegation at the parent matches the zone's own NS records.",
+				Plain:       "The list of nameservers held at the registry matches the list the domain publishes itself.",
 				Evidence:    ev,
 			})
 		} else {
@@ -273,6 +284,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 				Severity:    SevWarn,
 				Title:       "The parent zone and the zone itself list different nameservers",
 				Explanation: strings.Join(parts, ". ") + ". Make the registrar's nameserver list and the zone's NS records the same.",
+				Plain:       "The list of nameservers held at the registry is not the same as the list the domain publishes itself. Make the nameserver list at the registrar match the one at the DNS provider.",
 				Evidence:    ev,
 			})
 		}

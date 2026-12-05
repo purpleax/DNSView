@@ -320,6 +320,9 @@ func TestSubdomains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
+	}
 	if *hits != 1 {
 		t.Errorf("crt.sh was asked %d times, want 1", *hits)
 	}
@@ -385,6 +388,9 @@ func TestSubdomainsMapTheEstate(t *testing.T) {
 		res, err := checks.Subdomains(context.Background(), e, ext, checks.SubdomainsRequest{Name: "example.test", Owner: owner}, nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, f := range res.Findings {
+			requirePlainFinding(t, f)
 		}
 		var rows []checks.SubdomainRow
 		viaJSON(t, titled(t, res, "4 names found in certificate logs for example.test").Evidence["rows"], &rows)
@@ -504,6 +510,9 @@ func TestSubdomainsWhenCrtShIsDown(t *testing.T) {
 	res, err := checks.Subdomains(context.Background(), e, ext, checks.SubdomainsRequest{Name: "example.test"}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
 	}
 	f := titled(t, res, "crt.sh is not answering")
 	if f.Severity != checks.SevError || !strings.Contains(f.Explanation, "HTTP 502") || !strings.Contains(f.Explanation, "Try again") {
@@ -773,6 +782,7 @@ func TestRegionalRound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	if res.Feature != "regional" {
 		t.Errorf("feature %q", res.Feature)
 	}
@@ -865,6 +875,7 @@ func TestRegionalDoneAndNotPublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	if !round.Done || round.Overall != 100 || round.WorstCase != nil || round.Errors != 1 {
 		t.Errorf("round: %+v", round)
 	}
@@ -883,10 +894,12 @@ func TestRegionalDoneAndNotPublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	if !round.Done || round.Expected != "an address in 192.0.2.0/24" || round.FromNameservers {
 		t.Errorf("moved-to round: %+v", round)
 	}
 	res, round, _ = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test", MovedTo: "198.51.100.0/24"}, "", nil)
+	requireSourced(t, res)
 	if round.Done || round.New != 0 || round.Old != 8 {
 		t.Errorf("moved-to round, wrong network: %+v", round)
 	}
@@ -898,6 +911,7 @@ func TestRegionalDoneAndNotPublished(t *testing.T) {
 
 	// A value the zone does not serve: nothing can propagate.
 	res, round, _ = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test", Expected: "192.0.2.99"}, "", nil)
+	requireSourced(t, res)
 	if round.Done || round.New != 0 {
 		t.Errorf("round: %+v", round)
 	}
@@ -910,6 +924,7 @@ func TestRegionalDoneAndNotPublished(t *testing.T) {
 	h.NS2.Set("fresh.example.test.", "fresh.example.test. 300 IN A 192.0.2.50")
 	g.answers = map[string]string{"OC": "NXDOMAIN", "AS": "A 192.0.2.50 300", "EU": "NXDOMAIN", "NA": "NXDOMAIN", "SA": "NXDOMAIN", "AF": "NXDOMAIN"}
 	res, round, _ = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "fresh.example.test", Expected: "192.0.2.50"}, "", nil)
+	requireSourced(t, res)
 	if round.OldTTL != 300 || round.WorstCase == nil {
 		t.Errorf("negative TTL: old TTL %d worst case %v", round.OldTTL, round.WorstCase)
 	}
@@ -928,6 +943,7 @@ func TestRegionalTakesTheNewValueFromTheNameservers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	// The zone serves 192.0.2.10: 4 probes and 3 resolvers have it, 1 probe does not.
 	if round.Expected != "192.0.2.10" || !round.FromNameservers || round.New != 7 || round.Old != 1 || round.Errors != 1 || round.Done {
 		t.Errorf("round: %+v", round)
@@ -974,6 +990,7 @@ func TestRegionalAllowanceUsedUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	f := titled(t, res, "Globalping's allowance is used up")
 	if f.Severity != checks.SevError || !strings.Contains(f.Explanation, "run out of tests for this hour.") || !strings.Contains(f.Explanation, "next try is at") {
 		t.Errorf("finding: %+v", f)

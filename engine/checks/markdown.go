@@ -266,30 +266,20 @@ func mdSources(b *strings.Builder, f engine.Finding) {
 // for each section, and the CDN map as a table. The queries are left to
 // the JSON export; a report can hold many hundreds.
 func markdownReport(b *strings.Builder, res *engine.Result) {
-	section := ""
 	var rows []SubdomainRow
-	for _, f := range res.Findings {
+	var head *engine.Finding
+	var body []engine.Finding
+	bySection := map[string][]engine.Finding{}
+	for i, f := range res.Findings {
 		sec, _ := f.Evidence["section"].(string)
 		if sec == "" {
 			sec = "Other"
 		}
-		if sec != section {
-			if section != "" {
-				b.WriteByte('\n')
-			}
-			fmt.Fprintf(b, "## %s\n\n", mdText(sec))
-			section = sec
+		if sec == SecOverview && head == nil {
+			head = &res.Findings[i]
+			continue
 		}
-		sev := severityLabels[f.Severity]
-		if sev == "" {
-			sev = "Note"
-		}
-		fmt.Fprintf(b, "- **%s: %s**", sev, mdText(f.Title))
-		if e := mdText(f.Explanation); e != "" {
-			b.WriteString("  \n  " + e)
-		}
-		b.WriteByte('\n')
-		mdSources(b, f)
+		bySection[sec] = append(bySection[sec], f)
 		// The rows are typed in a fresh result and plain JSON values in one
 		// opened from history; reading them through JSON covers both.
 		if raw, ok := f.Evidence["rows"]; ok {
@@ -300,6 +290,80 @@ func markdownReport(b *strings.Builder, res *engine.Result) {
 				}
 			}
 		}
+	}
+	// Evidence is numbered in the order it is listed at the end.
+	order := append(append([]string{}, ReportSections...), "Other")
+	number := map[string]int{}
+	for _, sec := range order {
+		for _, f := range bySection[sec] {
+			body = append(body, f)
+			number[sec+"\x00"+f.Title] = len(body)
+		}
+	}
+	plain := func(f engine.Finding) string {
+		if f.Plain != "" {
+			return f.Plain
+		}
+		return f.Title
+	}
+	line := func(f engine.Finding) {
+		sev := severityLabels[f.Severity]
+		if sev == "" {
+			sev = "Note"
+		}
+		sec, _ := f.Evidence["section"].(string)
+		if sec == "" {
+			sec = "Other"
+		}
+		fmt.Fprintf(b, "- **%s:** %s (evidence %d)\n", sev, mdText(plain(f)), number[sec+"\x00"+f.Title])
+	}
+
+	if head != nil {
+		fmt.Fprintf(b, "## In short\n\n%s\n\n", mdText(plain(*head)))
+	}
+	b.WriteString("## Needs attention\n\n")
+	problems := 0
+	for _, sev := range []string{SevError, SevWarn} {
+		for _, f := range body {
+			if f.Severity == sev {
+				line(f)
+				problems++
+			}
+		}
+	}
+	if problems == 0 {
+		b.WriteString("Nothing found needs attention.\n")
+	}
+	for _, sec := range order {
+		if len(bySection[sec]) == 0 {
+			continue
+		}
+		fmt.Fprintf(b, "\n## %s\n\n", mdText(sec))
+		for _, f := range bySection[sec] {
+			line(f)
+		}
+	}
+	b.WriteString("\n## Evidence\n\nEvery statement above in technical terms, with each question asked, who answered and the answer in full.\n")
+	section := ""
+	for i, f := range body {
+		sec, _ := f.Evidence["section"].(string)
+		if sec == "" {
+			sec = "Other"
+		}
+		if sec != section {
+			fmt.Fprintf(b, "\n### %s\n\n", mdText(sec))
+			section = sec
+		}
+		sev := severityLabels[f.Severity]
+		if sev == "" {
+			sev = "Note"
+		}
+		fmt.Fprintf(b, "- **%d. %s: %s**", i+1, sev, mdText(f.Title))
+		if e := mdText(f.Explanation); e != "" {
+			b.WriteString("  \n  " + e)
+		}
+		b.WriteByte('\n')
+		mdSources(b, f)
 	}
 	b.WriteByte('\n')
 	var table [][]string

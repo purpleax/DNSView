@@ -52,7 +52,24 @@ func email(t *testing.T, e *engine.Engine, name string, selectors ...string) *en
 	if res.Feature != "email" || len(res.Findings) == 0 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
+	mailPlain(t, res)
 	return res
+}
+
+// mailPlain fails when a finding has no plain wording, or wording that
+// leans on DNS and mail terms.
+func mailPlain(t *testing.T, res *engine.Result) {
+	t.Helper()
+	for _, f := range res.Findings {
+		if strings.TrimSpace(f.Plain) == "" || f.Plain == f.Explanation || f.Plain == f.Title || !strings.HasSuffix(f.Plain, ".") {
+			t.Errorf("finding %q has no usable plain wording: %q", f.Title, f.Plain)
+		}
+		for _, w := range []string{"CNAME", "NXDOMAIN", "SERVFAIL", "TTL", "TXT record", "MX record", "A record", "AAAA", "resolver", "apex", "selector", "p=", "include", "lookup"} {
+			if strings.Contains(f.Plain, w) {
+				t.Errorf("plain wording of %q uses %q: %q", f.Title, w, f.Plain)
+			}
+		}
+	}
 }
 
 // emailExact checks the name exactly as entered.
@@ -62,6 +79,7 @@ func emailExact(t *testing.T, e *engine.Engine, name string) *engine.Result {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mailPlain(t, res)
 	return res
 }
 

@@ -306,11 +306,11 @@ func TestRootHintsAreComplete(t *testing.T) {
 
 func TestTraceLooksUpNameserversWithoutGlue(t *testing.T) {
 	h := testdns.NewHierarchy(t)
-	h.TLD.Delegate("noglue.test.", "noglue.test. 300 IN NS ns1.example.test.")
-	h.NS1.Set("noglue.test", "noglue.test. 300 IN A 192.0.2.77")
-	h.NS1.Set("noglue.test", "noglue.test. 300 IN SOA ns1.example.test. hostmaster.example.test. 7 7200 3600 1209600 300")
-	res := trace(t, treeEngine(h, h.Resolver), "noglue.test", "A")
-	if finding(res, checks.SevOK, "noglue.test A was answered by ns1.example.test") == nil {
+	h.TLD.Delegate("elsewhere.test.", "elsewhere.test. 300 IN NS ns1.example.test.")
+	h.NS1.Set("elsewhere.test", "elsewhere.test. 300 IN A 192.0.2.77")
+	h.NS1.Set("elsewhere.test", "elsewhere.test. 300 IN SOA ns1.example.test. hostmaster.example.test. 7 7200 3600 1209600 300")
+	res := trace(t, treeEngine(h, h.Resolver), "elsewhere.test", "A")
+	if finding(res, checks.SevOK, "elsewhere.test A was answered by ns1.example.test") == nil {
 		t.Fatalf("findings: %+v", res.Findings)
 	}
 	// The address came from the system resolver, and the log shows that.

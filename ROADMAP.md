@@ -9,7 +9,7 @@ Everything on the list written on 5 December 2026 has been built. No feature is 
 | Whole-estate CDN map | Subdomains & CDN map |
 | Vendor footprint | Vendors |
 | Multi-CDN and steering detection | CDN & Hosting |
-| Discovery report | Discovery report |
+| Discovery report, as a complete check in plain words | Discovery report |
 | Cutover readiness check | Cutover readiness |
 | Before and after snapshot | Before and after |
 | Cutover watch | Propagation, in the row "Cutover watch: now points at" |
@@ -20,5 +20,6 @@ Everything on the list written on 5 December 2026 has been built. No feature is 
 ## Not built
 
 - A PDF export of the discovery report. It exports as Markdown and JSON.
+- The plain-first layout for the other sections. Every finding has plain wording, but only the discovery report leads with it.
 - Comparing the content of a page between two hosts. Compare hosts reads the status, headers and certificate, not the body.
 - Re-checking the built-in lists from time to time. They were checked against the providers' documentation on 5 December 2026 and corrected. Entries a provider does not document publicly (many domain-verification records, and some response headers) could not be confirmed that way and are unchanged.

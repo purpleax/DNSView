@@ -23,6 +23,7 @@ func bench(t *testing.T, e *engine.Engine, req checks.BenchRequest) (*engine.Res
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	rows := checks.BenchRowsOf(res)
 	if res.Feature != "bench" || len(rows) != len(req.Resolvers) {
 		t.Fatalf("unexpected result: %+v", res)

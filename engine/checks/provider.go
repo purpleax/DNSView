@@ -104,7 +104,9 @@ func providerZones(ctx context.Context, p external.Provider) (*engine.Result, er
 	res.DurationMS = time.Since(start).Milliseconds()
 	if err != nil {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: fmt.Sprintf("Could not list the domains at %s", p.Name()),
-			Explanation: capital(err.Error()) + ".", Evidence: map[string]any{"provider": p.Name(), "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
+			Explanation: capital(err.Error()) + ".",
+			Plain:       fmt.Sprintf("The list of domains in the %s account could not be read. Check that the key saved for it is still valid and try again.", p.Name()),
+			Evidence:    map[string]any{"provider": p.Name(), "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
 		return res, nil
 	}
 	locked := 0
@@ -121,6 +123,7 @@ func providerZones(ctx context.Context, p external.Provider) (*engine.Result, er
 	res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
 		Title:       fmt.Sprintf("%s at %s", capital(plural(len(zones), "domain", "domains")), p.Name()),
 		Explanation: expl,
+		Plain:       fmt.Sprintf("The %s account holds %s. Pick one to compare the settings saved there with what the internet actually sees. Nothing in the account is changed.", p.Name(), plural(len(zones), "domain", "domains")),
 		Evidence:    map[string]any{"provider": p.Name(), "zones": zones, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capLines(zoneLines(zones), 50)...)}})
 	return res, nil
 }
@@ -148,6 +151,7 @@ func providerDrift(ctx context.Context, e *engine.Engine, p external.Provider, z
 	}
 	fail := func(title string, err error) (*engine.Result, error) {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: title, Explanation: capital(err.Error()) + ".",
+			Plain:    fmt.Sprintf("The settings for %s could not be read from the %s account, so they could not be compared with what the internet sees. Try again, or check the key saved for the account.", zone, p.Name()),
 			Evidence: map[string]any{"provider": p.Name(), "zone": zone, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
 		return finish()
 	}
@@ -336,7 +340,17 @@ send:
 	if len(rows) == 0 {
 		expl = fmt.Sprintf("The %s account lists the domain but no DNS records for it. If its DNS is hosted elsewhere, that is expected.", p.Name())
 	}
-	res.Findings = append(res.Findings, engine.Finding{Severity: sev, Title: title, Explanation: expl,
+	plain := fmt.Sprintf("Everything saved for %s at %s is what the internet sees. The account and the live domain agree.", zone, p.Name())
+	switch {
+	case len(rows) == 0:
+		plain = fmt.Sprintf("The %s account lists %s but holds no settings for it. That is expected if the domain's DNS is run by another company.", p.Name(), zone)
+	case compared == 0:
+		plain = fmt.Sprintf("None of the settings saved for %s at %s could be compared with the live domain, because its servers gave no usable answers. Try again later.", zone, p.Name())
+	case len(differs)+len(missing) > 0:
+		plain = fmt.Sprintf("%d of the settings saved for %s at %s %s not what the internet sees. A change made in the last few minutes may still be on its way; otherwise the domain may be run from somewhere else.", len(differs)+len(missing), zone, p.Name(),
+			map[bool]string{true: "is", false: "are"}[len(differs)+len(missing) == 1])
+	}
+	res.Findings = append(res.Findings, engine.Finding{Severity: sev, Title: title, Explanation: expl, Plain: plain,
 		Evidence: map[string]any{"provider": p.Name(), "zone": zone, "rows": rows, "counts": counts, "servers": nsHostsOf(servers), "requests": rec.Sent(),
 			EvSources: append(sentSources("Requests to "+p.Name(), rec.Sent(), fmt.Sprintf("%s in %s for %s", plural(len(records), "record", "records"), plural(len(order), "record set", "record sets"), zone)), sourcesOfSets(allLabels(rows))...)}})
 
@@ -350,6 +364,7 @@ send:
 		}
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Drift between the provider and the live zone",
 			Explanation: strings.Join(ps, " ") + " A change made minutes ago may still be on its way to the nameservers. If not, the zone is being served from somewhere other than these records: check the nameserver comparison below.",
+			Plain:       fmt.Sprintf("Some settings saved at %s are not live. If they were changed minutes ago, wait and run this again; if not, the domain is probably being served by a different company than the one holding these settings.", p.Name()),
 			Evidence:    map[string]any{"differs": differs, "missing": missing, EvSources: sourcesOfSets(differs, missing)}})
 	}
 
@@ -366,14 +381,18 @@ send:
 	switch {
 	case nsErr != nil:
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Could not read the nameservers set at %s", p.Name()),
-			Explanation: capital(nsErr.Error()) + ".", Evidence: map[string]any{"live": liveNS, EvSources: nsFrom()}})
+			Explanation: capital(nsErr.Error()) + ".",
+			Plain:       fmt.Sprintf("%s did not say which DNS servers it has set for the domain, so that part could not be compared.", p.Name()),
+			Evidence:    map[string]any{"live": liveNS, EvSources: nsFrom()}})
 	default:
 		sort.Strings(liveNS)
 		only, extra := diff(provNS, liveNS), diff(liveNS, provNS)
 		ev := map[string]any{"provider": provNS, "live": liveNS, EvSources: nsFrom()}
 		if len(only) == 0 && len(extra) == 0 {
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: fmt.Sprintf("The nameservers set at %s are the ones in use", p.Name()),
-				Explanation: fmt.Sprintf("%s has %s set for the domain, and the zone answers with the same list.", p.Name(), join(provNS)), Evidence: ev})
+				Explanation: fmt.Sprintf("%s has %s set for the domain, and the zone answers with the same list.", p.Name(), join(provNS)),
+				Plain:       fmt.Sprintf("The DNS servers chosen in the %s account are the ones the domain really uses, so the settings there are the live ones.", p.Name()),
+				Evidence:    ev})
 		} else {
 			var ps []string
 			if len(only) > 0 {
@@ -384,6 +403,7 @@ send:
 			}
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("The nameservers set at %s differ from the ones in use", p.Name()),
 				Explanation: strings.Join(ps, " ") + " If the domain's DNS is hosted somewhere else, the records at " + p.Name() + " are not the ones the world sees, and drift above is expected.",
+				Plain:       fmt.Sprintf("The DNS servers chosen in the %s account are not the ones the domain really uses. If its DNS is run by another company, the settings at %s have no effect.", p.Name(), p.Name()),
 				Evidence:    ev})
 		}
 	}
@@ -391,11 +411,13 @@ send:
 	if len(uncertain) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s may differ", capital(plural(len(uncertain), "record set", "record sets"))),
 			Explanation: fmt.Sprintf("For %s the text %s gives is not the same as the text of the live answer. Records of these types are written in more than one way, so compare them by eye in the table.", join(uncertain), p.Name()),
+			Plain:       fmt.Sprintf("%s could not be compared automatically because the same setting can be written in more than one way. Look at %s in the table to be sure they agree.", capital(plural(len(uncertain), "setting", "settings")), map[bool]string{true: "it", false: "them"}[len(uncertain) == 1]),
 			Evidence:    map[string]any{"names": uncertain, EvSources: sourcesOfSets(uncertain)}})
 	}
 	if len(ttls) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s with a different TTL", capital(plural(len(ttls), "record set", "record sets"))),
 			Explanation: fmt.Sprintf("The values match, but the nameservers serve a different TTL from the one set at %s for %s. Some providers enforce a minimum TTL.", p.Name(), join(ttls)),
+			Plain:       fmt.Sprintf("%s the right value but a different caching time from the one saved at %s. It affects only how quickly future changes spread, and some companies enforce a minimum.", capital(plural(len(ttls), "setting has", "settings have")), p.Name()),
 			Evidence:    map[string]any{"names": ttls, EvSources: sourcesOfSets(ttls)}})
 	}
 	return finish()

@@ -76,6 +76,7 @@ func Health(ctx context.Context, e *engine.Engine, req HealthRequest, emit func(
 			Title:    fmt.Sprintf("Could not find the nameservers for %s", bare(target.Name)),
 			Explanation: fmt.Sprintf("Following the delegations from the root stopped at %s: %s. Run a trace for the full path.",
 				zoneLabel(last.Zone), last.Why),
+			Plain:    fmt.Sprintf("The servers that should answer for %s could not be found, so nothing else could be checked. The domain may not be reachable at all.", bare(target.Name)),
 			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why, EvSources: walkSources(d, c.qs)},
 		})
 		return finish()
@@ -265,6 +266,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s has only one nameserver", zone),
 			Explanation: "If that one server is down or unreachable, every name in the zone stops resolving. Zones should have at least two nameservers on separate networks.",
+			Plain:       fmt.Sprintf("Only one server answers for %s. If it goes down, the website and email go with it. Ask the company that runs the domain's DNS for a second one.", zone),
 			Evidence:    with(ev, h.parent),
 		})
 	default:
@@ -272,6 +274,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("%s has %d nameservers", zone, n),
 			Explanation: "The parent zone delegates to more than one nameserver, so the zone survives the loss of one.",
+			Plain:       fmt.Sprintf("%d servers answer for %s, so it keeps working if one of them fails.", n, zone),
 			Evidence:    with(ev, h.parent),
 		})
 	}
@@ -281,11 +284,13 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%d of %d nameservers did not answer for the zone", len(bad), len(reports)),
 			Explanation: join(bad) + " gave no authoritative answer over UDP. Resolvers that pick one of them wait and try another, so lookups are slower and can fail. The reason for each is in the evidence.",
+			Plain:       fmt.Sprintf("%d of the %d servers for %s did not reply. Visitors may be slowed down or turned away now and then. Ask the company that runs the domain's DNS to look at %s.", len(bad), len(reports), zone, join(bad)),
 			Evidence:    map[string]any{"errors": why, EvSources: udpBad},
 		}
 		if len(bad) == len(reports) {
 			f.Severity, f.Title = SevError, "No nameserver answered for the zone"
 			f.Explanation = "None of the zone's nameservers gave an authoritative answer, so names in this zone will fail to resolve and the remaining checks were skipped. The reason for each is in the evidence."
+			f.Plain = fmt.Sprintf("None of the servers for %s replied, so the website and email under it cannot be found. Contact the company that runs the domain's DNS straight away.", zone)
 		}
 		out = append(out, f)
 	} else {
@@ -293,6 +298,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevOK,
 			Title:       "Every nameserver answers over UDP",
 			Explanation: "Each one gave an authoritative answer for the zone's SOA record.",
+			Plain:       fmt.Sprintf("Every server for %s replied when asked. Nothing needs doing.", zone),
 			Evidence:    with(ev, udpAll),
 		})
 	}
@@ -312,6 +318,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s not answer over TCP", doesList(noTCP)),
 			Explanation: "DNS needs TCP as well as UDP: answers too large for UDP, such as long TXT records and DNSSEC responses, are retried over TCP and fail if port 53/TCP is blocked. Check the firewall in front of the server.",
+			Plain:       fmt.Sprintf("%s not reply to the second way of asking that large answers depend on, so some lookups can fail. A firewall in front of the server is the usual cause.", doesList(noTCP)),
 			Evidence:    map[string]any{"errors": tcpWhy, EvSources: tcpBad},
 		})
 	case len(bad) < len(reports):
@@ -319,6 +326,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevOK,
 			Title:       "Every nameserver that answers also answers over TCP",
 			Explanation: "Large answers that do not fit in a UDP packet can be fetched.",
+			Plain:       "The servers also reply to the second way of asking that large answers depend on. Nothing needs doing.",
 			Evidence:    with(ev, tcpAll),
 		})
 	}
@@ -332,6 +340,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       "The nameservers have different SOA serials",
 			Explanation: "The serial is the zone's version number: " + strings.Join(parts, "; ") + ". A change is still being copied to the others, or one has stopped updating. The Propagation tab shows the detail.",
+			Plain:       fmt.Sprintf("The servers for %s do not all hold the same version of its records. A recent change may still be spreading; if it stays this way, one server has stopped updating and needs attention.", zone),
 			Evidence:    map[string]any{"serials": bySerial, EvSources: udpOK},
 		})
 	} else if len(serials) == 1 && len(bySerial[serials[0]]) > 1 {
@@ -339,6 +348,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("The nameservers agree on the SOA serial (%s)", serials[0]),
 			Explanation: "Every nameserver holds the same version of the zone.",
+			Plain:       fmt.Sprintf("All the servers for %s hold the same version of its records.", zone),
 			Evidence:    map[string]any{"serials": bySerial, EvSources: udpOK},
 		})
 	}
@@ -351,6 +361,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 				Severity:    SevWarn,
 				Title:       "The parent zone and the zone itself list different nameservers",
 				Explanation: "The delegation at the registrar and the zone's own NS records should name the same servers. The Propagation tab shows which side has which.",
+				Plain:       fmt.Sprintf("The list of servers held at the registrar for %s does not match the list the servers themselves give. Make the two lists the same, or some visitors may be sent to the wrong place.", zone),
 				Evidence: map[string]any{"parent": parentNS, "zone": child, "only_in_parent": onlyParent, "only_in_zone": onlyChild,
 					EvSources: append(append([]engine.Source{}, h.parent...), nsLists...)},
 			})
@@ -372,7 +383,8 @@ func soaFinding(soa engine.Record, zone string) engine.Finding {
 	f := strings.Fields(soa.Data)
 	ev := map[string]any{"record": soa.Data}
 	if len(f) != 7 {
-		return engine.Finding{Severity: SevWarn, Title: "The SOA record could not be read", Explanation: "It does not have the seven fields an SOA record must have.", Evidence: ev}
+		return engine.Finding{Severity: SevWarn, Title: "The SOA record could not be read", Explanation: "It does not have the seven fields an SOA record must have.",
+			Plain: "The domain's main housekeeping entry is malformed. Ask the company that runs the domain's DNS to correct it.", Evidence: ev}
 	}
 	num := func(i int) int64 { n, _ := strconv.ParseInt(f[i], 10, 64); return n }
 	refresh, retry, expire, minimum := num(3), num(4), num(5), num(6)
@@ -408,6 +420,7 @@ func soaFinding(soa engine.Record, zone string) engine.Finding {
 			Title:    "The SOA values are in the usual ranges",
 			Explanation: fmt.Sprintf("Refresh %s, retry %s, expire %s, negative-answer TTL %s; primary %s.",
 				span(refresh), span(retry), span(expire), span(minimum), bare(f[0])),
+			Plain:    "The domain's housekeeping timers, which control how its servers keep each other up to date, are set sensibly.",
 			Evidence: ev,
 		}
 	}
@@ -415,7 +428,9 @@ func soaFinding(soa engine.Record, zone string) engine.Finding {
 		Severity:    SevWarn,
 		Title:       fmt.Sprintf("%s in the SOA record %s attention", plural(len(issues), "value", "values"), map[bool]string{true: "needs", false: "need"}[len(issues) == 1]),
 		Explanation: sentences(issues),
-		Evidence:    ev,
+		Plain: fmt.Sprintf("%s of the domain's housekeeping timers, which control how its servers keep each other up to date, %s unusual. Nothing is broken, but ask the company that runs the domain's DNS to review them.",
+			capital(plural(len(issues), "setting", "settings")), map[bool]string{true: "is", false: "are"}[len(issues) == 1]),
+		Evidence: ev,
 	}
 }
 
@@ -546,6 +561,8 @@ func (h *healthRun) apex() []engine.Finding {
 		Title:    fmt.Sprintf("%s has a CNAME record at the top of the zone", zoneLabel(h.zone)),
 		Explanation: fmt.Sprintf("The zone's own name is an alias for %s. A CNAME cannot sit beside other records, and the top of a zone must hold SOA and NS records, so resolvers behave unpredictably: mail and some lookups fail. Use the DNS host's ALIAS or flattened-CNAME feature, or A and AAAA records, instead.",
 			bare(cn[0])),
+		Plain: fmt.Sprintf("%s itself is set up as another name for %s, in a way the rules do not allow. Email and some lookups can fail. Ask the company that runs the domain's DNS for its supported way of pointing the bare domain at another name.",
+			zoneLabel(h.zone), bare(cn[0])),
 		Evidence: map[string]any{"name": bare(h.zone), "cname": bare(cn[0]), EvSources: srcs(q)},
 	}}
 }
@@ -593,6 +610,11 @@ func (h *healthRun) mail(reports []nsReport) []engine.Finding {
 	for i, t := range targets {
 		st := states[i]
 		ev := map[string]any{"record": t.kind, "target": t.host, EvSources: append([]engine.Source{t.from}, targetSources(t.host, st)...)}
+		// what is the entry in everyday words, and the harm when it is broken.
+		what, harm := "The domain's email is directed to", "Mail sent to the domain can bounce or be lost. Correct the mail settings."
+		if t.kind == "NS" {
+			what, harm = "The domain lists, as one of its servers,", "Some visitors are slowed down or turned away. Have it corrected or removed at the registrar."
+		}
 		switch {
 		case st.state == "nxdomain":
 			out = append(out, engine.Finding{
@@ -602,6 +624,7 @@ func (h *healthRun) mail(reports []nsReport) []engine.Finding {
 					"MX": "Mail servers that try this entry cannot deliver. If it is the only MX record, the domain receives no mail.",
 					"NS": "Resolvers sent to this nameserver cannot find it, so they lose time or fail. Remove it from the zone and from the delegation at the registrar.",
 				}[t.kind],
+				Plain:    fmt.Sprintf("%s %s, a name that no longer exists. %s", what, t.host, harm),
 				Evidence: ev,
 			})
 		case st.cname != "":
@@ -610,6 +633,7 @@ func (h *healthRun) mail(reports []nsReport) []engine.Finding {
 				Severity:    SevWarn,
 				Title:       fmt.Sprintf("The %s record points at %s, which is an alias (CNAME)", t.kind, t.host),
 				Explanation: fmt.Sprintf("%s is a CNAME for %s. The standards require MX and NS records to name a host with address records directly; some mail servers and resolvers refuse to follow an alias here. Point the record at the final hostname.", t.host, st.cname),
+				Plain:       fmt.Sprintf("%s %s, which is only a nickname for %s. Some systems refuse that. Use the real name, %s, in its place.", what, t.host, st.cname, st.cname),
 				Evidence:    ev,
 			})
 		case st.state == "noaddr":
@@ -617,6 +641,7 @@ func (h *healthRun) mail(reports []nsReport) []engine.Finding {
 				Severity:    SevWarn,
 				Title:       fmt.Sprintf("The %s record points at %s, which has no address", t.kind, t.host),
 				Explanation: "The name exists but has no A or AAAA record, so nothing can connect to it.",
+				Plain:       fmt.Sprintf("%s %s, a name with no machine behind it. %s", what, t.host, harm),
 				Evidence:    ev,
 			})
 		}
@@ -674,6 +699,7 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 					Severity:    SevError,
 					Title:       fmt.Sprintf("%s is a dangling alias: it points at %s, which does not exist", bare(n), bare(cn[0])),
 					Explanation: "The CNAME is still published but its target is gone. Besides not working, this is a takeover risk: if the target was a hosting or cloud service name, someone else can claim that name and serve their own content on yours. Delete the record or point it at something you control.",
+					Plain:       fmt.Sprintf("%s points at %s, which is no longer there. It does not work, and someone else could claim that spot and show their own content under your name. Remove the entry or point it somewhere you control.", bare(n), bare(cn[0])),
 					Evidence:    ev,
 				})
 			case "noaddr":
@@ -681,6 +707,7 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 					Severity:    SevWarn,
 					Title:       fmt.Sprintf("%s is an alias for %s, which has no address", bare(n), bare(cn[0])),
 					Explanation: "The target name exists but has no A or AAAA record, so the alias leads nowhere.",
+					Plain:       fmt.Sprintf("%s points at %s, which has no machine behind it, so visitors reach nothing. Point it somewhere that works or remove it.", bare(n), bare(cn[0])),
 					Evidence:    ev,
 				})
 			case "unknown":
@@ -688,6 +715,7 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 					Severity:    SevInfo,
 					Title:       fmt.Sprintf("Could not check where the alias at %s leads", bare(n)),
 					Explanation: fmt.Sprintf("%s is an alias for %s, but looking that up failed: %s.", bare(n), bare(cn[0]), st.why),
+					Plain:       fmt.Sprintf("%s points at %s, but it could not be confirmed that anything is there. Try again later.", bare(n), bare(cn[0])),
 					Evidence:    ev,
 				})
 			}
@@ -704,6 +732,7 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 					Severity:    SevError,
 					Title:       fmt.Sprintf("The SRV record at %s points at %s, which does not exist", bare(n), bare(f[3])),
 					Explanation: "Clients that use this service record are sent to a host that is not there.",
+					Plain:       fmt.Sprintf("A service entry at %s sends apps to %s, which does not exist, so that service cannot be reached. Correct or remove the entry.", bare(n), bare(f[3])),
 					Evidence: map[string]any{"record": "SRV", "name": bare(n), "target": bare(f[3]),
 						EvSources: append([]engine.Source{srcFor(bare(n), results[i].srv)}, targetSources(bare(f[3]), st)...)},
 				})
@@ -715,6 +744,7 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 			Severity:    SevOK,
 			Title:       "No dangling aliases found",
 			Explanation: fmt.Sprintf("Checked %s for a CNAME whose target no longer exists. Other subdomains are not checked here.", join(checked)),
+			Plain:       fmt.Sprintf("%s does not point at anything that has gone away. Other subdomains are not covered by this check.", join(checked)),
 			Evidence:    map[string]any{"checked": checked, EvSources: asked},
 		})
 	}
@@ -731,6 +761,7 @@ func (h *healthRun) caa() []engine.Finding {
 			Severity:    SevOK,
 			Title:       "CAA records limit who may issue certificates",
 			Explanation: fmt.Sprintf("The zone %s publishes %s saying which certificate authorities may issue for it.", zoneLabel(h.zone), plural(len(recs), "CAA record", "CAA records")),
+			Plain:       fmt.Sprintf("%s names which companies are allowed to issue security certificates for it, which makes a fraudulent certificate harder to get.", capital(zoneLabel(h.zone))),
 			Evidence:    map[string]any{"records": recs, EvSources: srcs(q)},
 		}}
 	}
@@ -738,6 +769,7 @@ func (h *healthRun) caa() []engine.Finding {
 		Severity:    SevInfo,
 		Title:       "There is no CAA record",
 		Explanation: "Without one, any certificate authority may issue a certificate for this domain. A CAA record naming the authorities you use narrows that; it is optional but recommended.",
+		Plain:       fmt.Sprintf("%s does not say which companies may issue security certificates for it, so any of them can. Naming the ones you use is optional but recommended.", capital(zoneLabel(h.zone))),
 		Evidence:    map[string]any{"name": bare(h.zone), EvSources: srcs(q)},
 	}}
 }
@@ -764,6 +796,7 @@ func (h *healthRun) wildcard() []engine.Finding {
 		Title:    fmt.Sprintf("%s has a wildcard record", zoneLabel(h.zone)),
 		Explanation: fmt.Sprintf("A made-up name under the zone was answered with %s, so every name that has no record of its own resolves. That is fine when intended, but it hides typing mistakes and means a lookup succeeding does not prove a record exists.",
 			strings.Join(data, ", ")),
+		Plain:    fmt.Sprintf("Any name under %s works, even one nobody set up, because of a catch-all entry. That is fine if intended, but it hides typing mistakes.", zoneLabel(h.zone)),
 		Evidence: map[string]any{"asked": bare(probe), "answer": data, EvSources: srcs(q)},
 	}}
 }

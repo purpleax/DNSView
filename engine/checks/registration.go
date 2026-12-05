@@ -92,6 +92,7 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s is not registered", domain),
 			Explanation: "The registry answered that it has no such domain. It may never have been registered, or it has expired and been released.",
+			Plain:       fmt.Sprintf("Nobody owns %s at the moment: it was never registered, or its registration ran out and it was released. Anyone could register it.", domain),
 			Evidence:    map[string]any{"domain": domain, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), "The registry answered that it has no such domain.")},
 		})
 		return finish()
@@ -101,6 +102,7 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 			Severity:    SevError,
 			Title:       fmt.Sprintf("Could not get registration data for %s", domain),
 			Explanation: capital(err.Error()) + ".",
+			Plain:       fmt.Sprintf("The ownership record for %s could not be read, so its registrar and expiry date are not known. Try again later, or check with the company the domain is registered with.", domain),
 			Evidence:    map[string]any{"domain": domain, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))},
 		})
 		return finish()
@@ -149,6 +151,7 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 		Severity:    SevInfo,
 		Title:       fmt.Sprintf("Data from %s", reg.Server),
 		Explanation: fmt.Sprintf("Fetched over %s.", how),
+		Plain:       fmt.Sprintf("The ownership details above were read from %s, the official record keeper for this kind of domain.", reg.Server),
 		Evidence: map[string]any{"source": reg.Source, "server": reg.Server, "requests": rec.Sent(), "raw": reg.Raw,
 			EvSources: sentSources("", rec.Sent(), fmt.Sprintf("A reply of %d characters from %s, kept in full as \"raw\" in this evidence.", len(reg.Raw), reg.Server))},
 	})
@@ -165,6 +168,14 @@ func registrationFinding(reg *external.Registration, why string, now time.Time) 
 	if reg.Registrar != "" {
 		who = "Registered through " + reg.Registrar
 	}
+	held := "The company the domain is registered with is not named"
+	if reg.Registrar != "" {
+		held = "The domain is registered with " + reg.Registrar
+	}
+	if reg.Created != nil {
+		held += " and has been since " + ExpiryText(*reg.Created)
+	}
+	held += "."
 	var parts []string
 	if reg.Created != nil {
 		parts = append(parts, "It was first registered on "+ExpiryText(*reg.Created)+".")
@@ -174,6 +185,7 @@ func registrationFinding(reg *external.Registration, why string, now time.Time) 
 		f.Severity = SevInfo
 		f.Title = who + "; the registry gives no expiry date"
 		parts = append(parts, "This registry does not publish an expiry date, so dnsview cannot warn before the domain lapses. Check it with the registrar.")
+		f.Plain = held + " Its record does not say when the registration runs out, so check the renewal date there."
 	default:
 		days := int(reg.Expires.Sub(now).Hours() / 24)
 		f.Evidence["days_left"] = days
@@ -182,17 +194,21 @@ func registrationFinding(reg *external.Registration, why string, now time.Time) 
 			f.Severity = SevError
 			f.Title = fmt.Sprintf("%s; expired on %s", who, ExpiryText(*reg.Expires))
 			parts = append(parts, "The registration has passed its expiry date. Registries keep an expired domain for a grace period, then remove it; renew it now.")
+			f.Plain = held + fmt.Sprintf(" The registration ran out on %s. Renew it now, before the domain is taken away and the website and email stop for good.", ExpiryText(*reg.Expires))
 		case days < expiryErrorDays:
 			f.Severity = SevError
 			f.Title = fmt.Sprintf("%s; expires in %s, on %s", who, plural(days, "day", "days"), ExpiryText(*reg.Expires))
 			parts = append(parts, "Renew it now. When a domain lapses its website and mail stop.")
+			f.Plain = held + fmt.Sprintf(" The registration runs out in %s, on %s. Renew it now: if it lapses, the website and email stop working.", plural(days, "day", "days"), ExpiryText(*reg.Expires))
 		case days < expiryWarnDays:
 			f.Severity = SevWarn
 			f.Title = fmt.Sprintf("%s; expires in %d days, on %s", who, days, ExpiryText(*reg.Expires))
 			parts = append(parts, "Renew it soon, or check that auto-renew is on at the registrar.")
+			f.Plain = held + fmt.Sprintf(" The registration runs out in %d days, on %s. Renew it soon, or check that automatic renewal is switched on.", days, ExpiryText(*reg.Expires))
 		default:
 			f.Title = fmt.Sprintf("%s; expires on %s", who, ExpiryText(*reg.Expires))
 			parts = append(parts, fmt.Sprintf("It expires in %d days.", days))
+			f.Plain = held + fmt.Sprintf(" The registration is paid up until %s, %d days from now.", ExpiryText(*reg.Expires), days)
 		}
 	}
 	if reg.Updated != nil {
@@ -219,10 +235,18 @@ func statusFinding(reg *external.Registration) (engine.Finding, bool) {
 		f.Severity = SevWarn
 		f.Title = "Registry status: " + strings.Join(held, ", ")
 		f.Explanation = "This status takes the domain out of the DNS or means it is being deleted. Names under it will stop resolving until the registrar lifts it. All status codes: " + strings.Join(reg.Status, ", ") + "."
+		f.Plain = "The domain has been put on hold or is being deleted, so its website and email stop working. Contact the company it is registered with to have the hold lifted."
 		return f, true
 	}
 	f.Title = "Registry status: " + strings.Join(reg.Status, ", ")
 	f.Explanation = "None of these stops the domain from resolving. Codes with \"prohibited\" are locks that guard against unwanted transfers, changes or deletion."
+	f.Plain = "Nothing in the domain's status stops it from working."
+	for _, st := range reg.Status {
+		if strings.Contains(strings.ToLower(st), "transferprohibited") || strings.Contains(strings.ToLower(st), "transfer prohibited") {
+			f.Plain = "The domain is locked against being transferred away, and nothing in its status stops it from working."
+			break
+		}
+	}
 	return f, true
 }
 
@@ -255,15 +279,19 @@ func delegationFinding(ctx context.Context, e *engine.Engine, c *collector, reg 
 		}
 		return engine.Finding{Severity: sev, Title: "The domain is not delegated in the DNS",
 			Explanation: fmt.Sprintf("Following the delegations from the root did not reach nameservers for %s: %s. A registered domain with no delegation does not resolve.", reg.Domain, why),
+			Plain:       fmt.Sprintf("%s is registered but is not connected to any DNS service, so its website and email cannot be found. Set its nameservers at the company it is registered with.", reg.Domain),
 			Evidence:    ev}
 	case len(reg.Nameservers) == 0:
 		return engine.Finding{Severity: SevInfo, Title: "The registry data lists no nameservers to compare",
-			Explanation: fmt.Sprintf("The parent zone delegates %s to %s.", reg.Domain, join(live)), Evidence: ev}
+			Explanation: fmt.Sprintf("The parent zone delegates %s to %s.", reg.Domain, join(live)),
+			Plain:       fmt.Sprintf("The ownership record does not say which DNS servers %s uses, so it could not be compared with the %s actually in use.", reg.Domain, plural(len(live), "server", "servers")),
+			Evidence:    ev}
 	}
 	missing, extra := diff(reg.Nameservers, live), diff(live, reg.Nameservers)
 	if len(missing) == 0 && len(extra) == 0 {
 		return engine.Finding{Severity: SevOK, Title: "Registry nameservers match the live delegation",
 			Explanation: fmt.Sprintf("The registry lists %s, and the parent zone delegates to the same %s.", join(reg.Nameservers), plural(len(live), "server", "servers")),
+			Plain:       fmt.Sprintf("The DNS servers named in the ownership record are the same %s the internet actually uses for %s, as they should be.", plural(len(live), "server", "servers"), reg.Domain),
 			Evidence:    ev}
 	}
 	var parts []string
@@ -276,6 +304,7 @@ func delegationFinding(ctx context.Context, e *engine.Engine, c *collector, reg 
 	ev["only_registry"], ev["only_delegation"] = missing, extra
 	return engine.Finding{Severity: SevWarn, Title: "Registry nameservers differ from the live delegation",
 		Explanation: strings.Join(parts, " ") + " A nameserver change at the registrar can take a few hours to reach the parent zone; if it has been longer, check the nameservers set at the registrar.",
+		Plain:       fmt.Sprintf("The DNS servers named in the ownership record of %s are not the ones the internet is using for it. A recent change can take a few hours to arrive; if nothing was changed recently, check the nameserver settings at the company the domain is registered with.", reg.Domain),
 		Evidence:    ev}
 }
 

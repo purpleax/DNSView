@@ -32,6 +32,7 @@ func compare(t *testing.T, e *engine.Engine, name, typ string, profiles ...engin
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	return res
 }
 

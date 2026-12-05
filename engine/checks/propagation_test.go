@@ -18,6 +18,7 @@ func propagation(t *testing.T, e *engine.Engine, name, typ string) *engine.Resul
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireSourced(t, res)
 	if res.Feature != "propagation" || len(res.Findings) == 0 {
 		t.Fatalf("unexpected result: %+v", res)
 	}

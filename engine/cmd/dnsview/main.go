@@ -95,11 +95,11 @@ Snapshot flags:
       --compare FILE  an earlier snapshot saved with --json; prints what has changed since
 
 Report flags:
-      --subdomains    add the CDN map; asks crt.sh, a third party
+      --subdomains    add its subdomains; asks crt.sh, a third party
       --web           add the response headers and certificate; connects to the website itself
       --registration  add registrar and expiry; asks the domain's registry
       --owner         place hosts by network too; asks Team Cymru
-      --all           all three
+      --all           all four, for a complete report
 
 Bench flags:
   -r, --resolver RESOLVER  resolver to measure; repeat for more (default: system,

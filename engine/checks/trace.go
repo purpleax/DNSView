@@ -55,6 +55,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 				Severity:    SevOK,
 				Title:       fmt.Sprintf("All %s for %s answer for the zone", plural(n, "nameserver", "nameservers"), zone),
 				Explanation: "Each nameserver the parent zone lists was asked for the zone's SOA record and answered authoritatively.",
+				Plain:       fmt.Sprintf("Every server that is meant to answer for %s does so. Nothing needs doing.", zone),
 				Evidence:    ev,
 			})
 		case len(lame) == n:
@@ -62,6 +63,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 				Severity:    SevError,
 				Title:       fmt.Sprintf("None of the nameservers for %s answers for the zone", zone),
 				Explanation: "The parent zone sends resolvers to these nameservers, but none of them gave an authoritative answer for the zone's SOA record. Names in the zone will fail to resolve. The reason for each is in the evidence.",
+				Plain:       fmt.Sprintf("None of the servers that are meant to answer for %s is doing so, so the website and email under it cannot be found. Ask the company that runs the domain's DNS to fix them.", zone),
 				Evidence:    ev,
 			})
 		default:
@@ -73,6 +75,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 				Severity:    SevWarn,
 				Title:       fmt.Sprintf("%s %s lame for %s", join(lame), verb, zone),
 				Explanation: "A lame nameserver is one the parent zone lists but which does not answer for the zone. Resolvers that try it first lose time or fail, so lookups are slow or fail now and then. Fix the server or remove it from the delegation at the registrar.",
+				Plain:       fmt.Sprintf("%s is listed as a server for %s but does not answer for it, so some visitors are slowed down or turned away now and then. Have it fixed, or have it taken off the list at the registrar.", join(lame), zone),
 				Evidence:    ev,
 			})
 		}
@@ -95,6 +98,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s on the way gave no usable response", plural(len(skipped), "nameserver", "nameservers")),
 			Explanation: "The trace went on by asking the next nameserver of the same zone. Resolvers do the same, at the cost of a delay.",
+			Plain:       fmt.Sprintf("%s on the way did not reply, so the lookup had to try another one. Visitors get there in the end, a little more slowly.", capital(plural(len(skipped), "server", "servers"))),
 			Evidence:    map[string]any{"skipped": skipped, EvSources: skippedSrc},
 		})
 	}
@@ -103,6 +107,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 			Severity:    SevInfo,
 			Title:       "Started from the built-in list of root servers",
 			Explanation: "The system resolver did not say which servers serve the root, so the trace used the list built into dnsview. The result is the same; the root servers rarely change.",
+			Plain:       "This Mac did not say where lookups start, so dnsview used its own built-in starting list. The result is the same and nothing needs doing.",
 			Evidence:    map[string]any{"why": d.hintsWhy, "list": engine.RootHintsVersion, EvSources: hintsSources(d, res.Queries)},
 		})
 	}
@@ -213,6 +218,8 @@ func traceOutcome(d *delegation, qs []engine.Query, question string, path []map[
 			Title:    fmt.Sprintf("The trace stopped at %s", zoneLabel(last.Zone)),
 			Explanation: fmt.Sprintf("No nameserver for %s gave a usable response, so the path to %s could not be followed any further: %s.",
 				zoneLabel(last.Zone), question, last.Why),
+			Plain: fmt.Sprintf("The lookup for %s could not be completed, because none of the servers for %s replied. Until they do, the name cannot be reached.",
+				strings.Fields(question)[0], zoneLabel(last.Zone)),
 			Evidence: ev,
 		}
 	}
@@ -229,6 +236,7 @@ func traceOutcome(d *delegation, qs []engine.Query, question string, path []map[
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("%s was answered by %s", question, q.Resolver),
 			Explanation: fmt.Sprintf("The delegations lead %s. %s, a nameserver for %s, answered: %s.", route, who, zoneLabel(last.Zone), strings.Join(data, ", ")),
+			Plain:       fmt.Sprintf("Following the chain of servers from the top of the internet's naming system down, %s was found and answered by %s. The path works.", strings.Fields(question)[0], q.Resolver),
 			Evidence:    ev,
 		}
 	case hopCNAME:
@@ -244,6 +252,7 @@ func traceOutcome(d *delegation, qs []engine.Query, question string, path []map[
 			Title:    fmt.Sprintf("%s is an alias for %s", strings.Fields(question)[0], targetName),
 			Explanation: fmt.Sprintf("The delegations lead %s. %s answered with a CNAME record, so the answer lives under another name. The trace stops here, as dig +trace does; trace %s to follow it.",
 				route, who, targetName),
+			Plain:    fmt.Sprintf("%s is another name for %s, so the real answer is held under that second name. The path to it works.", strings.Fields(question)[0], targetName),
 			Evidence: ev,
 		}
 	case hopNXDomain:
@@ -251,6 +260,7 @@ func traceOutcome(d *delegation, qs []engine.Query, question string, path []map[
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s does not exist", strings.Fields(question)[0]),
 			Explanation: fmt.Sprintf("The delegations lead %s. %s, a nameserver for %s, says there is no such name (NXDOMAIN).", route, who, zoneLabel(last.Zone)),
+			Plain:       fmt.Sprintf("The servers for %s say the name %s has not been set up. If it should exist, add it where the domain's DNS is managed.", zoneLabel(last.Zone), strings.Fields(question)[0]),
 			Evidence:    ev,
 		}
 	}
@@ -259,6 +269,7 @@ func traceOutcome(d *delegation, qs []engine.Query, question string, path []map[
 		Title:    fmt.Sprintf("%s exists but has no %s records", strings.Fields(question)[0], strings.Fields(question)[1]),
 		Explanation: fmt.Sprintf("The delegations lead %s. %s, a nameserver for %s, answered with no records of that type.",
 			route, who, zoneLabel(last.Zone)),
+		Plain:    fmt.Sprintf("The name %s is set up, but it holds nothing of the kind that was asked for.", strings.Fields(question)[0]),
 		Evidence: ev,
 	}
 }

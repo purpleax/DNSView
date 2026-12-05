@@ -104,6 +104,9 @@ func TestWebReadsHeadersCertificateAndRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
+	}
 	if f := titled(t, res, "Browsers would refuse the certificate of other.example.net"); f.Severity != checks.SevError || !strings.Contains(f.Explanation, "example.com") {
 		t.Errorf("mismatch: %+v", f)
 	}
@@ -186,6 +189,9 @@ func TestHostsComparesTheNewHostWithTheCurrentOne(t *testing.T) {
 	res, err = checks.Hosts(context.Background(), w.ext, checks.HostsRequest{Name: "example.com", New: "203.0.113.9"}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
 	}
 	if f := res.Findings[0]; f.Severity != checks.SevError || f.Title != "The new host 203.0.113.9 is not ready to serve example.com" {
 		t.Errorf("headline: %+v", f)

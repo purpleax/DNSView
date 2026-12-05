@@ -17,6 +17,9 @@ func edge(t *testing.T, e *engine.Engine, req checks.EdgeRequest) *engine.Result
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
+	}
 	if res.Feature != "edge" || len(res.Findings) == 0 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
@@ -295,14 +298,36 @@ func TestReport(t *testing.T) {
 		t.Errorf("a part that was not ticked is in the report: %s", order)
 	}
 	last := res.Findings[len(res.Findings)-1]
-	if !strings.Contains(last.Title, "Left out of this report: the CDN map (crt.sh), registration (the registry), the website's headers and certificate (the site itself)") {
+	if !strings.Contains(last.Title, "Left out of this report: its subdomains (crt.sh), registration (the registry), network owners (Team Cymru), the website's headers and certificate (the site itself)") {
 		t.Errorf("last finding: %q", last.Title)
+	}
+	// The report opens with the overview, then the security section, and
+	// every finding says what it means in plain words and what it rests on.
+	requireSourced(t, res)
+	first := res.Findings[0]
+	o, ok := first.Evidence["overview"].(checks.Overview)
+	if !ok || first.Evidence["section"] != checks.SecOverview || o.Complete || o.Urgent+o.Look+o.Fine+o.Noted != len(res.Findings)-1 {
+		t.Errorf("overview: %+v in %q", first.Evidence["overview"], first.Title)
+	}
+	if order[:len("Overview; Security; ")] != "Overview; Security; " {
+		t.Errorf("sections are out of order: %s", order)
+	}
+	rows := map[string]string{}
+	for _, f := range res.Findings {
+		if row, ok := f.Evidence["security"].(checks.SecurityRow); ok {
+			rows[row.Key] = row.State
+		}
+	}
+	// The website was not contacted, so what it would show is unknown, and
+	// nothing is called missing.
+	if rows["bots"] != "unknown" || rows["firewall"] != "unknown" || rows["browser"] != "unknown" || rows["shield"] == "" || rows["certificates"] == "" {
+		t.Errorf("security rows: %v", rows)
 	}
 	if sawCymru(h.Resolver) != 0 {
 		t.Error("Team Cymru was asked although the owner lookup was not ticked")
 	}
 	md := string(checks.Markdown(res))
-	if !strings.Contains(md, "# Discovery report: example.test") || !strings.Contains(md, "## Hosting") || strings.Contains(md, "## Queries") {
+	if !strings.Contains(md, "# Discovery report: example.test") || !strings.Contains(md, "## Hosting") || !strings.Contains(md, "## In short") || !strings.Contains(md, "## Needs attention") || strings.Index(md, "## Evidence") < strings.Index(md, "## Hosting") || strings.Contains(md, "## Queries") {
 		t.Errorf("markdown:\n%s", md)
 	}
 }
@@ -334,6 +359,9 @@ func TestEdgeFindingsCarryTheirSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
+	}
+	for _, f := range res.Findings {
 		if sourcesText(t, f) == "" {
 			t.Errorf("no sources under %q", f.Title)
 		}
@@ -359,6 +387,9 @@ func TestEdgeFindingsCarryTheirSources(t *testing.T) {
 	res, err = checks.Edge(context.Background(), e, checks.EdgeRequest{Name: "nothing.example.test"}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
 	}
 	if got := sourcesText(t, res.Findings[0]); !strings.Contains(got, "nothing.example.test A | ") || !strings.Contains(got, "NXDOMAIN") {
 		t.Errorf("sources of a missing name:\n%s", got)

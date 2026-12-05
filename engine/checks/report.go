@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"codeberg.org/miekg/dns"
+
 	"dnsview/engine"
 	"dnsview/external"
 )
@@ -30,17 +32,20 @@ type ReportRequest struct {
 
 // The sections of a report, in the order they are shown.
 const (
+	SecOverview = "Overview"
+	SecSecurity = "Security"
 	SecHosting  = "Hosting"
 	SecWeb      = "Website"
-	SecEstate   = "CDN map"
-	SecVendors  = "Vendors"
 	SecEmail    = "Email"
-	SecDNS      = "DNS and security"
+	SecDNS      = "DNS"
+	SecEstate   = "Subdomains"
+	SecVendors  = "Services in use"
 	SecRegistry = "Registration"
+	SecAbout    = "About this report"
 )
 
 // ReportSections lists the sections in order.
-var ReportSections = []string{SecHosting, SecWeb, SecEstate, SecVendors, SecEmail, SecDNS, SecRegistry}
+var ReportSections = []string{SecOverview, SecSecurity, SecHosting, SecWeb, SecEmail, SecDNS, SecEstate, SecVendors, SecRegistry, SecAbout}
 
 // ValidateReport checks the input; nothing is sent until it passes.
 func ValidateReport(req ReportRequest) error {
@@ -48,10 +53,12 @@ func ValidateReport(req ReportRequest) error {
 	return err
 }
 
-// Report runs the discovery checks for a domain side by side and keeps the
-// findings that matter from each, marked with the section they belong to.
-// A name below a registered domain is reported on at the registered
-// domain. It adds no lookups of its own.
+// Report runs every discovery check for a domain side by side and keeps
+// all of their findings, each marked with the section it belongs to. It
+// opens with an overview in plain words and a section on the security
+// products that can be seen from outside. A name below a registered domain
+// is reported on at the registered domain. Its only lookup of its own is
+// the domain's CAA records.
 func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req ReportRequest, emit func(engine.Query)) (*engine.Result, error) {
 	domain, err := subdomainTarget(req.Name)
 	if err != nil {
@@ -66,18 +73,14 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 	type part struct {
 		section string
 		run     func() (*engine.Result, error)
-		keep    func(f engine.Finding, i int) bool
-		res     *engine.Result
-		err     error
+		// keep, when set, chooses which findings are shown; the www name
+		// repeats most of what the domain itself shows.
+		keep func(f engine.Finding) bool
+		res  *engine.Result
+		err  error
 	}
-	problems := func(f engine.Finding, _ int) bool { return f.Severity == SevWarn || f.Severity == SevError }
 	www := "www." + domain
-	hosting := func(name string) func() (*engine.Result, error) {
-		return func() (*engine.Result, error) {
-			return Edge(ctx, e, EdgeRequest{Name: name, Owner: req.Owner}, emit)
-		}
-	}
-	keepHosting := func(f engine.Finding, _ int) bool {
+	identified := func(f engine.Finding) bool {
 		if _, ok := f.Evidence["identified"]; ok {
 			return true
 		}
@@ -86,44 +89,41 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			mgr, _ := f.Evidence["traffic_managers"].([]string)
 			return len(cdns) > 1 || len(mgr) > 0
 		}
-		return f.Severity == SevError
+		return false
 	}
-	parts := []*part{
-		{section: SecHosting, run: hosting(domain), keep: keepHosting},
-		{section: SecHosting, run: hosting(www), keep: func(f engine.Finding, i int) bool {
-			// A domain with no www name is not a problem worth a line.
-			return keepHosting(f, i) && f.Severity != SevError
-		}},
-		{section: SecVendors, run: func() (*engine.Result, error) { return Vendors(ctx, e, VendorsRequest{Name: domain}, emit) },
-			keep: func(f engine.Finding, i int) bool { return i > 0 || f.Severity == SevError }},
-		{section: SecEmail, run: func() (*engine.Result, error) { return Email(ctx, e, EmailRequest{Name: domain}, emit) }, keep: problems},
-		{section: SecDNS, run: func() (*engine.Result, error) { return DNSSEC(ctx, e, DNSSECRequest{Name: domain}, emit) },
-			keep: func(f engine.Finding, i int) bool { return i == 0 || problems(f, i) }},
-		{section: SecDNS, run: func() (*engine.Result, error) { return Health(ctx, e, HealthRequest{Name: domain}, emit) },
-			keep: problems},
+	apexEdge := &part{section: SecHosting, run: func() (*engine.Result, error) {
+		return Edge(ctx, e, EdgeRequest{Name: domain, Owner: req.Owner}, emit)
+	}}
+	wwwEdge := &part{section: SecHosting, keep: identified, run: func() (*engine.Result, error) {
+		return Edge(ctx, e, EdgeRequest{Name: www, Owner: req.Owner}, emit)
+	}}
+	vendors := &part{section: SecVendors, run: func() (*engine.Result, error) { return Vendors(ctx, e, VendorsRequest{Name: domain}, emit) }}
+	parts := []*part{apexEdge, wwwEdge, vendors,
+		{section: SecEmail, run: func() (*engine.Result, error) { return Email(ctx, e, EmailRequest{Name: domain}, emit) }},
+		{section: SecDNS, run: func() (*engine.Result, error) { return DNSSEC(ctx, e, DNSSECRequest{Name: domain}, emit) }},
+		{section: SecDNS, run: func() (*engine.Result, error) { return Health(ctx, e, HealthRequest{Name: domain}, emit) }},
 	}
 	if req.Subdomains {
-		parts = append(parts, &part{section: SecEstate,
-			run: func() (*engine.Result, error) {
-				return Subdomains(ctx, e, ext, SubdomainsRequest{Name: domain, Owner: req.Owner}, emit)
-			},
-			keep: func(f engine.Finding, i int) bool { return i == 0 || f.Evidence["estate"] != nil || problems(f, i) }})
+		parts = append(parts, &part{section: SecEstate, run: func() (*engine.Result, error) {
+			return Subdomains(ctx, e, ext, SubdomainsRequest{Name: domain, Owner: req.Owner}, emit)
+		}})
 	}
+	var registry *part
 	if req.Registration {
-		parts = append(parts, &part{section: SecRegistry,
-			run: func() (*engine.Result, error) {
-				return Registration(ctx, e, ext, RegistrationRequest{Name: domain}, emit)
-			},
-			keep: func(f engine.Finding, i int) bool { return i == 0 || problems(f, i) }})
+		registry = &part{section: SecRegistry, run: func() (*engine.Result, error) {
+			return Registration(ctx, e, ext, RegistrationRequest{Name: domain}, emit)
+		}}
+		parts = append(parts, registry)
 	}
-
+	var webs []*part
 	if req.Web {
 		web := func(name string) func() (*engine.Result, error) {
 			return func() (*engine.Result, error) { return Web(ctx, ext, WebRequest{Name: name}, emit) }
 		}
-		parts = append(parts, &part{section: SecWeb, run: web(domain), keep: func(engine.Finding, int) bool { return true }},
+		webs = []*part{{section: SecWeb, run: web(domain)},
 			// A domain with no www site is not a problem worth a line.
-			&part{section: SecWeb, run: web(www), keep: func(f engine.Finding, i int) bool { return i > 0 || f.Severity != SevError }})
+			{section: SecWeb, run: web(www), keep: func(f engine.Finding) bool { return f.Severity != SevError }}}
+		parts = append(parts, webs...)
 	}
 
 	var wg sync.WaitGroup
@@ -134,59 +134,237 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			p.res, p.err = p.run()
 		}()
 	}
+	// The one lookup the report makes itself: who may issue certificates.
+	var caa engine.Query
+	caaAsked := false
+	if system, err := e.Resolve(ctx, engine.Profile{Name: "System", Kind: engine.KindSystem}); err == nil {
+		r := &edgeRun{ctx: ctx, e: e, c: &collector{emit: emit}, system: system}
+		caa, caaAsked = r.sys(canon(domain), dns.TypeCAA, TagReport), true
+		res.Queries = append(res.Queries, r.c.qs...)
+	}
 	wg.Wait()
 
+	results := func(ps ...*part) []*engine.Result {
+		var out []*engine.Result
+		for _, p := range ps {
+			if p != nil && p.err == nil && p.res != nil {
+				out = append(out, p.res)
+			}
+		}
+		return out
+	}
+	var body []engine.Finding
+	for _, f := range securityFindings(domain, req.Web, results(webs...), results(wwwEdge, apexEdge), results(vendors), caa, caaAsked) {
+		f.Evidence["section"] = SecSecurity
+		body = append(body, f)
+	}
 	for _, sec := range ReportSections {
 		for _, p := range parts {
 			if p.section != sec {
 				continue
 			}
 			if p.err != nil {
-				res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: sec + " could not be checked",
-					Explanation: capital(p.err.Error()) + ".", Evidence: map[string]any{"section": sec,
+				body = append(body, engine.Finding{Severity: SevWarn, Title: sec + " could not be checked",
+					Explanation: capital(p.err.Error()) + ".",
+					Plain:       fmt.Sprintf("This part of the report could not be completed, so it says nothing about %s.", strings.ToLower(sec)),
+					Evidence: map[string]any{"section": sec,
 						EvSources: []engine.Source{srcNote("", sec, "dnsview", "The check stopped before it could ask anything: "+p.err.Error())}}})
 				continue
 			}
 			res.Queries = append(res.Queries, p.res.Queries...)
-			kept := 0
-			var all []engine.Source // what the whole check rested on
-			for i, f := range p.res.Findings {
-				all = append(all, sourcesIn(f)...)
-				if !p.keep(f, i) {
+			for _, f := range p.res.Findings {
+				if p.keep != nil && !p.keep(f) {
 					continue
 				}
-				ev := map[string]any{"section": sec}
+				ev := map[string]any{"section": sec, "about": p.res.Target}
 				for k, v := range f.Evidence {
 					ev[k] = v
 				}
 				f.Evidence = ev
-				res.Findings = append(res.Findings, f)
-				kept++
-			}
-			// A check that found nothing worth a line still gets one, so
-			// the reader knows it ran.
-			if kept == 0 && sec == SecEmail {
-				res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: fmt.Sprintf("No problems found in the email records of %s", domain),
-					Explanation: "SPF, DKIM, DMARC and the other mail records were read and none raised a warning. The Email section has the detail.",
-					Evidence:    map[string]any{"section": sec, EvSources: capSources(all)}})
+				body = append(body, f)
 			}
 		}
 	}
 	var skipped []string
 	if !req.Subdomains {
-		skipped = append(skipped, "the CDN map (crt.sh)")
+		skipped = append(skipped, "its subdomains (crt.sh)")
 	}
 	if !req.Registration {
 		skipped = append(skipped, "registration (the registry)")
+	}
+	if !req.Owner {
+		skipped = append(skipped, "network owners (Team Cymru)")
 	}
 	if !req.Web {
 		skipped = append(skipped, "the website's headers and certificate (the site itself)")
 	}
 	if len(skipped) > 0 {
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: "Left out of this report: " + strings.Join(skipped, ", "),
-			Explanation: "These contact another service, or the website itself, and were not ticked.", Evidence: map[string]any{"section": "About this report",
+		body = append(body, engine.Finding{Severity: SevInfo, Title: "Left out of this report: " + strings.Join(skipped, ", "),
+			Explanation: "These contact another service, or the website itself, and were not ticked.",
+			Plain:       "Some parts were switched off for this run, so the report is not complete. Tick every box and run again for the full picture.",
+			Evidence: map[string]any{"section": SecAbout,
 				EvSources: []engine.Source{srcNote("", "Nothing was asked", "dnsview", "No request was sent to "+strings.Join(skipped, " or ")+".")}}})
 	}
+	res.Findings = append([]engine.Finding{reportOverview(domain, body, results(wwwEdge, apexEdge), results(vendors), results(registry), len(skipped) == 0)}, body...)
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res, nil
+}
+
+// TagReport marks the report's own lookup.
+const TagReport = "report"
+
+// Overview is the report's at-a-glance answers. A field is empty when the
+// checks could not tell.
+type Overview struct {
+	// Website is the service the site is delivered by or hosted at;
+	// WebsiteKind is "cdn" when it is a delivery network, "platform" or
+	// "cloud" otherwise. HostedAt is any other service seen behind it.
+	Website     string   `json:"website"`
+	WebsiteKind string   `json:"website_kind"`
+	HostedAt    []string `json:"hosted_at"`
+	Email       []string `json:"email"`
+	DNS         []string `json:"dns"`
+	// Registrar and Expires come from the registry; DaysLeft is -1 when
+	// no expiry date is known.
+	Registrar string `json:"registrar"`
+	Expires   string `json:"expires"`
+	DaysLeft  int    `json:"days_left"`
+	// Urgent, Look and Fine count the findings by how they were judged;
+	// Noted counts those that only state a fact.
+	Urgent   int  `json:"urgent"`
+	Look     int  `json:"look"`
+	Fine     int  `json:"fine"`
+	Noted    int  `json:"noted"`
+	Complete bool `json:"complete"`
+}
+
+// reportOverview is the first finding of a report: who delivers the
+// website, handles the mail, runs the DNS and holds the registration, and
+// how many findings need attention, in plain words.
+func reportOverview(domain string, body []engine.Finding, edges, vendors, registry []*engine.Result, complete bool) engine.Finding {
+	o := Overview{HostedAt: []string{}, Email: []string{}, DNS: []string{}, DaysLeft: -1, Complete: complete}
+	var based []engine.Source
+	for _, r := range edges {
+		for _, f := range r.Findings {
+			svc, _ := f.Evidence["service"].(string)
+			if id, _ := f.Evidence["identified"].(bool); !id || svc == "" || o.Website != "" {
+				continue
+			}
+			o.Website = svc
+			o.WebsiteKind, _ = f.Evidence["kind"].(string)
+			if also, ok := f.Evidence["also"].([]string); ok {
+				o.HostedAt = append(o.HostedAt, also...)
+			}
+			based = append(based, srcNote("Website", "Which service is behind "+r.Target, "The Hosting section of this report", f.Title))
+		}
+	}
+	for _, r := range vendors {
+		if len(r.Findings) == 0 {
+			continue
+		}
+		list, _ := r.Findings[0].Evidence["vendors"].([]Vendor)
+		for _, v := range list {
+			switch v.Role {
+			case "mail":
+				o.Email = appendNew(o.Email, v.Service)
+				based = append(based, srcNote("Email", "Who receives mail for "+domain, "The domain's mail records", v.Records...))
+			case "dns":
+				o.DNS = appendNew(o.DNS, v.Service)
+				based = append(based, srcNote("DNS", "Who runs the nameservers of "+domain, "The domain's nameserver records", v.Records...))
+			}
+		}
+	}
+	for _, r := range registry {
+		for _, f := range r.Findings {
+			reg, _ := f.Evidence["registration"].(*external.Registration)
+			if reg == nil {
+				continue
+			}
+			o.Registrar = reg.Registrar
+			if reg.Expires != nil {
+				o.Expires = ExpiryText(*reg.Expires)
+				if days, ok := f.Evidence["days_left"].(int); ok {
+					o.DaysLeft = days
+				}
+			}
+			based = append(based, srcNote("Registration", "The registry's record of "+domain, "The Registration section of this report", f.Title))
+		}
+	}
+	var worst *engine.Finding
+	for i, f := range body {
+		switch f.Severity {
+		case SevError:
+			o.Urgent++
+			if worst == nil || worst.Severity != SevError {
+				worst = &body[i]
+			}
+		case SevWarn:
+			o.Look++
+			if worst == nil {
+				worst = &body[i]
+			}
+		case SevOK:
+			o.Fine++
+		default:
+			o.Noted++
+		}
+	}
+
+	var say []string
+	switch {
+	case o.Website != "" && o.WebsiteKind == "cdn" && len(o.HostedAt) > 0:
+		say = append(say, fmt.Sprintf("The website is delivered by %s, with %s behind it.", o.Website, join(o.HostedAt)))
+	case o.Website != "" && o.WebsiteKind != "cdn":
+		say = append(say, fmt.Sprintf("The website is hosted at %s.", o.Website))
+	case o.Website != "":
+		say = append(say, fmt.Sprintf("The website is delivered by %s.", o.Website))
+	}
+	if len(o.Email) > 0 {
+		say = append(say, fmt.Sprintf("Email is handled by %s.", join(o.Email)))
+	}
+	if len(o.DNS) > 0 {
+		say = append(say, fmt.Sprintf("Its DNS is run by %s.", join(o.DNS)))
+	}
+	title := fmt.Sprintf("Nothing needs attention at %s", domain)
+	switch {
+	case o.Urgent > 0:
+		title = fmt.Sprintf("%s at %s", capital(plural(o.Urgent, "urgent item", "urgent items")), domain)
+		if o.Look > 0 {
+			say = append(say, fmt.Sprintf("%s urgent and %s worth a look.", capital(plural(o.Urgent, "thing is", "things are")), plural(o.Look, "more is", "more are")))
+		} else {
+			say = append(say, capital(plural(o.Urgent, "thing is", "things are"))+" urgent.")
+		}
+	case o.Look > 0:
+		title = fmt.Sprintf("%s to look at for %s", capital(plural(o.Look, "thing", "things")), domain)
+		say = append(say, fmt.Sprintf("Nothing is urgent. %s worth a look.", capital(plural(o.Look, "thing is", "things are"))))
+	default:
+		say = append(say, "Nothing found needs attention.")
+	}
+	if worst != nil && worst.Plain != "" {
+		say = append(say, "The most pressing: "+worst.Plain)
+	}
+	sev := SevOK
+	if o.Urgent > 0 {
+		sev = SevError
+	} else if o.Look > 0 {
+		sev = SevWarn
+	}
+	if len(based) == 0 {
+		based = []engine.Source{srcNote("", "The findings of this report", "dnsview", "No service could be named from the domain's records.")}
+	}
+	return engine.Finding{Severity: sev, Title: title,
+		Explanation: fmt.Sprintf("Of %d findings, %d are errors, %d are warnings, %d passed and %d state a fact. Each is listed in its section with what it rests on.",
+			len(body), o.Urgent, o.Look, o.Fine, o.Noted),
+		Plain:    strings.Join(say, " "),
+		Evidence: map[string]any{"section": SecOverview, "overview": o, EvSources: based}}
+}
+
+// appendNew adds s to list unless it is already there.
+func appendNew(list []string, s string) []string {
+	for _, x := range list {
+		if x == s {
+			return list
+		}
+	}
+	return append(list, s)
 }

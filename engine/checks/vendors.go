@@ -354,18 +354,28 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 		Title: fmt.Sprintf("%s found in the DNS records of %s", capital(plural(len(names), "company", "companies")), domain),
 		Explanation: "These are the companies the domain's public records point to. The records show a relationship exists, not how much it is used: a verification record can outlive the account it was made for. " +
 			"Companies are recognised from a list built into dnsview, so one it does not know is not named."}
+	head.Plain = fmt.Sprintf("%s uses %s for things such as its website address book, email and online accounts. The lines below say which company does what.", domain, plural(len(names), "outside company", "outside companies"))
+	if len(names) == 0 {
+		head.Plain = fmt.Sprintf("No outside company could be recognised from the public records of %s. Companies not on the built-in list are not named.", domain)
+	}
 	if entered != domain {
 		head.Explanation += fmt.Sprintf(" These records live at the registered domain, so %s was read and not %s.", domain, entered)
 	}
 	if failed == 3 {
 		head.Severity, head.Title = SevError, fmt.Sprintf("Could not read the DNS records of %s", domain)
 		head.Explanation = "None of the three lookups (NS, MX and TXT) got an answer from the system resolver: " + ns.Error
+		head.Plain = fmt.Sprintf("The public records of %s could not be read this time, so no companies could be listed. Run the check again; if it keeps failing, this Mac's network connection may be the cause.", domain)
 	}
 	res.Findings = append(res.Findings, head)
 	if failed == 3 {
 		return res, nil
 	}
 
+	plainFor := map[string][3]string{
+		"dns":    {"The domain's address book, which tells the internet where its website and email live, is run by %s.", "The domain's address book is run by a company this check does not recognise.", "No company running the domain's address book could be found."},
+		"mail":   {"Incoming email for the domain is handled by %s.", "Incoming email for the domain is handled by a company this check does not recognise.", "Nothing is set up to receive email for the domain."},
+		"sender": {"These services are allowed to send email in the domain's name: %s.", "The domain allows other services to send email in its name, but none is one this check recognises.", "No outside service is allowed to send email in the domain's name."},
+	}
 	line := func(role, title, none string, raw []string, rawWhat string, q engine.Query) {
 		got := by(role)
 		f := engine.Finding{Severity: SevInfo, Evidence: map[string]any{EvSources: proof(role, q), "records": raw}}
@@ -374,12 +384,15 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 			f.Severity = SevOK
 			f.Title = title + ": " + strings.Join(got, ", ")
 			f.Explanation = fmt.Sprintf("Recognised from %s.", plural(len(raw), rawWhat, rawWhat+"s"))
+			f.Plain = fmt.Sprintf(plainFor[role][0], join(got))
 		case len(raw) > 0:
 			f.Title = title + ": not recognised"
 			f.Explanation = fmt.Sprintf("The domain has %s, but none belongs to a company dnsview knows: %s.", plural(len(raw), rawWhat, rawWhat+"s"), strings.Join(raw, ", "))
+			f.Plain = plainFor[role][1]
 		default:
 			f.Title = title + ": " + none
 			f.Explanation = fmt.Sprintf("%s has no %s.", domain, rawWhat)
+			f.Plain = plainFor[role][2]
 		}
 		if raw == nil {
 			f.Evidence["records"] = []string{}
@@ -392,6 +405,7 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 	if got := by("verified"); len(got) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevOK,
 			Title:       "Ownership proved to: " + strings.Join(got, ", "),
+			Plain:       fmt.Sprintf("The domain's owner has linked it to %s: %s. A link can remain after an account is closed, so this shows a relationship existed, not that it is still in use.", plural(len(got), "service", "services"), join(got)),
 			Explanation: "Each of these services asks for a TXT record to prove the domain's owner controls it, which is done when signing up or linking an account. The evidence shows the record published for each; a lookup of the domain's TXT records will show the same.",
 			Evidence:    map[string]any{EvSources: proof("verified", tx)}})
 	}
@@ -399,6 +413,7 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
 			Title:       fmt.Sprintf("%s dnsview does not recognise", capital(plural(len(unknownTXT), "other TXT record", "other TXT records"))),
 			Explanation: "These may belong to services not on dnsview's list. They are shown as published.",
+			Plain:       fmt.Sprintf("The domain also publishes %s that this check could not match to a company. They may belong to services not on the built-in list.", plural(len(unknownTXT), "other note", "other notes")),
 			Evidence:    map[string]any{"records": unknownTXT, EvSources: []engine.Source{{Asked: tx.Question, Of: askedOf(tx), Answer: unknownFull}}}})
 	}
 	return res, nil

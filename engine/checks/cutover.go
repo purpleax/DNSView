@@ -238,27 +238,34 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 		case !now.OK():
 			f.Severity, f.Title = SevError, fmt.Sprintf("Could not look up %s", host)
 			f.Explanation = "The system resolver did not answer: " + now.Error + "."
+			f.Plain = fmt.Sprintf("This Mac could not find out where %s leads today, so the rest of this check may be incomplete. Try again in a moment.", host)
 		case now.Rcode == "NXDOMAIN":
 			f.Title = fmt.Sprintf("%s does not exist yet", host)
 			f.Explanation = "There are no records at this name, so there is nothing to move: creating the record is the whole change, and visitors cannot have an old answer cached for longer than the zone's negative TTL."
+			f.Plain = fmt.Sprintf("%s is not set up yet, so there is nothing to move: creating it is the whole change.", host)
 		case len(addrs) == 0:
 			f.Title = fmt.Sprintf("%s has no address today", host)
 			f.Explanation = "The name exists but leads to no A or AAAA record, so nothing is being served from it now."
+			f.Plain = fmt.Sprintf("%s exists but does not lead to any server today, so nothing is being served from it.", host)
 		case current != nil:
 			currentName = current.Name
 			f.Title = fmt.Sprintf("%s is served through %s today", host, current.Name)
 			f.Explanation = fmt.Sprintf("Its alias %s belongs to %s on dnsview's built-in list.", steps[len(steps)-1].To, current.Name)
+			f.Plain = fmt.Sprintf("Today %s is delivered through %s.", host, current.Name)
 			nowSrc = append(nowSrc, srcNote(current.Name, "Which service does the alias belong to?", builtIn, steps[len(steps)-1].To+" ends in a name "+current.Name+" gives its customers."))
 		case len(steps) > 0:
 			f.Title = fmt.Sprintf("%s is an alias of %s today", host, steps[len(steps)-1].To)
 			f.Explanation = "That name is not one a CDN or hosting service on dnsview's built-in list gives its customers."
+			f.Plain = fmt.Sprintf("Today %s is passed on to %s, which is not a service dnsview recognises.", host, bare(steps[len(steps)-1].To))
 		default:
 			f.Title = fmt.Sprintf("%s holds its own address records today", host)
 			f.Explanation = "There is no alias in between. CDN & Hosting can say whose network the addresses are in."
+			f.Plain = fmt.Sprintf("Today %s leads directly to its servers, with no other name in between.", host)
 		}
 		if provider != nil && current != nil && current.Name == provider.Name {
 			f.Title = fmt.Sprintf("%s is already served through %s", host, provider.Name)
 			f.Explanation += " That is the provider chosen as the destination, so the move looks done; the checks below still apply to a change of target."
+			f.Plain = fmt.Sprintf("%s is already delivered through %s, the provider chosen as the destination, so the move looks done.", host, provider.Name)
 		}
 		f.Evidence[EvSources] = nowSrc
 		add("now", "Where it points now", f)
@@ -285,18 +292,22 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 		case !tq.OK():
 			f.Severity, f.Title = SevError, fmt.Sprintf("Could not look up the target %s", bare(target))
 			f.Explanation = "The system resolver did not answer: " + tq.Error + "."
+			f.Plain = fmt.Sprintf("This Mac could not check the new address %s. Try again before relying on it.", bare(target))
 		case len(tAddrs) == 0:
 			f.Severity, f.Title = SevError, fmt.Sprintf("The target %s does not lead to an address", bare(target))
 			f.Explanation = fmt.Sprintf("The system resolver answered %s. Pointing %s at it now would take the site off the air: check the target is spelled as the provider gave it, and that the provider has finished setting it up.", noAnswer(tq), host)
 			if tq.Rcode == "NOERROR" {
 				f.Explanation = fmt.Sprintf("The name exists but has no A or AAAA record. Pointing %s at it now would take the site off the air: check that the provider has finished setting it up.", host)
 			}
+			f.Plain = fmt.Sprintf("The new address %s does not lead to any server. Moving %s to it now would take the site offline, so check it is spelled as the provider gave it and that the provider has finished setting it up.", bare(target), host)
 		case provider != nil && owner != nil && owner.Name != provider.Name:
 			f.Severity, f.Title = SevWarn, fmt.Sprintf("The target %s belongs to %s, not %s", bare(target), owner.Name, provider.Name)
 			f.Explanation = fmt.Sprintf("The provider chosen is %s, but this target is a name %s gives its customers. One of the two is not what was meant; the checks below use %s.", provider.Name, owner.Name, provider.Name)
+			f.Plain = fmt.Sprintf("The new address %s belongs to %s, but the provider chosen is %s. One of the two is not what was meant.", bare(target), owner.Name, provider.Name)
 		default:
 			f.Title = fmt.Sprintf("The target %s answers with %s", bare(target), plural(len(tAddrs), "address", "addresses"))
 			f.Explanation = "The name the new provider gave exists and leads to an address, so pointing at it will not leave the site without an answer."
+			f.Plain = fmt.Sprintf("The new address %s is live and answering, so moving to it will not leave the site unreachable.", bare(target))
 			if owner != nil {
 				f.Explanation += fmt.Sprintf(" It is a name %s gives its customers.", owner.Name)
 			}
@@ -325,6 +336,7 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 		add("ttl", "How fast a change takes effect", engine.Finding{Severity: SevError,
 			Title:       fmt.Sprintf("Could not find the nameservers of %s", host),
 			Explanation: capital(last.Why) + ". Without them the TTL the zone publishes and the kind of name this is cannot be read.",
+			Plain:       fmt.Sprintf("The servers that hold the records of %s could not be found, so how quickly a change takes effect could not be worked out.", host),
 			Evidence:    map[string]any{EvSources: walkSources(d, r.c.qs)}})
 	} else {
 		zone = last.Zone
@@ -384,6 +396,7 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 		case !aq.OK():
 			f.Severity, f.Title = SevError, fmt.Sprintf("The nameservers of %s did not answer", bare(zone))
 			f.Explanation = capital(aq.Error) + ". The TTL the zone publishes could not be read."
+			f.Plain = fmt.Sprintf("The servers that hold the records of %s did not answer, so how quickly a change takes effect could not be worked out.", bare(zone))
 		case len(recs) == 0:
 			neg := int64(-1)
 			for _, rec := range aq.Authority {
@@ -400,10 +413,12 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 			f.Severity = SevInfo
 			f.Title = fmt.Sprintf("%s has no address record at its own nameservers", host)
 			f.Explanation = "There is no old answer for resolvers to hold on to."
+			f.Plain = fmt.Sprintf("%s does not lead anywhere today, so there is no old setting for the internet to hold on to.", host)
 			if neg >= 0 {
 				ttl = neg
 				f.Title = fmt.Sprintf("A new record at %s is seen within %s", host, span(neg))
 				f.Explanation = fmt.Sprintf("The name has no address record today. Resolvers that have already asked remember that for up to %s (the zone's negative TTL, from its SOA record), then pick up the new record.", span(neg))
+				f.Plain = fmt.Sprintf("%s does not lead anywhere today. Once it is set up, everyone sees it within %s.", host, span(neg))
 			}
 		default:
 			ttl = int64(recs[0].TTL)
@@ -419,10 +434,12 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 			if ttl <= QuickTTL {
 				f.Title = fmt.Sprintf("A change to %s reaches everyone within %s", host, span(ttl))
 				f.Explanation = fmt.Sprintf("Its %s published with a TTL of %d seconds, so resolvers drop the old answer within %s. A cutover, or a rollback, takes effect that fast.", what, ttl, span(ttl))
+				f.Plain = fmt.Sprintf("A change to %s reaches every visitor within %s, and so does undoing it.", host, span(ttl))
 			} else {
 				f.Severity = SevWarn
 				f.Title = fmt.Sprintf("A change to %s takes up to %s to reach everyone", host, span(ttl))
 				f.Explanation = fmt.Sprintf("Its %s published with a TTL of %d seconds. After the cutover some visitors keep going to the old host for up to %s, and a rollback takes just as long. Lower the TTL to %d seconds or less, wait %s for the old TTL to run out, then cut over.", what, ttl, span(ttl), QuickTTL, span(ttl))
+				f.Plain = fmt.Sprintf("A change to %s takes up to %s to reach every visitor, and undoing it takes as long. Shorten that waiting time to %s or less, wait %s, then make the move.", host, span(ttl), span(QuickTTL), span(ttl))
 			}
 		}
 		f.Evidence = map[string]any{"ttl_s": ttl, "quick_ttl_s": QuickTTL, "zone": bare(zone), EvSources: ttlSrc}
@@ -445,6 +462,7 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 			switch {
 			case len(dnsNames) == 0:
 				f.Explanation = base + " dnsview does not recognise the company running this zone's nameservers, so check what it offers."
+				f.Plain = fmt.Sprintf("%s is the top of the domain, which cannot be pointed at a provider's hostname in the ordinary way. dnsview does not recognise the company that keeps its records, so ask them what they offer for this.", host)
 				note = append(note, "The nameservers are not on the list of DNS hosts.")
 			default:
 				var good, limited, bad, unknown []string
@@ -477,12 +495,15 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 					f.Severity = SevWarn
 					f.Title = fmt.Sprintf("%s is the top of its zone, and its DNS host cannot alias it to %s", host, dest)
 					f.Explanation = base + " To dnsview's knowledge, " + join(append(append(bad, limited...), good...)) + ". Ask " + dest + " for fixed addresses to put in A and AAAA records, or move the zone to a DNS host that can alias its top."
+					f.Plain = fmt.Sprintf("%s is the top of the domain, and the company that keeps its records cannot point it at %s by hostname. Ask %s for fixed addresses to use, or keep the records with a company that can.", host, dest, dest)
 				case len(good) > 0 && len(unknown) == 0:
 					f.Severity = SevOK
 					f.Title = fmt.Sprintf("%s is the top of its zone, and its DNS host can alias it", host)
 					f.Explanation = base + " To dnsview's knowledge, " + join(good) + ", so it can follow the new provider's hostname."
+					f.Plain = fmt.Sprintf("%s is the top of the domain, and the company that keeps its records has a way to point it at the new provider's hostname.", host)
 				default:
 					f.Explanation = base + " dnsview does not know what " + join(unknown) + " offers for this; check with the DNS host."
+					f.Plain = fmt.Sprintf("%s is the top of the domain, which cannot be pointed at a provider's hostname in the ordinary way. Check with %s what it offers for this.", host, join(unknown))
 				}
 			}
 			f.Evidence[EvSources] = append(referral, srcNote("", "What does the DNS host offer for the top of a zone?", builtIn, note...))
@@ -505,12 +526,15 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 				f.Severity = SevWarn
 				f.Title = fmt.Sprintf("%s has %s that a CNAME would displace", host, join(beside))
 				f.Explanation = fmt.Sprintf("A CNAME must be the only record at its name. %s sits below the top of the zone %s, so it may hold one, but these records are at the same name today and would have to be removed or moved first. Otherwise use A and AAAA records with addresses from %s.", host, zoneLabel(zone), dest)
+				f.Plain = fmt.Sprintf("%s has other settings on it, for mail or for proving ownership, that would have to be moved or removed before it can be pointed at the new provider's hostname. Otherwise ask %s for fixed addresses to use.", host, dest)
 			case isAlias:
 				f.Title = fmt.Sprintf("%s is already a CNAME, so the move is a change of its target", host)
 				f.Explanation = fmt.Sprintf("It sits below the top of the zone %s and holds a single alias record. Pointing it at the new provider means editing that one record.", zoneLabel(zone))
+				f.Plain = fmt.Sprintf("%s already points at another hostname, so the move is a single edit to where it points.", host)
 			default:
 				f.Title = fmt.Sprintf("%s can be made a CNAME", host)
 				f.Explanation = fmt.Sprintf("It sits below the top of the zone %s and has no MX or TXT record of its own, so its address records can be replaced by an alias to the new provider's hostname.", zoneLabel(zone))
+				f.Plain = fmt.Sprintf("%s can be pointed at the new provider's hostname; nothing else on it is in the way.", host)
 			}
 			f.Evidence[EvSources] = srcsHere
 			add("alias", "Can it be pointed at a hostname", f)
@@ -566,12 +590,15 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 		case failed != "":
 			f.Severity, f.Title = SevWarn, "The CAA records could not be read"
 			f.Explanation = "The system resolver did not answer: " + failed + ". A certificate authority that cannot read them must refuse to issue, so this needs to work before the cutover."
+			f.Plain = "The list of who may issue security certificates for this name could not be read. It has to be readable before the move, or the new provider will not be able to get a certificate."
 		case len(set) == 0:
 			f.Title = "No CAA records: any certificate authority may issue"
 			f.Explanation = fmt.Sprintf("Neither %s nor any name above it publishes a CAA record, so nothing stops %s getting a certificate for it.", host, dest)
+			f.Plain = fmt.Sprintf("The domain does not limit who may issue its security certificates, so %s can get one for %s.", dest, host)
 		case !restricted:
 			f.Title = "The CAA records do not limit who may issue"
 			f.Explanation = fmt.Sprintf("%s publishes CAA records, but none is an \"issue\" record, so any certificate authority may issue an ordinary certificate for %s.", bare(at), host)
+			f.Plain = fmt.Sprintf("The domain's rules do not limit who may issue an ordinary security certificate, so %s can get one for %s.", dest, host)
 		case len(uses) > 0:
 			var ok, missing []string
 			for _, u := range uses {
@@ -590,6 +617,7 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 			if len(ok) > 0 {
 				f.Title = fmt.Sprintf("The CAA records allow %s, which %s uses", join(ok), provider.Name)
 				f.Explanation = fmt.Sprintf("The CAA records at %s name the certificate authorities that may issue for %s.", bare(at), host)
+				f.Plain = fmt.Sprintf("The domain limits who may issue its security certificates, and the list includes %s, which %s uses. %s can get a certificate.", join(ok), provider.Name, provider.Name)
 				if len(missing) > 0 {
 					f.Explanation += fmt.Sprintf(" %s can also issue through %s, which the records do not allow; that matters only if it picks one of those.", provider.Name, join(missing))
 				}
@@ -597,6 +625,7 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 				f.Severity = SevError
 				f.Title = fmt.Sprintf("The CAA records would stop %s getting a certificate", provider.Name)
 				f.Explanation = fmt.Sprintf("The CAA records at %s allow only %s. %s issues through %s, none of which is on that list, so its certificate request would be refused. Add a CAA record at %s allowing one of them before the cutover.", bare(at), orNone(allowed), provider.Name, join(uses), bare(at))
+				f.Plain = fmt.Sprintf("The domain allows only %s to issue its security certificates, and %s uses none of them. Add one of the issuers %s uses (%s) to the allowed list before the move, or the site will have no valid certificate.", orNone(allowed), provider.Name, provider.Name, join(uses))
 			}
 			f.Explanation += " The list of authorities each provider uses is built into dnsview and can fall behind; confirm it with the provider."
 			asked = append(asked, srcNote(provider.Name, "Which certificate authorities does it use?", builtIn, uses...))
@@ -604,6 +633,7 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 			f.Severity = SevInfo
 			f.Title = fmt.Sprintf("Only %s may issue certificates for %s", orNone(allowed), host)
 			f.Explanation = fmt.Sprintf("The CAA records at %s limit who may issue. Check that %s uses one of these authorities; if not, add a CAA record for the one it uses before the cutover.", bare(at), dest)
+			f.Plain = fmt.Sprintf("The domain allows only %s to issue its security certificates. Check that %s uses one of them; if not, add the one it uses before the move.", orNone(allowed), dest)
 			if provider != nil {
 				f.Explanation += fmt.Sprintf(" dnsview does not know which authorities %s uses.", provider.Name)
 			} else {
@@ -630,6 +660,7 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 		case !cq.OK():
 			f.Severity, f.Title = SevWarn, fmt.Sprintf("Could not look up %s", bare(name))
 			f.Explanation = "The system resolver did not answer: " + cq.Error + "."
+			f.Plain = "This Mac could not check whether a security certificate can be issued ahead of the move. Try again in a moment."
 		case to != "":
 			owner := challengeOwner(to)
 			if owner != nil {
@@ -640,16 +671,20 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 				f.Severity = SevOK
 				f.Title = fmt.Sprintf("%s can issue a certificate before the cutover", provider.Name)
 				f.Explanation = fmt.Sprintf("%s is an alias of %s, a name that belongs to %s. That hands the proof of ownership to %s, so it can get and renew the certificate while visitors still go to the old host.", bare(name), to, provider.Name, provider.Name)
+				f.Plain = fmt.Sprintf("%s is set up to get the security certificate before the move, so visitors will not see a warning when it happens.", provider.Name)
 			case owner != nil && provider != nil:
 				f.Severity = SevWarn
 				f.Title = fmt.Sprintf("The certificate challenge is handed to %s, not %s", owner.Name, provider.Name)
 				f.Explanation = fmt.Sprintf("%s is an alias of %s, which belongs to %s. It is probably left from the current setup. %s will give its own record to put here; until it is replaced, %s cannot prove ownership through DNS ahead of the cutover.", bare(name), to, owner.Name, provider.Name, provider.Name)
+				f.Plain = fmt.Sprintf("The setting that lets a provider get the security certificate ahead of time still belongs to %s, not %s. Replace it with the one %s gives you, so the certificate is ready before the move.", owner.Name, provider.Name, provider.Name)
 			case owner != nil:
 				f.Title = fmt.Sprintf("The certificate challenge is handed to %s", owner.Name)
 				f.Explanation = fmt.Sprintf("%s is an alias of %s, which belongs to %s. If that is the new provider it can issue a certificate before the cutover; if it is the current one, the record will need replacing.", bare(name), to, owner.Name)
+				f.Plain = fmt.Sprintf("The setting that lets a provider get the security certificate ahead of time belongs to %s. If that is the new provider, the certificate can be ready before the move; if it is the present one, it needs replacing.", owner.Name)
 			default:
 				f.Title = fmt.Sprintf("The certificate challenge is handed to %s", to)
 				f.Explanation = fmt.Sprintf("%s is an alias of %s, which is not a name on dnsview's built-in list. Whoever runs that name can prove ownership of %s to a certificate authority; check it is the value %s gave.", bare(name), to, host, dest)
+				f.Plain = fmt.Sprintf("The setting that lets a provider get the security certificate ahead of time points at %s, which dnsview does not recognise. Check it is the value %s gave.", to, dest)
 			}
 		case cq.Rcode == "NXDOMAIN" || cq.Rcode == "NOERROR":
 			tq := r.sys(name, dns.TypeTXT, TagCutover)
@@ -663,14 +698,17 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 			if n > 0 {
 				f.Title = fmt.Sprintf("%s holds %s", bare(name), plural(n, "challenge value", "challenge values"))
 				f.Explanation = fmt.Sprintf("A TXT record here answers one certificate request. dnsview cannot tell whose request it was; if %s asked for it, the certificate can be issued before the cutover. It does not cover renewals, which need a new value each time.", dest)
+				f.Plain = fmt.Sprintf("A one-off proof for a security certificate is in place. If %s asked for it, the certificate can be issued before the move; it will not cover renewals.", dest)
 				f.Evidence["txt"] = n
 			} else {
 				f.Title = "Nothing is set up to issue a certificate before the cutover"
 				f.Explanation = fmt.Sprintf("There is no record at %s. Most providers give a CNAME or TXT record to put there, which lets them get the certificate while visitors still go to the old host. Without it the certificate can only be issued once the name points at %s, so the first visitors may get certificate errors. Skip this if the certificate is being uploaded by hand.", bare(name), dest)
+				f.Plain = fmt.Sprintf("Nothing is set up for %s to get the security certificate before the move, so the first visitors afterwards may see a warning. Ask %s for the setting to add, unless the certificate is being uploaded by hand.", dest, dest)
 			}
 		default:
 			f.Severity, f.Title = SevWarn, fmt.Sprintf("Could not look up %s", bare(name))
 			f.Explanation = "The system resolver answered " + cq.Rcode + "."
+			f.Plain = "The check of whether a security certificate can be issued ahead of the move failed. Try again in a moment."
 		}
 		f.Evidence[EvSources] = asked
 		add("acme", "Certificate before the move", f)
@@ -690,15 +728,18 @@ func Cutover(ctx context.Context, e *engine.Engine, req CutoverRequest, emit fun
 	}
 	head := engine.Finding{Severity: SevOK, Title: fmt.Sprintf("%s looks ready to move to %s", host, dest)}
 	head.Explanation = "Nothing in its DNS stands in the way of the cutover. This reads DNS only: it does not test that the new provider serves the site correctly."
+	head.Plain = fmt.Sprintf("%s is ready to move to %s as far as its records go. This does not test that the new provider serves the site correctly.", host, dest)
 	switch {
 	case errs > 0:
 		head.Severity = SevError
 		head.Title = fmt.Sprintf("%s is not ready to move to %s: %s to fix first", host, dest, plural(errs+warns, "thing", "things"))
 		head.Explanation = "At least one of the checks below would break the site or its certificate if the name were moved now."
+		head.Plain = fmt.Sprintf("%s is not ready to move to %s. Moving now would break the site or its security certificate; %s to fix first.", host, dest, plural(errs+warns, "thing needs", "things need"))
 	case warns > 0:
 		head.Severity = SevWarn
 		head.Title = fmt.Sprintf("%s can move to %s, with %s to sort out first", host, dest, plural(warns, "thing", "things"))
 		head.Explanation = "Nothing would break outright, but the checks marked as warnings make the cutover slower or riskier than it needs to be."
+		head.Plain = fmt.Sprintf("%s can move to %s, but %s would make the move slower or riskier than it needs to be. Sort those out first.", host, dest, plural(warns, "thing", "things"))
 	}
 	if provider == nil {
 		head.Explanation += " No provider or target was given, so the certificate checks report what is published without comparing it with a destination."

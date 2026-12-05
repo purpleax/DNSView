@@ -251,7 +251,11 @@ func estateFinding(domain string, rows []SubdomainRow, owner bool) (engine.Findi
 	if unknown > 0 && owner {
 		expl += " Names not recognised are on a network that is none of those; the table names its operator."
 	}
-	return engine.Finding{Severity: SevInfo, Title: title, Explanation: expl, Evidence: ev}, true
+	say := fmt.Sprintf("Of the %s in use under %s, %s.", plural(live, "subdomain", "subdomains"), domain, strings.Join(parts, ", "))
+	if unknown > 0 && !owner {
+		say += " Ticking the network-owner box may place the ones not recognised."
+	}
+	return engine.Finding{Severity: SevInfo, Title: title, Explanation: expl, Plain: say, Evidence: ev}, true
 }
 
 func subdomainTarget(name string) (string, error) {
@@ -315,6 +319,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			expl = fmt.Sprintf("The certificate search service did not give a usable answer (%s). crt.sh is a free public service and is often overloaded; nothing is wrong with %s. Try again in a few minutes.", down.Why, domain)
 		}
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: title, Explanation: expl,
+			Plain:    fmt.Sprintf("The subdomains of %s could not be listed, because the public service that holds the list did not answer. Nothing is wrong with the domain; try again in a few minutes.", domain),
 			Evidence: map[string]any{"domain": domain, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res, nil
@@ -418,10 +423,18 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		expl = fmt.Sprintf("These are the hostnames that appear in certificates logged for %s. Looked up now: %s. The list shows what has had a certificate, not everything that exists; names that never had one are not found, and nothing was guessed.",
 			domain, strings.Join(parts, ", "))
 	}
+	say := fmt.Sprintf("No subdomains of %s were found in the public records of security certificates.", domain)
+	if len(rows) > 0 {
+		say = fmt.Sprintf("%s of %s found in the public records of security certificates. Checked now: %s.", capital(plural(len(rows), "subdomain was", "subdomains were")), domain, strings.Join(parts, ", "))
+		if counts[SubDangling] > 0 {
+			say += " The ones that point at something no longer there should be removed."
+		}
+	}
 	res.Findings = append(res.Findings, engine.Finding{
 		Severity:    sev,
 		Title:       fmt.Sprintf("%s found in certificate logs for %s", capital(plural(len(rows), "name", "names")), domain),
 		Explanation: expl,
+		Plain:       say,
 		Evidence: map[string]any{"rows": rows, "counts": counts, "entries": found.Entries, "wildcards": wild, "requests": rec.Sent(),
 			EvSources: append(search("Names in the logs", logged...), capSources(lookups(logged, plain))...)},
 	})
@@ -463,6 +476,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s to a target that does not exist", capital(plural(len(dangling), "alias points", "aliases point"))),
 			Explanation: "Each of these is a CNAME whose target no longer exists. If the target is at a hosting service where anyone can claim the name, someone else could claim it and serve content under your domain (a subdomain takeover). Remove the record, or point it somewhere that exists.",
+			Plain:       fmt.Sprintf("%s at a service that is no longer there. Someone else could claim that spot and publish under your domain, so remove each one or point it somewhere that exists.", capital(plural(len(dangling), "subdomain points", "subdomains point"))),
 			Evidence:    map[string]any{"names": dangling, EvSources: capSources(lookups(dangling, plain))},
 		})
 	}
@@ -471,6 +485,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("%s no longer %s", capital(plural(len(gone), "name", "names")), map[bool]string{true: "resolves", false: "resolve"}[len(gone) == 1]),
 			Explanation: "A certificate was once issued for each of these, but the DNS now says the name does not exist. That is normal for retired services; it is listed so you can confirm each was meant to go.",
+			Plain:       fmt.Sprintf("%s once had a security certificate but %s. That is normal for retired services; check that each was meant to go.", capital(plural(len(gone), "subdomain", "subdomains")), map[bool]string{true: "no longer exists", false: "no longer exist"}[len(gone) == 1]),
 			Evidence:    map[string]any{"names": gone, EvSources: capSources(lookups(gone, plain))},
 		})
 	}
@@ -479,6 +494,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("%s in the logs", capital(plural(len(wild), "wildcard certificate name", "wildcard certificate names"))),
 			Explanation: "A wildcard certificate covers every name one level below it, so hosts served under it never appear in the logs by name. Wildcards are listed, not looked up.",
+			Plain:       fmt.Sprintf("%s every subdomain at once, so some subdomains may exist that this list cannot show.", capital(plural(len(wild), "certificate covers", "certificates cover"))),
 			Evidence:    map[string]any{"names": wild, EvSources: search("Wildcard names in the logs", wild...)},
 		})
 	}
@@ -487,6 +503,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("Only the first %d names were looked up", MaxSubdomains),
 			Explanation: fmt.Sprintf("The logs hold %d names for this domain. dnsview looks up at most %d in one run, at no more than %d a second; the rest are listed without a result.", len(rows), MaxSubdomains, BulkRate),
+			Plain:       fmt.Sprintf("This domain has %d subdomains on record, and only the first %d were checked. The rest are listed without a result.", len(rows), MaxSubdomains),
 			Evidence:    map[string]any{"found": len(rows), "looked_up": MaxSubdomains, EvSources: search("Names in the logs")},
 		})
 	}
