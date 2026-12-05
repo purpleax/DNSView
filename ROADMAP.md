@@ -1,6 +1,6 @@
 # Roadmap
 
-Ideas for future versions of dnsview. Nothing below is built yet, and nothing is promised or dated. The list was written on 5 December 2026 with a Fastly sales engineer in mind: someone finding out how a customer's sites are set up, or running a proof of concept that moves a hostname to Fastly.
+Ideas for future versions of dnsview. Nothing below is built yet, and nothing is promised or dated. The list was written on 5 December 2026 for anyone finding out how a domain's sites are set up, or moving a hostname from one CDN or host to another. No feature is tied to one provider: each works from the built-in list of CDNs and hosting services, or from a target the user enters.
 
 The suggested next item is the cutover readiness check.
 
@@ -10,12 +10,12 @@ Built since this list was written: all four customer discovery items. The whole-
 
 ### Cutover readiness check
 
-For a hostname about to move to Fastly, check:
+For a hostname about to move to a new CDN or host, which the user picks from the built-in list or gives as a target hostname, check:
 
 - whether its TTL is low enough to cut over and roll back quickly
 - whether it is an apex name, which cannot hold a CNAME, and whether its DNS provider offers ALIAS or ANAME records
-- whether its CAA records would stop Fastly's certificate authorities issuing a certificate
-- whether the `_acme-challenge` record for Fastly TLS exists and is correct
+- whether its CAA records would stop the certificate authorities the new provider uses from issuing a certificate, for the providers whose authorities dnsview knows; otherwise the CAA records are shown with the authorities they allow
+- whether an `_acme-challenge` record exists and where it points, since most providers ask for one to issue a certificate before the cutover
 
 ### Before and after snapshot
 
@@ -23,7 +23,7 @@ Save a hostname's answers before a change and show what differs afterwards. Hist
 
 ### Cutover watch
 
-A preset in Propagation that expects "now points at Fastly", so the target value need not be typed.
+A preset in Propagation that expects "now points at the new provider" and not one exact value. The user picks any CDN or hosting service from the built-in list, or enters a target hostname or address range, and each vantage point is marked as moved once its answer leads there.
 
 ## Needs HTTP or TLS connections
 
@@ -37,6 +37,6 @@ Fetch a site once and read headers such as `Server`, `Via`, `X-Served-By` and `X
 
 The issuer, the expiry date and the names on the certificate a site actually serves.
 
-### Fastly against the current host
+### New host against the current host
 
-Request the same URL through the current host and through a Fastly service, then compare the status, the headers and the time to first byte.
+Request the same URL through the current host and through the new one, whichever provider it is, by connecting to an address or hostname the user enters while sending the site's own name. Then compare the status, the headers and the time to first byte. This shows whether the new setup answers correctly before any DNS record is changed.
