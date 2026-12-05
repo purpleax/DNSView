@@ -68,6 +68,34 @@ func (s *Server) handleSubdomains(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleVendors(w http.ResponseWriter, r *http.Request) {
+	var req checks.VendorsRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := checks.ValidateVendors(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Vendors(ctx, s.eng, req, emit)
+	})
+}
+
+func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+	var req checks.ReportRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := checks.ValidateReport(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.startFor(w, longRunTimeout, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Report(ctx, s.eng, s.ext, req, emit)
+	})
+}
+
 // handleProviderGet says whether a provider key is set, so the page can hide
 // the Provider tab when there is none. It never returns the key.
 func (s *Server) handleProviderGet(w http.ResponseWriter, r *http.Request) {

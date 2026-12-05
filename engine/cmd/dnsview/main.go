@@ -32,6 +32,8 @@ Usage:
   dnsview bench [name]... [flags]       time the system and public resolvers
   dnsview registration <domain>         registrar, expiry and registry nameservers
   dnsview subdomains <domain>           names seen in certificate transparency logs
+  dnsview vendors <domain>              companies its DNS, mail and TXT records point to
+  dnsview report <domain> [flags]       discovery report: hosting, vendors, email, DNS
   dnsview provider [domain]             your zones at Porkbun; records against live answers
   dnsview watch [command]               the watch list: list, add, remove, check, log
   dnsview history [text]                runs saved by the app; show <id>, clear
@@ -77,6 +79,12 @@ Bulk flags:
       --csv           print the table as CSV
       --json          print the same JSON the API returns
   At most 500 names and 20 questions a second.
+
+Report flags:
+      --subdomains    add the CDN map; asks crt.sh, a third party
+      --registration  add registrar and expiry; asks the domain's registry
+      --owner         place hosts by network too; asks Team Cymru
+      --all           all three
 
 Bench flags:
   -r, --resolver RESOLVER  resolver to measure; repeat for more (default: system,
@@ -170,6 +178,10 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return registration(args[1:], stdout, stderr, engine.Options{})
 	case "subdomains":
 		return subdomains(args[1:], stdout, stderr, engine.Options{})
+	case "vendors":
+		return vendors(args[1:], stdout, stderr, engine.Options{})
+	case "report":
+		return report(args[1:], stdout, stderr, engine.Options{})
 	case "provider":
 		return provider(args[1:], stdin, stdout, stderr, engine.Options{})
 	case "dnssec":

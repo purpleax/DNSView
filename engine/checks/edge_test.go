@@ -258,3 +258,51 @@ func TestEdgeValidation(t *testing.T) {
 		t.Errorf("ParseSubnets: %s", s)
 	}
 }
+
+// A report gathers the other checks' findings under its sections and adds
+// no service the request did not tick.
+func TestReport(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	e := treeEngine(h, h.Resolver)
+	if err := checks.ValidateReport(checks.ReportRequest{Name: "192.0.2.1"}); err == nil {
+		t.Error("an IP address was accepted")
+	}
+	res, err := checks.Report(context.Background(), e, nil, checks.ReportRequest{Name: "www.example.test"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Feature != "report" || res.Target != "example.test" || len(res.Queries) == 0 {
+		t.Fatalf("feature %q, target %q, %d queries", res.Feature, res.Target, len(res.Queries))
+	}
+	seen := map[string]bool{}
+	order := ""
+	for _, f := range res.Findings {
+		sec, _ := f.Evidence["section"].(string)
+		if sec == "" {
+			t.Errorf("a finding has no section: %q", f.Title)
+		}
+		if !seen[sec] {
+			seen[sec] = true
+			order += sec + "; "
+		}
+	}
+	for _, want := range []string{checks.SecHosting, checks.SecVendors, checks.SecEmail, checks.SecDNS} {
+		if !seen[want] {
+			t.Errorf("no %q section in %s", want, order)
+		}
+	}
+	if seen[checks.SecEstate] || seen[checks.SecRegistry] {
+		t.Errorf("a part that was not ticked is in the report: %s", order)
+	}
+	last := res.Findings[len(res.Findings)-1]
+	if !strings.Contains(last.Title, "Left out of this report: the CDN map (crt.sh) and registration (the registry)") {
+		t.Errorf("last finding: %q", last.Title)
+	}
+	if sawCymru(h.Resolver) != 0 {
+		t.Error("Team Cymru was asked although the owner lookup was not ticked")
+	}
+	md := string(checks.Markdown(res))
+	if !strings.Contains(md, "# Discovery report: example.test") || !strings.Contains(md, "## Hosting") || strings.Contains(md, "## Queries") {
+		t.Errorf("markdown:\n%s", md)
+	}
+}

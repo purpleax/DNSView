@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ var featureLabels = map[string]string{
 	"propagation": "Propagation check", "dnssec": "DNSSEC validation", "health": "Zone health",
 	"email": "Email records", "edge": "Edge and CDN view", "bulk": "Bulk lookup", "bench": "Resolver benchmark",
 	"subdomains": "Subdomain discovery", "registration": "Registration data", "provider": "Provider view", "regional": "Regional propagation",
+	"vendors": "Vendor footprint", "report": "Discovery report",
 }
 
 var severityLabels = map[string]string{SevOK: "OK", SevInfo: "Note", SevWarn: "Warning", SevError: "Problem"}
@@ -123,6 +125,10 @@ func Markdown(res *engine.Result) []byte {
 	fmt.Fprintf(&b, "# %s: %s\n\n", label, mdText(res.Target))
 	fmt.Fprintf(&b, "Run by dnsview on %s, taking %d ms.\n\n", res.Started.UTC().Format("2 January 2006 at 15:04:05 UTC"), res.DurationMS)
 
+	if res.Feature == "report" {
+		markdownReport(&b, res)
+		return []byte(b.String())
+	}
 	if len(res.Findings) > 0 {
 		b.WriteString("## Findings\n\n")
 		for _, f := range res.Findings {
@@ -210,4 +216,64 @@ func Markdown(res *engine.Result) []byte {
 		}
 	}
 	return []byte(b.String())
+}
+
+// markdownReport writes a discovery report: its findings under a heading
+// for each section, and the CDN map as a table. The queries are left to
+// the JSON export; a report can hold many hundreds.
+func markdownReport(b *strings.Builder, res *engine.Result) {
+	section := ""
+	var rows []SubdomainRow
+	for _, f := range res.Findings {
+		sec, _ := f.Evidence["section"].(string)
+		if sec == "" {
+			sec = "Other"
+		}
+		if sec != section {
+			if section != "" {
+				b.WriteByte('\n')
+			}
+			fmt.Fprintf(b, "## %s\n\n", mdText(sec))
+			section = sec
+		}
+		sev := severityLabels[f.Severity]
+		if sev == "" {
+			sev = "Note"
+		}
+		fmt.Fprintf(b, "- **%s: %s**", sev, mdText(f.Title))
+		if e := mdText(f.Explanation); e != "" {
+			b.WriteString("  \n  " + e)
+		}
+		b.WriteByte('\n')
+		// The rows are typed in a fresh result and plain JSON values in one
+		// opened from history; reading them through JSON covers both.
+		if raw, ok := f.Evidence["rows"]; ok {
+			if data, err := json.Marshal(raw); err == nil {
+				var r []SubdomainRow
+				if json.Unmarshal(data, &r) == nil {
+					rows = r
+				}
+			}
+		}
+	}
+	b.WriteByte('\n')
+	var table [][]string
+	for _, r := range rows {
+		if r.State != SubResolves {
+			continue
+		}
+		host := r.Service
+		if host == "" {
+			host = r.Network
+		}
+		to := append(append([]string{}, r.Alias...), r.Addresses...)
+		for i := range to {
+			to[i] = mdCode(to[i])
+		}
+		table = append(table, []string{mdCode(r.Name), mdText(host), strings.Join(to, ", ")})
+	}
+	if len(table) > 0 {
+		b.WriteString("## Live names and where they are hosted\n\n")
+		mdTable(b, []string{"Name", "Hosted by", "Points to"}, table)
+	}
 }

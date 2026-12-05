@@ -116,6 +116,56 @@ func subdomains(in []string, stdout, stderr io.Writer, opts engine.Options) int 
 	return worst(res)
 }
 
+func vendors(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+	name, asJSON, err := oneName(in, "domain name")
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	e := engine.New(opts)
+	res, err := checks.Vendors(context.Background(), e, checks.VendorsRequest{Name: name}, nil)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if asJSON {
+		printJSON(stdout, res)
+		return worst(res)
+	}
+	printFindings(stdout, res.Findings)
+	return worst(res)
+}
+
+// report prints a discovery report. The parts that contact a third party
+// are left out unless asked for.
+func report(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+	a, err := parseArgs(in, nil, "--json", "--subdomains", "--registration", "--owner", "--all")
+	if err == nil && len(a.names) != 1 {
+		err = fmt.Errorf("give exactly one domain name")
+	}
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	all := a.bools["--all"]
+	e := engine.New(opts)
+	res, err := checks.Report(context.Background(), e, newExternal(e.Log()), checks.ReportRequest{Name: a.names[0],
+		Subdomains: all || a.bools["--subdomains"], Registration: all || a.bools["--registration"], Owner: all || a.bools["--owner"]}, nil)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if a.bools["--json"] {
+		printJSON(stdout, res)
+		return worst(res)
+	}
+	section := ""
+	for _, f := range res.Findings {
+		if sec, _ := f.Evidence["section"].(string); sec != section {
+			section = sec
+			fmt.Fprintf(stdout, "\n%s\n", strings.ToUpper(sec))
+		}
+		printFindings(stdout, []engine.Finding{f})
+	}
+	return worst(res)
+}
+
 // stdinCredentials reads the credentials JSON from standard input when it is
 // piped in. They are used for this one command and never stored.
 func stdinCredentials(stdin *os.File) external.Credentials {

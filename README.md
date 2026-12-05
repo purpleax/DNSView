@@ -10,6 +10,9 @@ It is a native Mac app with a window and a menu bar icon, and the same program i
 - Compares answers side by side across resolvers and a zone's own nameservers
 - Traces delegation from the root, checks propagation and validates the DNSSEC chain
 - Checks zone health, email records (SPF, DKIM, DMARC, MTA-STS, BIMI) and edge/CDN aliases
+- Names the CDN or host behind a name, maps a whole domain's subdomains to their CDNs, and spots multi-CDN setups
+- Lists the companies a domain relies on, from its DNS, mail and TXT records
+- Builds a one-page discovery report for a domain, exportable as Markdown
 - Benchmarks resolvers on request
 - Shows registration data (RDAP, with WHOIS as fallback) and subdomains seen in certificate transparency logs
 - Compares zones held at Porkbun against live answers, read-only

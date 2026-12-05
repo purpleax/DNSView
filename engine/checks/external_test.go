@@ -414,6 +414,47 @@ func TestSubdomainsMapTheEstate(t *testing.T) {
 	}
 }
 
+func TestVendors(t *testing.T) {
+	srv := testdns.Start(t)
+	// The stand-in holds one record type for each call.
+	srv.Set("example.test.", "example.test. 300 IN NS ada.ns.cloudflare.com.", "example.test. 300 IN NS bob.ns.cloudflare.com.")
+	srv.Set("example.test.", "example.test. 300 IN MX 1 aspmx.l.google.com.", "example.test. 300 IN MX 5 mx.unknown.test.")
+	srv.Set("example.test.",
+		`example.test. 300 IN TXT "v=spf1 include:_spf.google.com include:sendgrid.net include:spf.unknown.test -all"`,
+		`example.test. 300 IN TXT "google-site-verification=SECRETTOKEN"`,
+		`example.test. 300 IN TXT "fastly-domain-delegation-abc123=SECRET2"`,
+		`example.test. 300 IN TXT "mystery-verification=SECRET3"`)
+	e := engine.New(engine.Options{SystemServers: []string{srv.Addr}, Timeout: 300 * time.Millisecond, Retries: -1})
+	res, err := checks.Vendors(context.Background(), e, checks.VendorsRequest{Name: "example.test"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Feature != "vendors" || len(res.Queries) != 3 {
+		t.Fatalf("feature %q, %d queries", res.Feature, len(res.Queries))
+	}
+	for _, want := range []string{
+		"5 companies found in the DNS records of example.test",
+		"DNS hosting: Cloudflare",
+		"Receives mail: Google Workspace",
+		"May send mail as the domain: Google Workspace, SendGrid",
+		"Ownership proved to: Google, Fastly",
+		"1 other TXT record dnsview does not recognise",
+	} {
+		titled(t, res, want)
+	}
+	// No record's value is repeated, only what names its scheme.
+	all, _ := json.Marshal(res.Findings)
+	if strings.Contains(string(all), "SECRET") {
+		t.Errorf("a TXT value is in the findings: %s", all)
+	}
+	if !strings.Contains(string(all), "mystery-verification") {
+		t.Error("the unrecognised record is not listed")
+	}
+	if err := checks.ValidateVendors(checks.VendorsRequest{Name: "192.0.2.1"}); err == nil {
+		t.Error("an IP address was accepted")
+	}
+}
+
 func TestSubdomainsWhenCrtShIsDown(t *testing.T) {
 	srv := testdns.Start(t)
 	e := engine.New(engine.Options{SystemServers: []string{srv.Addr}})

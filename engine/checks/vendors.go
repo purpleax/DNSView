@@ -1,0 +1,366 @@
+package checks
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"codeberg.org/miekg/dns"
+
+	"dnsview/engine"
+)
+
+// TagVendor marks the lookups of the vendor footprint.
+const TagVendor = "vendor"
+
+// VendorsRequest asks which companies a domain depends on, as far as its
+// public DNS records show.
+type VendorsRequest struct {
+	Name string `json:"name"`
+}
+
+// Vendor is one company found, and the record that gave it away.
+type Vendor struct {
+	Service string `json:"service"`
+	// Role is "dns", "mail" (receives the domain's mail), "sender" (allowed
+	// to send mail as the domain) or "verified" (the domain proved its
+	// ownership to the service).
+	Role string `json:"role"`
+	// Seen is the record, without any secret-looking value.
+	Seen string `json:"seen"`
+}
+
+type vendorRule struct {
+	Name  string
+	Marks []string
+}
+
+// mailHosts maps the domains mail providers run their MX hosts under.
+var mailHosts = []vendorRule{
+	{"Google Workspace", []string{"google.com", "googlemail.com"}},
+	{"Microsoft 365", []string{"protection.outlook.com", "outlook.com"}},
+	{"Proofpoint", []string{"pphosted.com", "ppe-hosted.com"}},
+	{"Mimecast", []string{"mimecast.com"}},
+	{"Barracuda", []string{"barracudanetworks.com"}},
+	{"Cisco Secure Email", []string{"iphmx.com"}},
+	{"Symantec Email Security", []string{"messagelabs.com"}},
+	{"Forcepoint", []string{"mailcontrol.com"}},
+	{"Zoho Mail", []string{"zoho.com", "zoho.eu"}},
+	{"Fastmail", []string{"messagingengine.com"}},
+	{"Proton Mail", []string{"protonmail.ch"}},
+	{"iCloud Mail", []string{"icloud.com"}},
+	{"Amazon SES", []string{"amazonaws.com"}},
+	{"Mailgun", []string{"mailgun.org"}},
+	{"Cloudflare Email Routing", []string{"mx.cloudflare.net"}},
+	{"Porkbun", []string{"porkbun.com"}},
+	{"Namecheap", []string{"privateemail.com", "registrar-servers.com"}},
+	{"GoDaddy", []string{"secureserver.net"}},
+	{"Rackspace Email", []string{"emailsrvr.com"}},
+	{"Yandex Mail", []string{"yandex.net", "yandex.ru"}},
+	{"IONOS", []string{"ionos.com", "kundenserver.de"}},
+	{"OVHcloud", []string{"ovh.net"}},
+	{"Gandi", []string{"gandi.net"}},
+	{"Migadu", []string{"migadu.com"}},
+}
+
+// senders maps the domains named in SPF includes to the service that
+// sends mail from them.
+var senders = []vendorRule{
+	{"Google Workspace", []string{"_spf.google.com"}},
+	{"Microsoft 365", []string{"spf.protection.outlook.com"}},
+	{"Amazon SES", []string{"amazonses.com"}},
+	{"SendGrid", []string{"sendgrid.net"}},
+	{"Mailgun", []string{"mailgun.org"}},
+	{"Mailchimp", []string{"servers.mcsv.net"}},
+	{"Mailchimp Transactional", []string{"mandrillapp.com"}},
+	{"Salesforce", []string{"_spf.salesforce.com"}},
+	{"Salesforce Marketing Cloud", []string{"exacttarget.com"}},
+	{"Pardot", []string{"pardot.com"}},
+	{"Marketo", []string{"mktomail.com"}},
+	{"HubSpot", []string{"hubspotemail.net", "hubspot.com"}},
+	{"Zendesk", []string{"zendesk.com"}},
+	{"Freshdesk", []string{"freshdesk.com"}},
+	{"Help Scout", []string{"helpscoutemail.com"}},
+	{"Postmark", []string{"mtasv.net"}},
+	{"SparkPost", []string{"sparkpostmail.com"}},
+	{"Mailjet", []string{"mailjet.com"}},
+	{"Brevo", []string{"sendinblue.com", "brevo.com"}},
+	{"Zoho Mail", []string{"zoho.com", "zoho.eu"}},
+	{"Proofpoint", []string{"pphosted.com"}},
+	{"Mimecast", []string{"mimecast.com"}},
+	{"Atlassian", []string{"atlassian.net"}},
+	{"Shopify", []string{"shopify.com"}},
+	{"DocuSign", []string{"docusign.net"}},
+	{"Qualtrics", []string{"qualtrics.com"}},
+	{"Firebase", []string{"firebasemail.com"}},
+	{"Fastmail", []string{"messagingengine.com"}},
+	{"Proton Mail", []string{"protonmail.ch"}},
+	{"iCloud Mail", []string{"icloud.com"}},
+	{"GoDaddy", []string{"secureserver.net"}},
+	{"Rackspace Email", []string{"emailsrvr.com"}},
+	{"Migadu", []string{"migadu.com"}},
+}
+
+// verifiers maps the start of a TXT record to the service a domain proves
+// its ownership to with it. Matching ignores case.
+var verifiers = []vendorRule{
+	{"Google", []string{"google-site-verification="}},
+	{"Microsoft 365", []string{"ms="}},
+	{"Meta", []string{"facebook-domain-verification="}},
+	{"Apple", []string{"apple-domain-verification="}},
+	{"Atlassian", []string{"atlassian-domain-verification="}},
+	{"Atlassian Statuspage", []string{"status-page-domain-verification="}},
+	{"Adobe", []string{"adobe-idp-site-verification="}},
+	{"DocuSign", []string{"docusign="}},
+	{"Stripe", []string{"stripe-verification="}},
+	{"Zoom", []string{"zoom-domain-verification=", "zoom_verify_"}},
+	{"Slack", []string{"slack-domain-verification="}},
+	{"HubSpot", []string{"hubspot-developer-verification="}},
+	{"OneTrust", []string{"onetrust-domain-verification="}},
+	{"Miro", []string{"miro-verification="}},
+	{"OpenAI", []string{"openai-domain-verification="}},
+	{"Anthropic", []string{"anthropic-domain-verification"}},
+	{"Dropbox", []string{"dropbox-domain-verification="}},
+	{"Box", []string{"box-domain-verification="}},
+	{"Cisco Webex", []string{"cisco-ci-domain-verification=", "webexdomainverification."}},
+	{"Have I Been Pwned", []string{"have-i-been-pwned-verification="}},
+	{"GlobalSign", []string{"globalsign-domain-verification=", "_globalsign-domain-verification="}},
+	{"Amazon SES", []string{"amazonses:"}},
+	{"Yandex", []string{"yandex-verification:"}},
+	{"MongoDB", []string{"mongodb-site-verification="}},
+	{"TeamViewer", []string{"teamviewer-sso-verification="}},
+	{"Canva", []string{"canva-site-verification="}},
+	{"Pinterest", []string{"pinterest-site-verification="}},
+	{"Twilio", []string{"twilio-domain-verification="}},
+	{"KnowBe4", []string{"knowbe4-site-verification="}},
+	{"Citrix", []string{"citrix-verification-code="}},
+	{"Fastly", []string{"fastly-domain-delegation"}},
+	{"Shopify", []string{"shopify-verification-code="}},
+	{"Zapier", []string{"zapier-domain-verification-challenge="}},
+	{"Airtable", []string{"airtable-verification="}},
+	{"Ahrefs", []string{"ahrefs-site-verification_"}},
+	{"Detectify", []string{"detectify-verification="}},
+	{"Wiz", []string{"wiz-domain-verification="}},
+	{"1Password", []string{"1password-site-verification="}},
+	{"Jamf", []string{"jamf-site-verification="}},
+	{"Duo", []string{"duo_sso_verification="}},
+	{"Mail.ru", []string{"mailru-domain:"}},
+}
+
+func ruleBySuffix(rules []vendorRule, host string) string {
+	host = strings.ToLower(bare(host))
+	for _, r := range rules {
+		for _, s := range r.Marks {
+			if host == s || strings.HasSuffix(host, "."+s) {
+				return r.Name
+			}
+		}
+	}
+	return ""
+}
+
+// txtLabel is the part of a TXT record safe to show: what comes before
+// the first "=" or ":", which names the scheme and never the token.
+func txtLabel(s string) string {
+	if i := strings.IndexAny(s, "=:"); i > 0 {
+		return s[:i]
+	}
+	if len(s) > 40 {
+		return s[:40]
+	}
+	return s
+}
+
+// spfIncludes returns the domains an SPF record hands over to.
+func spfIncludes(record string) []string {
+	var out []string
+	for _, term := range strings.Fields(record) {
+		t := strings.ToLower(strings.TrimLeft(term, "+-~?"))
+		for _, p := range []string{"include:", "redirect="} {
+			if strings.HasPrefix(t, p) && len(t) > len(p) {
+				out = append(out, strings.TrimSuffix(t[len(p):], "."))
+			}
+		}
+	}
+	return out
+}
+
+// ValidateVendors checks the input; nothing is sent until it passes.
+func ValidateVendors(req VendorsRequest) error {
+	_, err := subdomainTarget(req.Name)
+	return err
+}
+
+// Vendors reads a domain's NS, MX and TXT records through the system
+// resolver and names the companies they point to: who runs its DNS, who
+// receives its mail, who may send mail as it, and which services it has
+// proved its ownership to. The lists it matches against are built in.
+// A name below a registered domain is read at the registered domain, where
+// these records live.
+func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit func(engine.Query)) (*engine.Result, error) {
+	domain, err := subdomainTarget(req.Name)
+	if err != nil {
+		return nil, err
+	}
+	entered := domain
+	if org := bare(registeredDomain(domain)); org != "" {
+		domain = org
+	}
+	system, err := e.Resolve(ctx, engine.Profile{Name: "System", Kind: engine.KindSystem})
+	if err != nil {
+		return nil, err
+	}
+	res := &engine.Result{Feature: "vendors", Target: entered, Started: time.Now().UTC(), Findings: []engine.Finding{}}
+	start := time.Now()
+	r := &edgeRun{ctx: ctx, e: e, c: &collector{emit: emit}, system: system}
+	fqdn := canon(domain)
+
+	var found []Vendor
+	seen := map[string]bool{}
+	add := func(service, role, where string) {
+		if service == "" || seen[role+"\x00"+service] {
+			return
+		}
+		seen[role+"\x00"+service] = true
+		found = append(found, Vendor{Service: service, Role: role, Seen: where})
+	}
+	failed := 0
+
+	ns := r.sys(fqdn, dns.TypeNS, TagVendor)
+	var nsHosts []string
+	for _, rec := range ns.Answers {
+		if rec.Type == "NS" {
+			nsHosts = append(nsHosts, bare(rec.Data))
+			add(dnsHostOf(rec.Data), "dns", "nameserver "+bare(rec.Data))
+		}
+	}
+	mx := r.sys(fqdn, dns.TypeMX, TagVendor)
+	var mxHosts []string
+	for _, rec := range mx.Answers {
+		if rec.Type != "MX" {
+			continue
+		}
+		f := strings.Fields(rec.Data)
+		host := bare(f[len(f)-1])
+		if host == "" {
+			continue // a null MX: the domain takes no mail
+		}
+		mxHosts = append(mxHosts, host)
+		add(ruleBySuffix(mailHosts, host), "mail", "mail server "+host)
+	}
+	tx := r.sys(fqdn, dns.TypeTXT, TagVendor)
+	var includes, unknownTXT []string
+	if m := tx.Message(); m != nil {
+		for _, rr := range m.Answer {
+			t, ok := rr.(*dns.TXT)
+			if !ok {
+				continue
+			}
+			text := strings.TrimSpace(strings.Join(t.Txt, ""))
+			low := strings.ToLower(text)
+			if strings.HasPrefix(low, "v=spf1") {
+				for _, inc := range spfIncludes(text) {
+					includes = append(includes, inc)
+					add(ruleBySuffix(senders, inc), "sender", "SPF include "+inc)
+				}
+				continue
+			}
+			matched := false
+			for _, v := range verifiers {
+				for _, p := range v.Marks {
+					if strings.HasPrefix(low, p) {
+						add(v.Name, "verified", "TXT record "+txtLabel(text))
+						matched = true
+					}
+				}
+			}
+			if !matched && !strings.HasPrefix(low, "v=") {
+				unknownTXT = append(unknownTXT, txtLabel(text))
+			}
+		}
+	}
+	for _, q := range []engine.Query{ns, mx, tx} {
+		if !q.OK() {
+			failed++
+		}
+	}
+	res.Queries = r.c.qs
+	res.DurationMS = time.Since(start).Milliseconds()
+
+	by := func(role string) []string {
+		var out []string
+		for _, v := range found {
+			if v.Role == role {
+				out = append(out, v.Service)
+			}
+		}
+		return out
+	}
+	names := map[string]bool{}
+	for _, v := range found {
+		names[v.Service] = true
+	}
+	if found == nil {
+		found = []Vendor{}
+	}
+	sort.Strings(unknownTXT)
+	ev := map[string]any{"domain": domain, "entered": entered, "vendors": found, "nameservers": nsHosts, "mail_servers": mxHosts,
+		"spf_includes": includes, "other_txt": unknownTXT}
+	head := engine.Finding{Severity: SevInfo, Evidence: ev,
+		Title: fmt.Sprintf("%s found in the DNS records of %s", capital(plural(len(names), "company", "companies")), domain),
+		Explanation: "These are the companies the domain's public records point to. The records show a relationship exists, not how much it is used: a verification record can outlive the account it was made for. " +
+			"Companies are recognised from a list built into dnsview, so one it does not know is not named."}
+	if entered != domain {
+		head.Explanation += fmt.Sprintf(" These records live at the registered domain, so %s was read and not %s.", domain, entered)
+	}
+	if failed == 3 {
+		head.Severity, head.Title = SevError, fmt.Sprintf("Could not read the DNS records of %s", domain)
+		head.Explanation = "None of the three lookups (NS, MX and TXT) got an answer from the system resolver: " + ns.Error
+	}
+	res.Findings = append(res.Findings, head)
+	if failed == 3 {
+		return res, nil
+	}
+
+	line := func(role, title, none string, raw []string, rawWhat string) {
+		got := by(role)
+		f := engine.Finding{Severity: SevInfo, Evidence: map[string]any{"services": got, "records": raw}}
+		switch {
+		case len(got) > 0:
+			f.Severity = SevOK
+			f.Title = title + ": " + strings.Join(got, ", ")
+			f.Explanation = fmt.Sprintf("Recognised from %s.", plural(len(raw), rawWhat, rawWhat+"s"))
+		case len(raw) > 0:
+			f.Title = title + ": not recognised"
+			f.Explanation = fmt.Sprintf("The domain has %s, but none belongs to a company dnsview knows: %s.", plural(len(raw), rawWhat, rawWhat+"s"), strings.Join(raw, ", "))
+		default:
+			f.Title = title + ": " + none
+			f.Explanation = fmt.Sprintf("%s has no %s.", domain, rawWhat)
+		}
+		if got == nil {
+			f.Evidence["services"] = []string{}
+		}
+		if raw == nil {
+			f.Evidence["records"] = []string{}
+		}
+		res.Findings = append(res.Findings, f)
+	}
+	line("dns", "DNS hosting", "none found", nsHosts, "nameserver")
+	line("mail", "Receives mail", "nothing does", mxHosts, "mail server")
+	line("sender", "May send mail as the domain", "nobody else", includes, "SPF include")
+	if got := by("verified"); len(got) > 0 {
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevOK,
+			Title:       "Ownership proved to: " + strings.Join(got, ", "),
+			Explanation: "Each of these services asked for a TXT record to prove the domain's owner controls it, which is done when signing up or linking an account.",
+			Evidence:    map[string]any{"services": got}})
+	}
+	if len(unknownTXT) > 0 {
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
+			Title:       fmt.Sprintf("%s dnsview does not recognise", capital(plural(len(unknownTXT), "other TXT record", "other TXT records"))),
+			Explanation: "These may belong to services not on dnsview's list. Only the start of each record is shown, never its value.",
+			Evidence:    map[string]any{"records": unknownTXT}})
+	}
+	return res, nil
+}

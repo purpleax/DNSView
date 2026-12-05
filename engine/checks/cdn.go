@@ -2,6 +2,8 @@ package checks
 
 import (
 	"fmt"
+	"net/netip"
+	"sort"
 	"strings"
 
 	"dnsview/engine"
@@ -258,4 +260,91 @@ func dnsHostsOf(hosts []string) (names []string, unknown int) {
 		}
 	}
 	return names, unknown
+}
+
+// trafficManagers are services that decide, answer by answer, which CDN
+// or host a visitor is sent to. Their names show up in an alias chain.
+var trafficManagers = []vendorRule{
+	{"Azure Traffic Manager", []string{"trafficmanager.net"}},
+	{"Akamai Global Traffic Management", []string{"akadns.net"}},
+	{"Citrix Intelligent Traffic Management (Cedexis)", []string{"cedexis.net"}},
+}
+
+// steerSamples is how many times the name's own nameservers are asked when
+// looking for answers that alternate between services.
+const steerSamples = 5
+
+// TagSteer marks the repeated questions of the multi-CDN check.
+const TagSteer = "steer"
+
+// steering asks the name's own nameservers several times, following the
+// aliases at each zone's nameservers so no resolver's cache is in the way,
+// and reports whether the answers move between CDNs or pass through a
+// traffic manager. It returns false when there is nothing to say.
+func (r *edgeRun) steering(name string) (engine.Finding, bool) {
+	host := bare(name)
+	r.tag = TagSteer
+	defer func() { r.tag = "" }()
+	type sample struct {
+		Chain    []string `json:"chain"`
+		Answers  []string `json:"answers"`
+		Services []string `json:"services"`
+	}
+	var samples []sample
+	cdns := map[string]int{}
+	managers := map[string]bool{}
+	answered := 0
+	for i := 0; i < steerSamples && r.ctx.Err() == nil; i++ {
+		row := r.askWithSubnet(name, netip.Prefix{})
+		if row.Problem != "" && len(row.Chain) == 0 {
+			continue
+		}
+		answered++
+		s := sample{Chain: []string{}, Answers: row.Answers, Services: []string{}}
+		in := map[string]bool{}
+		for _, step := range row.Chain {
+			s.Chain = append(s.Chain, bare(step.To))
+			if m := ruleBySuffix(trafficManagers, step.To); m != "" {
+				managers[m] = true
+			}
+			if svc := serviceByAlias(step.To); svc != nil && svc.Kind == "cdn" && !in[svc.Name] {
+				in[svc.Name] = true
+				s.Services = append(s.Services, svc.Name)
+				cdns[svc.Name]++
+			}
+		}
+		samples = append(samples, s)
+	}
+	if answered == 0 || (len(cdns) == 0 && len(managers) == 0) {
+		return engine.Finding{}, false
+	}
+	names := keys(cdns)
+	sort.Strings(names)
+	mgr := keys(managers)
+	sort.Strings(mgr)
+	ev := map[string]any{"samples": samples, "asked": answered, "cdns": names, "traffic_managers": mgr}
+	how := fmt.Sprintf("dnsview asked the name's own nameservers %s, following the aliases at each zone's nameservers so that no resolver's cache hid a change.", plural(answered, "time", "times"))
+	switch {
+	case len(names) > 1:
+		var parts []string
+		for _, n := range names {
+			parts = append(parts, fmt.Sprintf("%s in %d of %d", n, cdns[n], answered))
+		}
+		expl := how + " The answers named more than one CDN: " + strings.Join(parts, ", ") + ". The site splits its visitors between them."
+		if len(mgr) > 0 {
+			expl += " The split is made by " + strings.Join(mgr, " and ") + "."
+		}
+		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s uses more than one CDN: %s", host, strings.Join(names, " and ")), Explanation: expl, Evidence: ev}, true
+	case len(mgr) > 0:
+		expl := how + " The aliases pass through " + strings.Join(mgr, " and ") + ", which chooses a destination for each visitor, by location, load or a set share."
+		if len(names) == 1 {
+			expl += fmt.Sprintf(" Every answer this time led to %s; other visitors may be sent elsewhere.", names[0])
+		} else {
+			expl += " Where it sends other visitors cannot be seen from here."
+		}
+		return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Traffic for %s is steered by %s", host, strings.Join(mgr, " and ")), Explanation: expl, Evidence: ev}, true
+	}
+	return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("No sign of a second CDN for %s", host),
+		Explanation: how + fmt.Sprintf(" Every answer led to %s, and no traffic manager is in the aliases. A split made by visitor location would not show from one place; enter client subnets to test that.", names[0]),
+		Evidence:    ev}, true
 }

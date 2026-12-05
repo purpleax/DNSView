@@ -81,3 +81,24 @@ func TestDNSHostsOf(t *testing.T) {
 		}
 	}
 }
+
+func TestVendorRules(t *testing.T) {
+	if got := spfIncludes("v=spf1 include:_spf.google.com ~include:Servers.MCSV.net. ip4:192.0.2.1 redirect=_spf.example.test -all"); strings.Join(got, " ") != "_spf.google.com servers.mcsv.net _spf.example.test" {
+		t.Errorf("spfIncludes: %v", got)
+	}
+	for in, want := range map[string]string{
+		"google-site-verification=abc123SECRET":                     "google-site-verification",
+		"amazonses:TOKENvalue":                                      "amazonses",
+		"just some words with no marker at all and quite long text": "just some words with no marker at all an",
+	} {
+		if got := txtLabel(in); got != want {
+			t.Errorf("txtLabel(%q) = %q", in, got)
+		}
+	}
+	if got := ruleBySuffix(mailHosts, "ASPMX.L.GOOGLE.COM."); got != "Google Workspace" {
+		t.Errorf("mail host: %q", got)
+	}
+	if got := ruleBySuffix(mailHosts, "notgoogle.com"); got != "" {
+		t.Errorf("look-alike mail host matched %q", got)
+	}
+}

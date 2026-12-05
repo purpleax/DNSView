@@ -1,30 +1,10 @@
 # Roadmap
 
-Ideas for future versions of dnsview. Nothing here is built yet, and nothing is promised or dated. The list was written on 5 December 2026 with a Fastly sales engineer in mind: someone finding out how a customer's sites are set up, or running a proof of concept that moves a hostname to Fastly.
+Ideas for future versions of dnsview. Nothing below is built yet, and nothing is promised or dated. The list was written on 5 December 2026 with a Fastly sales engineer in mind: someone finding out how a customer's sites are set up, or running a proof of concept that moves a hostname to Fastly.
 
 The suggested next item is the cutover readiness check.
 
-Built since this list was written: the whole-estate CDN map (in Subdomains & CDN map), and the DNS provider part of the vendor footprint (on the Overview card).
-
-## Customer discovery (DNS only)
-
-These use only the lookups dnsview already makes.
-
-### Vendor footprint from DNS
-
-Name the companies a domain depends on, from records it already publishes:
-
-- the DNS provider, from the nameservers (built)
-- the email provider, from the MX records
-- other services, from TXT verification records and SPF includes
-
-### Multi-CDN and steering detection
-
-Flag names whose answers alternate between CDNs, or that go through a traffic manager such as NS1, Cedexis or Route 53 weighted records. The client-subnet test in CDN & Hosting already collects the answers this needs.
-
-### Discovery report
-
-A one-page export for a domain, as Markdown or PDF: the CDN map, DNS provider, DNSSEC status and email posture, ready to put in account notes.
+Built since this list was written: all four customer discovery items. The whole-estate CDN map is in Subdomains & CDN map, the vendor footprint is in Vendors, multi-CDN and steering detection is in CDN & Hosting, and the discovery report is its own section. The report exports as Markdown; a PDF export is not built.
 
 ## Proof of concept and cutover (DNS only)
 

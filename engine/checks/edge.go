@@ -125,6 +125,8 @@ type edgeRun struct {
 
 	mu    sync.Mutex
 	zones map[string][]nsHost // nameservers of the zone holding a name
+	// tag, if set, replaces TagSubnet on questions sent to nameservers.
+	tag string
 }
 
 func (r *edgeRun) sys(name string, t uint16, tag string) engine.Query {
@@ -218,7 +220,19 @@ func Edge(ctx context.Context, e *engine.Engine, req EdgeRequest, emit func(engi
 	}
 	if len(addrs) > 0 {
 		// The answer most people came for goes first.
-		res.Findings = append([]engine.Finding{whoServes(host, steps, req.Owner, asns, ownerNames)}, res.Findings...)
+		who := whoServes(host, steps, req.Owner, asns, ownerNames)
+		res.Findings = append([]engine.Finding{who}, res.Findings...)
+		// With a service named, or aliases that may hide a traffic manager,
+		// look for a second CDN behind the same name.
+		managed := false
+		for _, s := range steps {
+			managed = managed || ruleBySuffix(trafficManagers, s.To) != ""
+		}
+		if id, _ := who.Evidence["identified"].(bool); !target.IsIP && (id || managed) {
+			if f, ok := r.steering(target.Name); ok {
+				add(f)
+			}
+		}
 	}
 	if len(subnets) > 0 {
 		add(r.subnets(target.Name, subnets))
@@ -573,6 +587,9 @@ func (r *edgeRun) askWithSubnet(name string, subnet netip.Prefix) SubnetRow {
 				Upstream: engine.Upstream{Transport: "udp", Addr: addr}})
 			q.Resolver = servers[i].Host
 			q.Tags = []string{TagSubnet}
+			if r.tag != "" {
+				q.Tags = []string{r.tag}
+			}
 			r.c.add(q)
 			if q.OK() {
 				asked = true
