@@ -173,6 +173,18 @@ func orDash(s string) string {
 func printFindings(w io.Writer, findings []engine.Finding) {
 	for _, f := range findings {
 		fmt.Fprintf(w, "\n%s  %s\n  %s\n", strings.ToUpper(f.Severity), clean(f.Title, false), clean(f.Explanation, false))
+		// What the finding rests on: each question, who answered and the
+		// answer in full.
+		for _, src := range checks.SourcesOf(f) {
+			what := ""
+			if src.For != "" {
+				what = clean(src.For, false) + ": "
+			}
+			fmt.Fprintf(w, "    %sasked %s of %s\n", what, clean(src.Asked, false), clean(src.Of, false))
+			for _, a := range src.Answer {
+				fmt.Fprintf(w, "      %s\n", clean(a, false))
+			}
+		}
 	}
 }
 

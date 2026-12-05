@@ -66,7 +66,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Title:    fmt.Sprintf("Could not find the nameservers for %s", bare(target.Name)),
 			Explanation: fmt.Sprintf("Following the delegations from the root stopped at %s: %s. Run a trace for the full path.",
 				zoneLabel(last.Zone), last.Why),
-			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why},
+			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why, EvSources: propReferral(d, c)},
 		})
 		return finish()
 	}
@@ -133,7 +133,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 		Severity:    SevInfo,
 		Title:       fmt.Sprintf("%s is in the zone %s, served by %s", bare(target.Name), zoneLabel(zone), plural(len(reports), "nameserver", "nameservers")),
 		Explanation: explain,
-		Evidence:    overview,
+		Evidence:    withSources(overview, append(propReferral(d, c), reportSources(reports, "soa")...)...),
 	})
 
 	// Nameservers that are not serving the zone.
@@ -153,7 +153,7 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%d of %d nameservers did not answer for the zone", len(bad), len(reports)),
 			Explanation: join(bad) + " gave no authoritative answer for the zone's SOA record. Resolvers that pick one of them wait and try another, so lookups are slower and can fail. The reason for each is in the evidence.",
-			Evidence:    map[string]any{"errors": why},
+			Evidence:    map[string]any{"errors": why, EvSources: reportSources(failedReports(reports), "soa")},
 		}
 		if len(good) == 0 {
 			f.Severity, f.Title = SevError, "No nameserver answered for the zone"
@@ -182,21 +182,21 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Title:    "The nameservers have different SOA serials",
 			Explanation: "The serial is the zone's version number: " + strings.Join(parts, "; ") +
 				". Either a change is still being copied from the primary to the others, or one of them has stopped updating. If the serials still differ after the zone's refresh time, check zone transfers to the server that is behind.",
-			Evidence: map[string]any{"serials": bySerial},
+			Evidence: map[string]any{"serials": bySerial, EvSources: reportSources(good, "soa")},
 		})
 	case len(good) > 1:
 		res.Findings = append(res.Findings, engine.Finding{
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d nameservers have the same SOA serial (%s)", len(good), serials[0]),
 			Explanation: "Every nameserver holds the same version of the zone.",
-			Evidence:    map[string]any{"serials": bySerial},
+			Evidence:    map[string]any{"serials": bySerial, EvSources: reportSources(good, "soa")},
 		})
 	default:
 		res.Findings = append(res.Findings, engine.Finding{
 			Severity:    SevInfo,
 			Title:       "Only one nameserver answered, so there is nothing to compare",
 			Explanation: fmt.Sprintf("%s has SOA serial %s.", good[0].host, good[0].serial),
-			Evidence:    map[string]any{"serials": bySerial},
+			Evidence:    map[string]any{"serials": bySerial, EvSources: reportSources(good, "soa")},
 		})
 	}
 
@@ -223,14 +223,14 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("The nameservers give different answers for %s", question),
 			Explanation: "Which answer a resolver gets depends on which nameserver it happens to ask, so people will see different results until every nameserver has the same data. The evidence lists who gives which answer.",
-			Evidence:    map[string]any{"answers": answers},
+			Evidence:    map[string]any{"answers": answers, EvSources: reportSources(good, "answer")},
 		})
 	case answered > 1:
 		res.Findings = append(res.Findings, engine.Finding{
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d nameservers give the same answer for %s", answered, question),
 			Explanation: "The record is the same at the source everywhere. If a resolver still shows something else, it is serving an older copy from its cache until the TTL runs out.",
-			Evidence:    map[string]any{"answers": answers},
+			Evidence:    map[string]any{"answers": answers, EvSources: reportSources(good, "answer")},
 		})
 	}
 
@@ -247,12 +247,13 @@ func Propagation(ctx context.Context, e *engine.Engine, req PropagationRequest, 
 			Severity:    SevWarn,
 			Title:       "The nameservers disagree about the zone's NS records",
 			Explanation: "Each nameserver was asked which nameservers serve the zone and they gave different lists, which means they hold different versions of the zone.",
-			Evidence:    map[string]any{"lists": lists},
+			Evidence:    map[string]any{"lists": lists, EvSources: reportSources(good, "ns")},
 		})
 	}
 	if parentKnown && len(childNS) > 0 {
 		onlyParent, onlyChild := diff(parentNS, childNS), diff(childNS, parentNS)
-		ev := map[string]any{"parent": parentNS, "zone": childNS, "only_in_parent": onlyParent, "only_in_zone": onlyChild}
+		ev := map[string]any{"parent": parentNS, "zone": childNS, "only_in_parent": onlyParent, "only_in_zone": onlyChild,
+			EvSources: append(propReferral(d, c), reportSources(good, "ns")...)}
 		if len(onlyParent)+len(onlyChild) == 0 {
 			res.Findings = append(res.Findings, engine.Finding{
 				Severity:    SevOK,
@@ -381,6 +382,75 @@ func diff(a, b []string) []string {
 	for _, s := range a {
 		if !in[s] {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// propReferral is the source for where a zone's nameserver list came from:
+// the parent's referral that named them, or, when the walk from the root
+// stopped, the response it stopped at.
+func propReferral(d *delegation, c *collector) []engine.Source {
+	last := d.last()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at := func(i int) (engine.Query, bool) {
+		if i < 0 || i >= len(c.qs) {
+			return engine.Query{}, false
+		}
+		return c.qs[i], true
+	}
+	if last.Kind != hopFailed {
+		for _, h := range d.hops {
+			if h.Kind == hopReferral && h.Next == last.Zone {
+				if q, ok := at(h.Query); ok {
+					return []engine.Source{srcSection(q, "The parent zone's delegation of "+zoneLabel(last.Zone), q.Authority)}
+				}
+			}
+		}
+	}
+	if q, ok := at(last.Query); ok {
+		what := "Where the walk from the root ended"
+		if last.Kind == hopFailed {
+			what = "Where the walk from the root stopped"
+		}
+		if len(q.Answers) == 0 && len(q.Authority) > 0 {
+			return []engine.Source{srcSection(q, what, q.Authority)}
+		}
+		return []engine.Source{srcFor(what, q)}
+	}
+	if last.Why != "" {
+		return []engine.Source{srcNote("", "The nameservers of "+zoneLabel(last.Zone), "following the delegations from the root", last.Why)}
+	}
+	if q, ok := at(d.rootQuery); ok {
+		return []engine.Source{srcFor("The root servers", q)}
+	}
+	return []engine.Source{srcNote("", "The root servers", "the root hints built into dnsview", engine.RootHintsVersion)}
+}
+
+// reportSources gives, for each nameserver, one of the three questions it
+// was asked: "soa", "ns" or "answer".
+func reportSources(reports []nsReport, which string) []engine.Source {
+	out := []engine.Source{}
+	for _, r := range reports {
+		q := r.soa
+		switch which {
+		case "ns":
+			q = r.ns
+		case "answer":
+			q = r.answer
+		}
+		out = append(out, srcFor(r.host, q))
+	}
+	return out
+}
+
+// failedReports keeps the nameservers that are not serving the zone.
+func failedReports(reports []nsReport) []nsReport {
+	var out []nsReport
+	for _, r := range reports {
+		if r.problem != "" {
+			out = append(out, r)
 		}
 	}
 	return out

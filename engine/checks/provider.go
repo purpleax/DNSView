@@ -104,7 +104,7 @@ func providerZones(ctx context.Context, p external.Provider) (*engine.Result, er
 	res.DurationMS = time.Since(start).Milliseconds()
 	if err != nil {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: fmt.Sprintf("Could not list the domains at %s", p.Name()),
-			Explanation: capital(err.Error()) + ".", Evidence: map[string]any{"provider": p.Name(), "requests": rec.Sent()}})
+			Explanation: capital(err.Error()) + ".", Evidence: map[string]any{"provider": p.Name(), "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
 		return res, nil
 	}
 	locked := 0
@@ -121,7 +121,7 @@ func providerZones(ctx context.Context, p external.Provider) (*engine.Result, er
 	res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
 		Title:       fmt.Sprintf("%s at %s", capital(plural(len(zones), "domain", "domains")), p.Name()),
 		Explanation: expl,
-		Evidence:    map[string]any{"provider": p.Name(), "zones": zones, "requests": rec.Sent()}})
+		Evidence:    map[string]any{"provider": p.Name(), "zones": zones, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capLines(zoneLines(zones), 50)...)}})
 	return res, nil
 }
 
@@ -148,7 +148,7 @@ func providerDrift(ctx context.Context, e *engine.Engine, p external.Provider, z
 	}
 	fail := func(title string, err error) (*engine.Result, error) {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: title, Explanation: capital(err.Error()) + ".",
-			Evidence: map[string]any{"provider": p.Name(), "zone": zone, "requests": rec.Sent()}})
+			Evidence: map[string]any{"provider": p.Name(), "zone": zone, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
 		return finish()
 	}
 
@@ -252,6 +252,38 @@ send:
 		compareDrift(j.row, j.server.Host, answers[i])
 	}
 
+	// rowSources is what one record set's verdict rests on: the values the
+	// provider holds, and each nameserver's answer.
+	rowSources := func(row *DriftRow) []engine.Source {
+		label := row.Name + " " + row.Type
+		held := make([]string, len(row.Provider))
+		for i, v := range row.Provider {
+			held[i] = fmt.Sprintf("%s %d %s %s", row.Name, row.ProviderTTL, row.Type, v)
+		}
+		out := []engine.Source{srcNote(label+" at "+p.Name(), "Records held for "+zone, p.Name()+" API (https), read with your key", held...)}
+		for i, j := range jobs {
+			if j.row == row && sent[i] {
+				out = append(out, srcFor(label+" as served", answers[i]))
+			}
+		}
+		return out
+	}
+	labelled := map[string]*DriftRow{}
+	for _, k := range order {
+		labelled[sets[k].Name+" "+sets[k].Type] = sets[k]
+	}
+	sourcesOfSets := func(labels ...[]string) []engine.Source {
+		var out []engine.Source
+		for _, ls := range labels {
+			for _, l := range ls {
+				if row := labelled[l]; row != nil {
+					out = append(out, rowSources(row)...)
+				}
+			}
+		}
+		return capSources(out)
+	}
+
 	rows := make([]DriftRow, 0, len(order))
 	counts := map[string]int{}
 	var differs, missing, uncertain, ttls []string
@@ -305,7 +337,8 @@ send:
 		expl = fmt.Sprintf("The %s account lists the domain but no DNS records for it. If its DNS is hosted elsewhere, that is expected.", p.Name())
 	}
 	res.Findings = append(res.Findings, engine.Finding{Severity: sev, Title: title, Explanation: expl,
-		Evidence: map[string]any{"provider": p.Name(), "zone": zone, "rows": rows, "counts": counts, "servers": nsHostsOf(servers), "requests": rec.Sent()}})
+		Evidence: map[string]any{"provider": p.Name(), "zone": zone, "rows": rows, "counts": counts, "servers": nsHostsOf(servers), "requests": rec.Sent(),
+			EvSources: append(sentSources("Requests to "+p.Name(), rec.Sent(), fmt.Sprintf("%s in %s for %s", plural(len(records), "record", "records"), plural(len(order), "record set", "record sets"), zone)), sourcesOfSets(allLabels(rows))...)}})
 
 	if len(differs)+len(missing) > 0 {
 		var ps []string
@@ -317,18 +350,27 @@ send:
 		}
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Drift between the provider and the live zone",
 			Explanation: strings.Join(ps, " ") + " A change made minutes ago may still be on its way to the nameservers. If not, the zone is being served from somewhere other than these records: check the nameserver comparison below.",
-			Evidence:    map[string]any{"differs": differs, "missing": missing}})
+			Evidence:    map[string]any{"differs": differs, "missing": missing, EvSources: sourcesOfSets(differs, missing)}})
 	}
 
 	// The nameservers the provider has set, against the ones in use.
+	nsFrom := func() []engine.Source {
+		out := []engine.Source{}
+		if nsErr != nil {
+			out = append(out, srcNote("Set at "+p.Name(), "Nameservers set for "+zone, p.Name()+" API (https), read with your key", capital(nsErr.Error())))
+		} else {
+			out = append(out, srcNote("Set at "+p.Name(), "Nameservers set for "+zone, p.Name()+" API (https), read with your key", orNothing(provNS)...))
+		}
+		return append(out, srcNote("In use", zone+" NS", "System resolver", orNothing(liveNS)...))
+	}
 	switch {
 	case nsErr != nil:
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("Could not read the nameservers set at %s", p.Name()),
-			Explanation: capital(nsErr.Error()) + ".", Evidence: map[string]any{"live": liveNS}})
+			Explanation: capital(nsErr.Error()) + ".", Evidence: map[string]any{"live": liveNS, EvSources: nsFrom()}})
 	default:
 		sort.Strings(liveNS)
 		only, extra := diff(provNS, liveNS), diff(liveNS, provNS)
-		ev := map[string]any{"provider": provNS, "live": liveNS}
+		ev := map[string]any{"provider": provNS, "live": liveNS, EvSources: nsFrom()}
 		if len(only) == 0 && len(extra) == 0 {
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: fmt.Sprintf("The nameservers set at %s are the ones in use", p.Name()),
 				Explanation: fmt.Sprintf("%s has %s set for the domain, and the zone answers with the same list.", p.Name(), join(provNS)), Evidence: ev})
@@ -349,12 +391,12 @@ send:
 	if len(uncertain) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s may differ", capital(plural(len(uncertain), "record set", "record sets"))),
 			Explanation: fmt.Sprintf("For %s the text %s gives is not the same as the text of the live answer. Records of these types are written in more than one way, so compare them by eye in the table.", join(uncertain), p.Name()),
-			Evidence:    map[string]any{"names": uncertain}})
+			Evidence:    map[string]any{"names": uncertain, EvSources: sourcesOfSets(uncertain)}})
 	}
 	if len(ttls) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s with a different TTL", capital(plural(len(ttls), "record set", "record sets"))),
 			Explanation: fmt.Sprintf("The values match, but the nameservers serve a different TTL from the one set at %s for %s. Some providers enforce a minimum TTL.", p.Name(), join(ttls)),
-			Evidence:    map[string]any{"names": ttls}})
+			Evidence:    map[string]any{"names": ttls, EvSources: sourcesOfSets(ttls)}})
 	}
 	return finish()
 }
@@ -427,4 +469,33 @@ func sameSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// zoneLines lists the domains a provider's account holds.
+func zoneLines(zones []external.Zone) []string {
+	out := make([]string, 0, len(zones))
+	for _, z := range zones {
+		out = append(out, z.Name)
+	}
+	if len(out) == 0 {
+		out = []string{"No domains in the account"}
+	}
+	return out
+}
+
+// allLabels names every record set in a drift table.
+func allLabels(rows []DriftRow) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.Name + " " + r.Type
+	}
+	return out
+}
+
+// orNothing keeps a list of answer lines from being empty.
+func orNothing(in []string) []string {
+	if len(in) == 0 {
+		return []string{"None"}
+	}
+	return in
 }

@@ -147,7 +147,8 @@ func Compare(ctx context.Context, e *engine.Engine, req CompareRequest, emit fun
 			Severity:    SevInfo,
 			Title:       strings.Join(skipped, ", ") + " was left out",
 			Explanation: "It has no address yet, so there was nothing to ask. Add one in Settings to include it.",
-			Evidence:    map[string]any{"resolvers": skipped},
+			Evidence: map[string]any{"resolvers": skipped, EvSources: []engine.Source{
+				srcNote("", "Which resolvers in Settings have an address", "dnsview's own settings on this Mac", "No address set for "+join(skipped)+", so no question was sent")}},
 		})
 	}
 	res.DurationMS = time.Since(start).Milliseconds()
@@ -307,7 +308,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    sev,
 			Title:       title,
 			Explanation: join(failed) + " gave no usable response, so there is nothing to compare for them. The reason for each is in the evidence.",
-			Evidence:    map[string]any{"errors": failures},
+			Evidence:    map[string]any{"errors": failures, EvSources: pickSources(qs, func(i int) bool { return !qs[i].OK() })},
 		})
 	}
 	if answered == 0 {
@@ -399,6 +400,18 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 		}
 	}
 
+	// The sources of a finding are the answers it compared: every server
+	// that answered, or the ones named and the reference they are held
+	// against.
+	everyone := pickSources(qs, func(i int) bool { return qs[i].OK() })
+	named := func(names []string) []engine.Source {
+		in := map[string]bool{}
+		for _, n := range names {
+			in[n] = true
+		}
+		return pickSources(qs, func(i int) bool { return qs[i].OK() && (in[qs[i].Resolver] || sigs[i] == ref.sig) })
+	}
+	auths := pickSources(qs, func(i int) bool { return qs[i].OK() && isAuth(qs[i]) })
 	evGroups := []map[string]any{}
 	for _, g := range groups {
 		evGroups = append(evGroups, map[string]any{
@@ -413,7 +426,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevWarn,
 			Title:       "The authoritative servers disagree with each other",
 			Explanation: "The zone's own nameservers gave different answers to the same question. That usually means a change has not reached all of them yet, or one of them is out of sync.",
-			Evidence:    map[string]any{"answers": evGroups},
+			Evidence:    map[string]any{"answers": evGroups, EvSources: auths},
 		})
 	}
 	if len(filtered) > 0 {
@@ -425,7 +438,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevWarn,
 			Title:       join(filtered) + " " + verb + " filtered",
 			Explanation: "A filtering resolver blocks a name by answering with an address that goes nowhere, or by refusing, while other resolvers return the real records. If the block is not intended, this resolver is why the name fails for anyone using it.",
-			Evidence:    map[string]any{"why": filterWhy, "answers": evGroups},
+			Evidence:    map[string]any{"why": filterWhy, "answers": evGroups, EvSources: named(filtered)},
 		})
 	}
 	// A filtered resolver has its own finding; "differs" is for the rest.
@@ -451,7 +464,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d resolvers that answered agree", answered),
 			Explanation: "Every resolver returned the same records for this question, ignoring TTLs and order." + aliasNote,
-			Evidence:    map[string]any{"answers": evGroups},
+			Evidence:    map[string]any{"answers": evGroups, EvSources: everyone},
 		})
 	case allDiffer == 0 && answered > 1:
 		verb := "reaches"
@@ -462,7 +475,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("All %d resolvers that answered return the same alias; %s %s other addresses through it", answered, join(vary), verb),
 			Explanation: "The name is an alias for " + aliasTarget + ", and every server agrees on that. Each resolver follows the alias itself, and the service behind it can give different addresses to different resolvers. That is normal for a CDN, which answers by location." + aliasNote,
-			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary, "answers": evGroups},
+			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary, "answers": evGroups, EvSources: everyone},
 		})
 	case len(differ) > 0:
 		verb := "gives"
@@ -473,7 +486,7 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevInfo,
 			Title:       join(differ) + " " + verb + " a different answer from " + basis,
 			Explanation: "Different answers are normal for names served through a CDN or geo-DNS, which answer by location, and while a change is still spreading. Otherwise they point at a stale cache or an override on that resolver.",
-			Evidence:    map[string]any{"answers": evGroups, "compared_with": basis},
+			Evidence:    map[string]any{"answers": evGroups, "compared_with": basis, EvSources: named(differ)},
 		})
 	}
 	if allDiffer > 0 && len(vary) > 0 {
@@ -485,8 +498,20 @@ func analyse(qs []engine.Query, qtype string) []engine.Finding {
 			Severity:    SevInfo,
 			Title:       join(vary) + " " + verb + " other addresses through the same alias",
 			Explanation: "These resolvers return the same alias, " + aliasTarget + ", as the reference, but follow it to different addresses. That is normal for a CDN, which answers by location." + aliasNote,
-			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary},
+			Evidence:    map[string]any{"alias": aliasTarget, "other_addresses": vary, EvSources: named(vary)},
 		})
 	}
 	return findings
+}
+
+// pickSources turns the queries keep accepts into sources, each labelled
+// with the resolver or server that answered.
+func pickSources(qs []engine.Query, keep func(i int) bool) []engine.Source {
+	out := []engine.Source{}
+	for i, q := range qs {
+		if keep == nil || keep(i) {
+			out = append(out, srcFor(q.Resolver, q))
+		}
+	}
+	return out
 }

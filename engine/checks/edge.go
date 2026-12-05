@@ -13,6 +13,7 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 
 	"dnsview/engine"
+	"dnsview/external"
 )
 
 // Tags the edge check puts on queries.
@@ -137,6 +138,86 @@ func (r *edgeRun) sys(name string, t uint16, tag string) engine.Query {
 	return q
 }
 
+// mark is how many queries the run has made so far.
+func (r *edgeRun) mark() int {
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	return len(r.c.qs)
+}
+
+// since returns the queries made after a mark that carry the tag.
+func (r *edgeRun) since(mark int, tag string) []engine.Query {
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	var out []engine.Query
+	for _, q := range r.c.qs[mark:] {
+		for _, t := range q.Tags {
+			if t == tag {
+				out = append(out, q)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// sourcesIn reads the sources a finding already carries.
+func sourcesIn(f engine.Finding) []engine.Source {
+	out, _ := f.Evidence[EvSources].([]engine.Source)
+	return out
+}
+
+// maxSources bounds how many sources one finding lists.
+const maxSources = 50
+
+// capSources cuts a long list of sources and says how many were left out.
+func capSources(in []engine.Source) []engine.Source { return capTo(in, maxSources) }
+
+func capTo(in []engine.Source, n int) []engine.Source {
+	if len(in) <= n {
+		return in
+	}
+	out := append([]engine.Source{}, in[:n]...)
+	return append(out, srcNote("", fmt.Sprintf("%d more questions", len(in)-n), "listed under Every query sent", "Left out here to keep the list short."))
+}
+
+// capLines cuts a long list of answer lines and says how many were left out.
+func capLines(in []string, n int) []string {
+	if len(in) <= n {
+		return in
+	}
+	return append(append([]string{}, in[:n]...), fmt.Sprintf("… and %d more", len(in)-n))
+}
+
+// sentSources lists the requests made to a service that is not a DNS
+// server. The lines the finding used came back from the last of them.
+func sentSources(what string, sent []external.Sent, answer ...string) []engine.Source {
+	out := make([]engine.Source, 0, len(sent))
+	for i, s := range sent {
+		if i == len(sent)-1 {
+			out = append(out, srcSent(what, s, answer...))
+		} else {
+			out = append(out, srcSent(what, s, "Answered or failed on the way to the request below; see the request log."))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, srcNote(what, "No request was sent", "dnsview", answer...))
+	}
+	return out
+}
+
+// queriesAbout indexes queries by the name they asked about.
+func queriesAbout(qs []engine.Query) map[string][]engine.Query {
+	out := map[string][]engine.Query{}
+	for _, q := range qs {
+		if f := strings.Fields(q.Question); len(f) > 0 {
+			k := strings.ToLower(strings.TrimSuffix(f[0], "."))
+			out[k] = append(out[k], q)
+		}
+	}
+	return out
+}
+
 // owner asks one Team Cymru question through the system resolver.
 func (r *edgeRun) owner(name string) engine.Query {
 	return r.sys(name, dns.TypeTXT, TagOwner)
@@ -221,6 +302,13 @@ func Edge(ctx context.Context, e *engine.Engine, req EdgeRequest, emit func(engi
 	if len(addrs) > 0 {
 		// The answer most people came for goes first.
 		who := whoServes(host, steps, req.Owner, asns, ownerNames)
+		// It rests on the same answers as the findings it was worked out
+		// from, and on the list built into dnsview.
+		var basis []engine.Source
+		for _, f := range res.Findings {
+			basis = append(basis, sourcesIn(f)...)
+		}
+		who.Evidence = withSources(who.Evidence, append(basis, whoNote(who))...)
 		res.Findings = append([]engine.Finding{who}, res.Findings...)
 		// With a service named, or aliases that may hide a traffic manager,
 		// look for a second CDN behind the same name.
@@ -250,6 +338,7 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 		rows  []map[string]any
 		addrs []netip.Addr
 	)
+	var asked []engine.Query // every question the finding rests on
 	seen := map[string]bool{name: true}
 	cur := name
 	host := bare(name)
@@ -260,7 +349,7 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 		if rows == nil {
 			rows = []map[string]any{}
 		}
-		return map[string]any{"chain": steps, "final_name": bare(cur), "addresses": rows}
+		return map[string]any{"chain": steps, "final_name": bare(cur), "addresses": rows, EvSources: srcs(asked...)}
 	}
 	path := func() string {
 		parts := []string{host}
@@ -274,6 +363,7 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 	for hop := 0; ; hop++ {
 		q := r.sys(cur, dns.TypeA, TagChain)
 		last = q
+		asked = append(asked, q)
 		if !q.OK() {
 			return engine.Finding{Severity: SevError, Title: fmt.Sprintf("Could not look up %s", bare(cur)),
 				Explanation: "The system resolver did not answer: " + q.Error + ".", Evidence: ev()}, nil
@@ -317,6 +407,7 @@ func (r *edgeRun) chain(name string) (engine.Finding, []netip.Addr) {
 	}
 
 	q6 := r.sys(cur, dns.TypeAAAA, TagChain)
+	asked = append(asked, q6)
 	if q6.OK() {
 		_, _, found, _ := follow(q6.Answers, cur, "AAAA", map[string]bool{})
 		for _, rec := range found {
@@ -396,6 +487,10 @@ func (r *edgeRun) owners(addrs []netip.Addr) engine.Finding {
 	}
 
 	ptrs := make([]string, len(addrs))
+	ptrQs := make([]engine.Query, len(addrs))
+	netQs := map[netip.Prefix]engine.Query{}
+	asQs := map[string]engine.Query{}
+	var qmu sync.Mutex
 	nets := map[netip.Prefix]*network{}
 	var order []netip.Prefix
 	for _, ip := range addrs {
@@ -410,6 +505,7 @@ func (r *edgeRun) owners(addrs []netip.Addr) engine.Finding {
 		go func() {
 			defer wg.Done()
 			q := r.sys(dnsutil.ReverseAddr(ip), dns.TypePTR, TagPTR)
+			ptrQs[i] = q
 			for _, rec := range q.Answers {
 				if rec.Type == "PTR" {
 					ptrs[i] = bare(rec.Data)
@@ -431,6 +527,9 @@ func (r *edgeRun) owners(addrs []netip.Addr) engine.Finding {
 				}
 			}
 			q := r.owner(cymruName(first))
+			qmu.Lock()
+			netQs[b] = q
+			qmu.Unlock()
 			f := fields(txt(q))
 			switch {
 			case !q.OK():
@@ -467,6 +566,9 @@ func (r *edgeRun) owners(addrs []netip.Addr) engine.Finding {
 		go func() {
 			defer wg.Done()
 			q := r.owner("AS" + a + "." + CymruASN)
+			qmu.Lock()
+			asQs[a] = q
+			qmu.Unlock()
 			if f := fields(txt(q)); len(f) >= 5 {
 				mu.Lock()
 				names[a] = f[4]
@@ -505,7 +607,21 @@ func (r *edgeRun) owners(addrs []netip.Addr) engine.Finding {
 	}
 	list := keys(owners)
 	sort.Strings(list)
-	ev := map[string]any{"addresses": rows, "owners": list, "source": "Team Cymru IP-to-ASN, asked through the system resolver"}
+	// The sources: the network each address is in, the name of each
+	// network's operator, then the reverse name of each address.
+	var from []engine.Source
+	for _, b := range order {
+		from = append(from, srcFor("Network holding "+b.String(), netQs[b]))
+	}
+	for _, a := range asns {
+		if q, ok := asQs[a]; ok {
+			from = append(from, srcFor("Who runs AS"+a, q))
+		}
+	}
+	for i, ip := range addrs {
+		from = append(from, srcFor("Reverse name of "+ip.String(), ptrQs[i]))
+	}
+	ev := map[string]any{"addresses": rows, "owners": list, "source": "Team Cymru IP-to-ASN, asked through the system resolver", EvSources: capSources(from)}
 	const note = " The country is where the network is registered, not where the server is."
 	switch {
 	case len(list) == 0:
@@ -634,9 +750,22 @@ func (r *edgeRun) askWithSubnet(name string, subnet netip.Prefix) SubnetRow {
 // once with each subnet given, and compares what comes back.
 func (r *edgeRun) subnets(name string, subnets []netip.Prefix) engine.Finding {
 	host := bare(name)
-	rows := []SubnetRow{r.askWithSubnet(name, netip.Prefix{})}
+	var from []engine.Source
+	ask := func(s netip.Prefix) SubnetRow {
+		at := r.mark()
+		row := r.askWithSubnet(name, s)
+		what := "No client subnet"
+		if s.IsValid() {
+			what = "Client subnet " + s.String()
+		}
+		for _, q := range r.since(at, TagSubnet) {
+			from = append(from, srcFor(what, q))
+		}
+		return row
+	}
+	rows := []SubnetRow{ask(netip.Prefix{})}
 	for _, s := range subnets {
-		rows = append(rows, r.askWithSubnet(name, s))
+		rows = append(rows, ask(s))
 	}
 	sig := func(row SubnetRow) string {
 		var parts []string
@@ -663,7 +792,10 @@ func (r *edgeRun) subnets(name string, subnets []netip.Prefix) engine.Finding {
 			ignored++
 		}
 	}
-	ev := map[string]any{"name": host, "subnets": rows, "distinct_answers": len(distinct)}
+	if from == nil {
+		from = []engine.Source{srcNote("", host+" A", "the name's own nameservers", "No question could be sent: "+rows[0].Problem)}
+	}
+	ev := map[string]any{"name": host, "subnets": rows, "distinct_answers": len(distinct), EvSources: capSources(from)}
 	n := len(subnets)
 	const how = "dnsview asked the name's own nameservers directly, once with no client subnet and once with each one given."
 	switch {

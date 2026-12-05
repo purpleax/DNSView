@@ -145,6 +145,15 @@ func TestRegistrationOverRDAP(t *testing.T) {
 	if f := titled(t, res, "match the live delegation"); f.Severity != checks.SevOK {
 		t.Errorf("delegation finding: %+v", f)
 	}
+	// The findings show the registry's reply and the fields read from it,
+	// and the delegation shows the parent zone's answer beside it.
+	if got := sourcesText(t, f); !strings.Contains(got, "Registrar: Example Registrar, Inc.") || !strings.Contains(got, "Expires: "+expires[:10]) || !strings.Contains(got, "/domain/example.test") {
+		t.Errorf("registration sources:\n%s", got)
+	}
+	if got := sourcesText(t, titled(t, res, "match the live delegation")); !strings.Contains(got, "Nameserver: ") ||
+		!strings.Contains(got, "Live delegation | example.test NS | ") || !strings.Contains(got, "example.test. 300 NS ns1.example.test.") {
+		t.Errorf("delegation sources:\n%s", got)
+	}
 	src := titled(t, res, "Data from")
 	if src.Evidence["source"] != "rdap" || !strings.Contains(src.Explanation, "RDAP") {
 		t.Errorf("source finding: %+v", src)
@@ -407,6 +416,21 @@ func TestSubdomainsMapTheEstate(t *testing.T) {
 	if f.Title != "4 live names under example.test: 2 on DigitalOcean, 1 on Fastly, 1 not recognised" {
 		t.Errorf("with the owner lookup: %q", f.Title)
 	}
+	// The map shows the answer that placed each name, and the network-owner
+	// answers for the names placed by their network.
+	from := sourcesText(t, f)
+	for _, want := range []string{
+		"shop.example.test: Fastly, by its alias | shop.example.test A | ",
+		"shop.example.test. 300 CNAME shop.map.fastly.net.",
+		"app.example.test: DigitalOcean, by its network | app.example.test A | ",
+		`Network owner (Team Cymru) | 0.100.51.198.origin.asn.cymru.com TXT | `,
+		`"14061 | 198.51.100.0/24 | US | arin | 2020-01-02"`,
+		"own.example.test: not recognised, network AS64500 EXAMPLE-NET - Example Networks, ZZ | ",
+	} {
+		if !strings.Contains(from, want) {
+			t.Errorf("the CDN map's sources lack %q:\n%s", want, from)
+		}
+	}
 	// One question for each network, one for the unknown operator's name,
 	// and none for the name its alias already placed at a CDN.
 	if cymru() != 3 {
@@ -442,13 +466,31 @@ func TestVendors(t *testing.T) {
 	} {
 		titled(t, res, want)
 	}
-	// No record's value is repeated, only what names its scheme.
-	all, _ := json.Marshal(res.Findings)
-	if strings.Contains(string(all), "SECRET") {
-		t.Errorf("a TXT value is in the findings: %s", all)
+	// The evidence gives, for each company, the question asked and the
+	// record that came back, in full, so the finding can be checked.
+	var proof []engine.Source
+	show := func() string {
+		got := ""
+		for _, v := range proof {
+			got += v.For + " <- " + v.Asked + ": " + strings.Join(v.Answer, " + ") + "; "
+		}
+		return got
 	}
-	if !strings.Contains(string(all), "mystery-verification") {
-		t.Error("the unrecognised record is not listed")
+	viaJSON(t, titled(t, res, "Ownership proved to").Evidence["sources"], &proof)
+	if got, want := show(), `Google <- example.test TXT: example.test. 300 TXT "google-site-verification=SECRETTOKEN"; Fastly <- example.test TXT: example.test. 300 TXT "fastly-domain-delegation-abc123=SECRET2"; `; got != want {
+		t.Errorf("proof:\n got %s\nwant %s", got, want)
+	}
+	viaJSON(t, titled(t, res, "DNS hosting").Evidence["sources"], &proof)
+	if got, want := show(), `Cloudflare <- example.test NS: example.test. 300 NS ada.ns.cloudflare.com.; Cloudflare <- example.test NS: example.test. 300 NS bob.ns.cloudflare.com.; `; got != want {
+		t.Errorf("DNS proof:\n got %s\nwant %s", got, want)
+	}
+	viaJSON(t, titled(t, res, "May send mail").Evidence["sources"], &proof)
+	if len(proof) != 2 || proof[1].For != "SendGrid (include:sendgrid.net)" || !strings.Contains(proof[1].Answer[0], `TXT "v=spf1 `) || proof[1].Of == "" {
+		t.Errorf("sender proof: %+v", proof)
+	}
+	all, _ := json.Marshal(res.Findings)
+	if !strings.Contains(string(all), "mystery-verification=SECRET3") {
+		t.Error("the unrecognised record is not listed as published")
 	}
 	if err := checks.ValidateVendors(checks.VendorsRequest{Name: "192.0.2.1"}); err == nil {
 		t.Error("an IP address was accepted")
@@ -529,6 +571,23 @@ func TestProviderDrift(t *testing.T) {
 	res, err := checks.Provider(context.Background(), e, p, checks.ProviderRequest{Zone: "Example.test."}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Every finding shows what the provider holds beside what was served.
+	for _, f := range res.Findings {
+		if sourcesText(t, f) == "" {
+			t.Errorf("no sources under %q", f.Title)
+		}
+	}
+	drift := sourcesText(t, titled(t, res, "Drift between the provider and the live zone"))
+	for _, want := range []string{
+		"example.test MX at Testbun | Records held for example.test | Testbun API (https), read with your key | example.test 300 MX 10 mail.example.test",
+		"example.test MX as served | example.test MX | ",
+		"example.test. 300 MX 10 oldmail.example.test.",
+		"new.example.test A as served | new.example.test A | ",
+	} {
+		if !strings.Contains(drift, want) {
+			t.Errorf("the drift finding's sources lack %q:\n%s", want, drift)
+		}
 	}
 	head := res.Findings[0]
 	var rows []checks.DriftRow
@@ -761,7 +820,21 @@ func TestRegionalRound(t *testing.T) {
 	if d := time.Until(*round.WorstCase); d < 49*time.Minute || d > 51*time.Minute {
 		t.Errorf("worst case in %v, want about 50 minutes", d)
 	}
-	titled(t, res, "Worst case: fully propagated by")
+	// The worst case rests on the old answers and the TTL left on each; the
+	// sample finding on the Globalping requests and every probe's report.
+	var from []engine.Source
+	viaJSON(t, titled(t, res, "Worst case: fully propagated by").Evidence["sources"], &from)
+	if all := fmt.Sprintf("%+v", from); len(from) < 2 || !strings.Contains(all, " 3000 A ") || !strings.Contains(all, "Start of this run") {
+		t.Errorf("worst-case sources: %+v", from)
+	}
+	viaJSON(t, titled(t, res, "A sample of networks, not a census").Evidence["sources"], &from)
+	if all := fmt.Sprintf("%+v", from); len(from) < 3 || !strings.Contains(from[0].Answer[0], "Measurement ") || !strings.Contains(all, "Globalping probe, asking its own resolver") {
+		t.Errorf("probe sources: %+v", from)
+	}
+	viaJSON(t, titled(t, res, "authoritative servers all serve the new value").Evidence["sources"], &from)
+	if len(from) == 0 || from[0].Asked != "example.test A" || !strings.Contains(from[0].Answer[0], " A 192.0.2.10") {
+		t.Errorf("reference sources: %+v", from)
+	}
 	if f := titled(t, res, "A sample of networks, not a census"); !strings.Contains(f.Explanation, "230 of this hour's 250") {
 		t.Errorf("sample finding: %+v", f)
 	}

@@ -306,3 +306,61 @@ func TestReport(t *testing.T) {
 		t.Errorf("markdown:\n%s", md)
 	}
 }
+
+// sourcesText writes a finding's sources on one line each, for tests.
+func sourcesText(t *testing.T, f engine.Finding) string {
+	t.Helper()
+	var list []engine.Source
+	viaJSON(t, f.Evidence["sources"], &list)
+	out := ""
+	for _, s := range list {
+		out += s.For + " | " + s.Asked + " | " + s.Of + " | " + strings.Join(s.Answer, " + ") + "\n"
+	}
+	return out
+}
+
+// Every finding of the CDN & Hosting check names the questions it rests on
+// and gives their answers in full.
+func TestEdgeFindingsCarryTheirSources(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	r := h.Resolver
+	r.Set("shop.example.test", "shop.example.test. 300 IN CNAME shop.map.fastly.net.")
+	r.Set("shop.map.fastly.net", "shop.map.fastly.net. 60 IN A 192.0.2.80")
+	r.Set("80.2.0.192.origin.asn.cymru.com", `80.2.0.192.origin.asn.cymru.com. 300 IN TXT "54113 | 192.0.2.0/24 | US | arin | 2020-01-02"`)
+	r.Set("AS54113.asn.cymru.com", `AS54113.asn.cymru.com. 300 IN TXT "54113 | US | arin | 2011-01-01 | FASTLY, US"`)
+	e := treeEngine(h, r)
+	res, err := checks.Edge(context.Background(), e, checks.EdgeRequest{Name: "shop.example.test", Owner: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		if sourcesText(t, f) == "" {
+			t.Errorf("no sources under %q", f.Title)
+		}
+	}
+	who := sourcesText(t, res.Findings[0])
+	for _, want := range []string{
+		"shop.example.test. 300 CNAME shop.map.fastly.net.",
+		"shop.map.fastly.net. 60 A 192.0.2.80",
+		`Network holding 192.0.2.0/24 | 80.2.0.192.origin.asn.cymru.com TXT | `,
+		`"54113 | 192.0.2.0/24 | US | arin | 2020-01-02"`,
+		"Who runs AS54113 | AS54113.asn.cymru.com TXT",
+		"Fastly | Which service do these aliases and networks belong to? | dnsview's built-in list of CDNs and hosting services | Its alias shop.map.fastly.net belongs to Fastly.",
+	} {
+		if !strings.Contains(who, want) {
+			t.Errorf("the finding that names the service lacks %q:\n%s", want, who)
+		}
+	}
+	chain := sourcesText(t, res.Findings[1])
+	if !strings.Contains(chain, " | shop.example.test A | System ") || strings.Contains(chain, "cymru") {
+		t.Errorf("alias chain sources:\n%s", chain)
+	}
+	// A name that does not exist still shows what was asked and what came back.
+	res, err = checks.Edge(context.Background(), e, checks.EdgeRequest{Name: "nothing.example.test"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sourcesText(t, res.Findings[0]); !strings.Contains(got, "nothing.example.test A | ") || !strings.Contains(got, "NXDOMAIN") {
+		t.Errorf("sources of a missing name:\n%s", got)
+	}
+}

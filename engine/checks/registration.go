@@ -92,7 +92,7 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s is not registered", domain),
 			Explanation: "The registry answered that it has no such domain. It may never have been registered, or it has expired and been released.",
-			Evidence:    map[string]any{"domain": domain, "requests": rec.Sent()},
+			Evidence:    map[string]any{"domain": domain, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), "The registry answered that it has no such domain.")},
 		})
 		return finish()
 	}
@@ -101,16 +101,46 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 			Severity:    SevError,
 			Title:       fmt.Sprintf("Could not get registration data for %s", domain),
 			Explanation: capital(err.Error()) + ".",
-			Evidence:    map[string]any{"domain": domain, "requests": rec.Sent()},
+			Evidence:    map[string]any{"domain": domain, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))},
 		})
 		return finish()
 	}
 
-	res.Findings = append(res.Findings, registrationFinding(reg, why, time.Now()))
+	// Each finding names the registry's reply and the fields read from it.
+	day := func(label string, t *time.Time) string {
+		if t == nil {
+			return label + ": not given"
+		}
+		return label + ": " + t.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	orNone := func(v string) string {
+		if v == "" {
+			return "not given"
+		}
+		return v
+	}
+	rf := registrationFinding(reg, why, time.Now())
+	rf.Evidence = withSources(rf.Evidence, sentSources("Registry record", rec.Sent(),
+		"Registrar: "+orNone(reg.Registrar), day("Created", reg.Created), day("Last changed", reg.Updated), day("Expires", reg.Expires))...)
+	res.Findings = append(res.Findings, rf)
 	if f, ok := statusFinding(reg); ok {
+		lines := make([]string, len(reg.Status))
+		for i, st := range reg.Status {
+			lines[i] = "Status: " + st
+		}
+		f.Evidence = withSources(f.Evidence, sentSources("Registry record", rec.Sent(), lines...)...)
 		res.Findings = append(res.Findings, f)
 	}
-	res.Findings = append(res.Findings, delegationFinding(ctx, e, c, reg))
+	df := delegationFinding(ctx, e, c, reg)
+	nsLines := make([]string, len(reg.Nameservers))
+	for i, n := range reg.Nameservers {
+		nsLines[i] = "Nameserver: " + n
+	}
+	if len(nsLines) == 0 {
+		nsLines = []string{"No nameservers listed"}
+	}
+	df.Evidence = withSources(df.Evidence, append(sentSources("Registry record", rec.Sent(), nsLines...), delegationSources(c.qs, canon(reg.Domain))...)...)
+	res.Findings = append(res.Findings, df)
 	how := "RDAP, the registries' structured replacement for WHOIS"
 	if reg.Source == "whois" {
 		how = "WHOIS on port 43. " + why + ", so WHOIS was used instead; its text has no fixed format, so check the raw answer for anything not shown above"
@@ -119,7 +149,8 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 		Severity:    SevInfo,
 		Title:       fmt.Sprintf("Data from %s", reg.Server),
 		Explanation: fmt.Sprintf("Fetched over %s.", how),
-		Evidence:    map[string]any{"source": reg.Source, "server": reg.Server, "requests": rec.Sent(), "raw": reg.Raw},
+		Evidence: map[string]any{"source": reg.Source, "server": reg.Server, "requests": rec.Sent(), "raw": reg.Raw,
+			EvSources: sentSources("", rec.Sent(), fmt.Sprintf("A reply of %d characters from %s, kept in full as \"raw\" in this evidence.", len(reg.Raw), reg.Server))},
 	})
 	return finish()
 }
@@ -261,4 +292,28 @@ func ExpiryWatch(ctx context.Context, ext *external.Client, domain string) Watch
 		return WatchState{Error: fmt.Sprintf("%s gives no expiry date for %s", reg.Server, domain)}
 	}
 	return WatchState{Status: "REGISTERED", Values: []string{"expires " + reg.Expires.UTC().Format("2006-01-02")}}
+}
+
+// delegationSources picks, from a walk down from the root, the answer that
+// shows who a zone is delegated to: the last one holding NS records for it,
+// which is the parent zone's referral. With none, it is the last answer of
+// the walk, which shows why the walk stopped.
+func delegationSources(qs []engine.Query, fqdn string) []engine.Source {
+	isNS := func(r engine.Record) bool { return r.Type == "NS" && canon(r.Name) == fqdn }
+	for i := len(qs) - 1; i >= 0; i-- {
+		q := qs[i]
+		var recs []engine.Record
+		for _, r := range append(append([]engine.Record{}, q.Authority...), q.Answers...) {
+			if isNS(r) {
+				recs = append(recs, r)
+			}
+		}
+		if len(recs) > 0 {
+			return []engine.Source{srcSection(q, "Live delegation", recs)}
+		}
+	}
+	if len(qs) == 0 {
+		return []engine.Source{srcNote("Live delegation", bare(fqdn)+" NS", "the root and parent nameservers", "No question could be sent.")}
+	}
+	return []engine.Source{srcFor("Live delegation (where the walk stopped)", qs[len(qs)-1])}
 }

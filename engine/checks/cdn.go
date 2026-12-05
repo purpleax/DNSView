@@ -294,8 +294,13 @@ func (r *edgeRun) steering(name string) (engine.Finding, bool) {
 	cdns := map[string]int{}
 	managers := map[string]bool{}
 	answered := 0
+	var from []engine.Source
 	for i := 0; i < steerSamples && r.ctx.Err() == nil; i++ {
+		at := r.mark()
 		row := r.askWithSubnet(name, netip.Prefix{})
+		for _, q := range r.since(at, TagSteer) {
+			from = append(from, srcFor(fmt.Sprintf("Ask %d of %d", i+1, steerSamples), q))
+		}
 		if row.Problem != "" && len(row.Chain) == 0 {
 			continue
 		}
@@ -322,7 +327,7 @@ func (r *edgeRun) steering(name string) (engine.Finding, bool) {
 	sort.Strings(names)
 	mgr := keys(managers)
 	sort.Strings(mgr)
-	ev := map[string]any{"samples": samples, "asked": answered, "cdns": names, "traffic_managers": mgr}
+	ev := map[string]any{"samples": samples, "asked": answered, "cdns": names, "traffic_managers": mgr, EvSources: capSources(from)}
 	how := fmt.Sprintf("dnsview asked the name's own nameservers %s, following the aliases at each zone's nameservers so that no resolver's cache hid a change.", plural(answered, "time", "times"))
 	switch {
 	case len(names) > 1:
@@ -347,4 +352,16 @@ func (r *edgeRun) steering(name string) (engine.Finding, bool) {
 	return engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("No sign of a second CDN for %s", host),
 		Explanation: how + fmt.Sprintf(" Every answer led to %s, and no traffic manager is in the aliases. A split made by visitor location would not show from one place; enter client subnets to test that.", names[0]),
 		Evidence:    ev}, true
+}
+
+// whoNote says which entry of the built-in list a "served by" finding
+// matched, or that none did. It sits beside the answers that were matched.
+func whoNote(f engine.Finding) engine.Source {
+	const list = "dnsview's built-in list of CDNs and hosting services"
+	name, _ := f.Evidence["service"].(string)
+	how, _ := f.Evidence["how"].(string)
+	if name == "" {
+		return srcNote("Match against the list", "Which service do these aliases and networks belong to?", list, "No entry matches.")
+	}
+	return srcNote(name, "Which service do these aliases and networks belong to?", list, capital(how)+".")
 }

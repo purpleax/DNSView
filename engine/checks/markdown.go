@@ -141,6 +141,7 @@ func Markdown(res *engine.Result) []byte {
 				b.WriteString("  \n  " + e)
 			}
 			b.WriteByte('\n')
+			mdSources(&b, f)
 		}
 		b.WriteByte('\n')
 	}
@@ -218,6 +219,49 @@ func Markdown(res *engine.Result) []byte {
 	return []byte(b.String())
 }
 
+// maxMarkdownSources caps the sources written under one finding; the JSON
+// export has them all.
+const maxMarkdownSources = 25
+
+// SourcesOf reads what a finding rests on. The list is typed in a fresh
+// result and plain JSON values in one opened from history; reading it
+// through JSON covers both.
+func SourcesOf(f engine.Finding) []engine.Source {
+	raw, ok := f.Evidence[EvSources]
+	if !ok {
+		return nil
+	}
+	if out, ok := raw.([]engine.Source); ok {
+		return out
+	}
+	var out []engine.Source
+	if data, err := json.Marshal(raw); err == nil {
+		_ = json.Unmarshal(data, &out)
+	}
+	return out
+}
+
+// mdSources writes what a finding rests on under it: each question, who
+// answered and the answer in full.
+func mdSources(b *strings.Builder, f engine.Finding) {
+	all := SourcesOf(f)
+	for i, s := range all {
+		if i == maxMarkdownSources {
+			fmt.Fprintf(b, "  - %s not shown; the JSON export has them all.\n", capital(plural(len(all)-i, "more answer is", "more answers are")))
+			break
+		}
+		what := ""
+		if s.For != "" {
+			what = mdText(s.For) + ": "
+		}
+		ans := make([]string, len(s.Answer))
+		for j, a := range s.Answer {
+			ans[j] = mdCode(a)
+		}
+		fmt.Fprintf(b, "  - %sasked %s of %s, answer: %s\n", what, mdCode(s.Asked), mdText(s.Of), strings.Join(ans, ", "))
+	}
+}
+
 // markdownReport writes a discovery report: its findings under a heading
 // for each section, and the CDN map as a table. The queries are left to
 // the JSON export; a report can hold many hundreds.
@@ -245,6 +289,7 @@ func markdownReport(b *strings.Builder, res *engine.Result) {
 			b.WriteString("  \n  " + e)
 		}
 		b.WriteByte('\n')
+		mdSources(b, f)
 		// The rows are typed in a fresh result and plain JSON values in one
 		// opened from history; reading them through JSON covers both.
 		if raw, ok := f.Evidence["rows"]; ok {

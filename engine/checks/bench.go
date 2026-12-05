@@ -453,6 +453,33 @@ func Bench(ctx context.Context, e *engine.Engine, req BenchRequest, emit func(en
 		return fmt.Sprintf("%s (%s)", r.Name, engine.TransportLabel(r.Transport))
 	}
 	ms := func(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) + " ms" }
+	// The numbers are measurements made here and not records anyone
+	// publishes, so each source is one resolver's own tally.
+	measured := func(r BenchRow) engine.Source {
+		stat := func(what string, st BenchStats) string {
+			if st.Sent == 0 {
+				return what + ": no questions sent"
+			}
+			return fmt.Sprintf("%s: %d sent, %d answered, %d timed out, %d failed; median %s, 95th percentile %s, fastest %s, slowest %s",
+				what, st.Sent, st.Answered, st.Timeouts, st.Failures, ms(st.Median), ms(st.P95), ms(st.Min), ms(st.Max))
+		}
+		lines := []string{"First question (includes opening any connection): " + ms(r.FirstMS), stat("Cached names", r.Cached), stat("Uncached names", r.Uncached)}
+		if r.Problem != "" {
+			lines = append(lines, "Stopped early: "+r.Problem)
+		}
+		t := r.Transport
+		if t == "" {
+			t = "udp"
+		}
+		return srcNote(label(r), fmt.Sprintf("%s (A records), each asked %s cached and %s uncached under a made-up label", plural(len(plan.names), "name", "names"),
+			plural(plan.rounds, "time", "times"), plural(plan.rounds, "time", "times")),
+			strings.TrimSpace(r.Server+" ("+t+"), timed by this Mac"), lines...)
+	}
+	all := make([]engine.Source, 0, len(rows))
+	for _, r := range rows {
+		all = append(all, measured(r))
+	}
+	ev[EvSources] = all
 	const how = "Cached: each name is asked once to put it in the resolver's cache, then timed. Uncached: every question is for a made-up name under a well-known unsigned domain, so the resolver has to go and ask. Each resolver gets one question at a time."
 	if ranked == 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: "No resolver answered the benchmark",
@@ -469,7 +496,7 @@ func Bench(ctx context.Context, e *engine.Engine, req BenchRequest, emit func(en
 			Evidence: ev})
 	}
 	for _, r := range rows {
-		one := map[string]any{"resolver": r}
+		one := map[string]any{"resolver": r, EvSources: []engine.Source{measured(r)}}
 		lost := r.Cached.Timeouts + r.Cached.Failures + r.Uncached.Timeouts + r.Uncached.Failures
 		sent := r.Cached.Sent + r.Uncached.Sent
 		switch {

@@ -128,7 +128,7 @@ The regional view is a sample, not a census: each probe reports what one network
 - Names the CDN, website platform or cloud host behind the name, from a built-in list matched against the aliases and the network owners; nothing is fetched for this. In the page the owner lookup is ticked by default and can be unticked; on the command line it stays off unless `--owner` is given
 - Every tab opens with a short description, in plain words, of what it is for
 - Multi-CDN and steering: when a service is named, the name's own nameservers are asked five more times, following the aliases at each zone's nameservers, to see whether the answers move between CDNs or pass through a traffic manager
-- Vendors: names the companies a domain's NS, MX and TXT records point to (DNS host, mail provider, services in its SPF record, services it has proved ownership to), from built-in lists; a TXT record's value is never shown
+- Vendors: names the companies a domain's NS, MX and TXT records point to (DNS host, mail provider, services in its SPF record, services it has proved ownership to), from built-in lists. TXT records are shown in full
 - Discovery report: runs the hosting, vendor, email, DNSSEC and health checks for a domain and gathers their headlines under sections, exportable as Markdown. The CDN map (crt.sh), registration (the registry) and network-owner lookup (Team Cymru) are each included only when ticked; all three are ticked by default in the page and off on the command line
 - Overview opens with a card for each area giving its headline: hosting (from the aliases only), email, DNS provider (named from the nameservers with a built-in list) and DNSSEC run with the lookup; registration, subdomains and the network-owner check wait for a button on their card, because they contact a third party
 - EDNS Client Subnet testing: send a chosen source subnet to see how answers change by region
@@ -213,6 +213,7 @@ An app window with one input bar and a tab per feature area, plus a menu bar ico
 - Menu bar: a quick lookup field, the last few results, watch-list status and a button to open the window
 - Every result row has a copy button and a "show raw" toggle
 - Every finding explains itself in one plain sentence, with the technical evidence underneath
+- Every finding in every check shows what it rests on in the same form, as a `sources` list in its evidence: each question asked, who it was put to (resolver or server, address and transport, or the outside service) and the answer that came back in full, including the record's name, TTL and type. Only the questions that finding was drawn from are listed, so it can be checked by asking again. The page shows the list as a table under the finding, the command line prints it, and the Markdown export includes it
 - Dark and light themes following the OS
 - Results export as Markdown, useful for pasting into a ticket or customer email
 

@@ -47,6 +47,7 @@ type zoneLink struct {
 	DS         []map[string]any
 	Keys       []map[string]any
 	Signatures []map[string]any
+	dsSrc      *engine.Source // the parent's reply about this zone's DS record
 }
 
 func (l *zoneLink) evidence() map[string]any {
@@ -79,6 +80,7 @@ func (l *zoneLink) evidence() map[string]any {
 type expiring struct {
 	what string
 	when time.Time
+	from engine.Source // the response the signature came in
 }
 
 // dnssecRun holds the state of one validation.
@@ -96,6 +98,24 @@ type dnssecRun struct {
 	soon                      []expiring
 	weak                      map[string]string // zone -> algorithm name
 	notes                     []engine.Finding
+	// asked is every response the validation read, in order, and keySrc
+	// the response that gave each zone's keys.
+	asked  []engine.Source
+	keySrc map[string]engine.Source
+}
+
+// note records a response as something the validation rests on. DNSSEC
+// records for a name that has none of the type asked for are in the
+// authority section, so that is shown when the answer section is empty.
+func (r *dnssecRun) note(what string, q engine.Query) engine.Source {
+	s := srcHop(what, q)
+	r.asked = append(r.asked, s)
+	return s
+}
+
+// anchorSource is the root zone's trust anchors, which are built in.
+func (r *dnssecRun) anchorSource() engine.Source {
+	return srcNote("the root zone's trust anchors", ". DS", "the trust anchors built into dnsview ("+engine.RootAnchorsVersion+")", r.e.TrustAnchors()...)
 }
 
 // DNSSEC validates the chain of trust from the root's keys down to the
@@ -112,7 +132,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 	start := time.Now()
 	c := &collector{emit: emit}
 	question := bare(target.Name) + " " + engine.TypeName(qtype)
-	r := &dnssecRun{ctx: ctx, e: e, c: c, now: time.Now(), secure: map[string][]*dns.DNSKEY{}, status: map[string]string{}, weak: map[string]string{}}
+	r := &dnssecRun{ctx: ctx, e: e, c: c, now: time.Now(), secure: map[string][]*dns.DNSKEY{}, status: map[string]string{}, weak: map[string]string{}, keySrc: map[string]engine.Source{}}
 	finish := func() (*engine.Result, error) {
 		res.Queries = c.qs
 		res.DurationMS = time.Since(start).Milliseconds()
@@ -127,7 +147,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Title:    fmt.Sprintf("Could not reach the nameservers for %s", bare(target.Name)),
 			Explanation: fmt.Sprintf("Following the delegations from the root stopped at %s, so there is nothing to validate: %s. Run a trace for the full path.",
 				zoneLabel(last.Zone), last.Why),
-			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why},
+			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why, EvSources: walkSources(d, c.qs)},
 		})
 		return finish()
 	}
@@ -149,7 +169,8 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			zones = append(zones, zoneLabel(l.Zone))
 		}
 	}
-	ev := map[string]any{"chain": chain, "question": question, "trust_anchors": engine.RootAnchorsVersion}
+	ev := map[string]any{"chain": chain, "question": question, "trust_anchors": engine.RootAnchorsVersion,
+		EvSources: append([]engine.Source{r.anchorSource()}, r.asked...)}
 	switch state {
 	case chainSecure:
 		res.Findings = append(res.Findings, engine.Finding{
@@ -187,20 +208,26 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 			Title:    fmt.Sprintf("A signature expires on %s", stamp(s.when)),
 			Explanation: fmt.Sprintf("The signature over %s runs out in %s. Signatures are normally renewed well before that; if this one is not, validation starts failing at that moment.",
 				s.what, roughly(s.when.Sub(r.now))),
-			Evidence: map[string]any{"expires": stamp(s.when), "signature_over": s.what, "others_expiring_soon": len(r.soon) - 1},
+			Evidence: map[string]any{"expires": stamp(s.when), "signature_over": s.what, "others_expiring_soon": len(r.soon) - 1,
+				EvSources: []engine.Source{s.from, srcNote("time left", "the expiry time in the RRSIG record over "+s.what, "worked out by dnsview from this Mac's clock",
+					"expires "+stamp(s.when), "checked "+stamp(r.now))}},
 		})
 	}
 	if len(r.weak) > 0 {
 		zs := keys(r.weak)
 		var parts []string
+		var weakSrc []engine.Source
 		for _, z := range zs {
 			parts = append(parts, fmt.Sprintf("%s uses %s", zoneLabel(z), r.weak[z]))
+			if from, ok := r.keySrc[z]; ok {
+				weakSrc = append(weakSrc, from)
+			}
 		}
 		res.Findings = append(res.Findings, engine.Finding{
 			Severity:    SevWarn,
 			Title:       "An outdated signing algorithm is in use",
 			Explanation: strings.Join(parts, "; ") + ". Algorithms based on SHA-1 are being retired and some validators already treat zones signed with them as unsigned. Move to ECDSA P-256 (13) or RSA/SHA-256 (8).",
-			Evidence:    map[string]any{"zones": r.weak},
+			Evidence:    map[string]any{"zones": r.weak, EvSources: weakSrc},
 		})
 	}
 	return finish()
@@ -295,7 +322,7 @@ func split(section []dns.RR, name string, t uint16) (set []dns.RR, sigs []*dns.R
 // verify checks an RRset against its signatures and a zone's keys. It
 // returns a row per signature for the evidence, whether one signature is
 // good, and otherwise the most telling reason none is.
-func (r *dnssecRun) verify(what string, set []dns.RR, sigs []*dns.RRSIG, zoneKeys []*dns.DNSKEY) (rows []map[string]any, ok bool, reason string) {
+func (r *dnssecRun) verify(from engine.Source, what string, set []dns.RR, sigs []*dns.RRSIG, zoneKeys []*dns.DNSKEY) (rows []map[string]any, ok bool, reason string) {
 	if len(sigs) == 0 {
 		return nil, false, "there is no signature (RRSIG) over it"
 	}
@@ -333,7 +360,7 @@ func (r *dnssecRun) verify(what string, set []dns.RR, sigs []*dns.RRSIG, zoneKey
 				// Some hosts sign on the fly with signatures a day or two
 				// long, so "soon" is also measured against the lifetime.
 				if left := exp.Sub(r.now); left < expirySoon && left < exp.Sub(inc)/4 {
-					r.soon = append(r.soon, expiring{what, exp})
+					r.soon = append(r.soon, expiring{what, exp, from})
 				}
 			}
 		}
@@ -380,6 +407,8 @@ func (r *dnssecRun) ensure(zone string, parentSide, zoneSide []nsHost, depth int
 			return r.fail(nil, "the signatures of "+bare(zone)+" lead in a circle", "The zones involved name each other as the signer of their DS records, so no chain to the root can be built.")
 		}
 		q, ok := r.ask(parentSide, zone, dns.TypeDS)
+		dsSrc := r.note("the DS record for "+zoneLabel(zone)+", held by its parent", q)
+		l.dsSrc = &dsSrc
 		if !ok {
 			r.chain = append(r.chain, l)
 			return r.fail(l, fmt.Sprintf("the DS record for %s could not be fetched", bare(zone)),
@@ -412,7 +441,7 @@ func (r *dnssecRun) ensure(zone string, parentSide, zoneSide []nsHost, depth int
 			return chainUnsigned
 		}
 		l.Parent = zoneLabel(signer)
-		rows, ok, why := r.verify(bare(zone)+" DS", dsSet, sigs, r.secure[signer])
+		rows, ok, why := r.verify(dsSrc, bare(zone)+" DS", dsSet, sigs, r.secure[signer])
 		l.Signatures = append(l.Signatures, rows...)
 		if !ok {
 			r.chain = append(r.chain, l)
@@ -427,6 +456,8 @@ func (r *dnssecRun) ensure(zone string, parentSide, zoneSide []nsHost, depth int
 	}
 
 	q, ok := r.ask(zoneSide, zone, dns.TypeDNSKEY)
+	keySrc := r.note("the keys of "+zoneLabel(zone), q)
+	r.keySrc[zone] = keySrc
 	var keySet []dns.RR
 	var keySigs []*dns.RRSIG
 	if ok {
@@ -478,7 +509,7 @@ func (r *dnssecRun) ensure(zone string, parentSide, zoneSide []nsHost, depth int
 			fmt.Sprintf("The DS record held by %s points at key %s, but %s publishes key %s. This usually means the keys were changed at the DNS host without updating the DS record at the registrar, or the other way round.",
 				l.Parent, join(dsTags), zoneLabel(zone), join(tags)))
 	}
-	rows, good, why := r.verify(bare(zone)+" DNSKEY", keySet, keySigs, matched)
+	rows, good, why := r.verify(keySrc, bare(zone)+" DNSKEY", keySet, keySigs, matched)
 	l.Signatures = append(l.Signatures, rows...)
 	if !good {
 		return r.fail(l, fmt.Sprintf("the DNSKEY set of %s is not validly signed", zoneLabel(zone)),
@@ -505,12 +536,17 @@ func (r *dnssecRun) unsigned(l *zoneLink, m *dns.Msg, zone string, parentSide, z
 	}
 	if signer != "" && signer != zone && within(zone, signer) && r.ensure(signer, parentSide, parentSide, depth+1) == chainSecure {
 		l.Parent = zoneLabel(signer)
-		l.Proof = r.noDS(m, zone, r.secure[signer])
+		from := engine.Source{}
+		if l.dsSrc != nil {
+			from = *l.dsSrc
+		}
+		l.Proof = r.noDS(from, m, zone, r.secure[signer])
 	}
 	r.chain = append(r.chain, l)
 
 	// A zone can publish keys without its parent pointing at them.
 	if q, ok := r.ask(zoneSide, zone, dns.TypeDNSKEY); ok {
+		keySrc := r.note("the keys of "+zoneLabel(zone), q)
 		if set, _ := split(q.Message().Answer, zone, dns.TypeDNSKEY); len(set) > 0 {
 			for _, rr := range set {
 				k := rr.(*dns.DNSKEY)
@@ -521,7 +557,7 @@ func (r *dnssecRun) unsigned(l *zoneLink, m *dns.Msg, zone string, parentSide, z
 				Title:    fmt.Sprintf("DNSSEC keys are published for %s, but nothing points at them", zoneLabel(zone)),
 				Explanation: fmt.Sprintf("The zone has DNSKEY records, so it is signed at the DNS host, but its parent has no DS record for it. Until the DS record is added at the registrar, resolvers treat %s as unsigned.",
 					zoneLabel(zone)),
-				Evidence: map[string]any{"keys": l.Keys},
+				Evidence: map[string]any{"keys": l.Keys, EvSources: noDSSources(l, keySrc)},
 			})
 		}
 	}
@@ -530,7 +566,7 @@ func (r *dnssecRun) unsigned(l *zoneLink, m *dns.Msg, zone string, parentSide, z
 
 // noDS reads a signed denial from the authority section: an NSEC or NSEC3
 // record that shows the zone has no DS record.
-func (r *dnssecRun) noDS(m *dns.Msg, zone string, zoneKeys []*dns.DNSKEY) string {
+func (r *dnssecRun) noDS(from engine.Source, m *dns.Msg, zone string, zoneKeys []*dns.DNSKEY) string {
 	hasDS := func(types []uint16) bool {
 		for _, t := range types {
 			if t == dns.TypeDS {
@@ -544,12 +580,12 @@ func (r *dnssecRun) noDS(m *dns.Msg, zone string, zoneKeys []*dns.DNSKEY) string
 		switch n := rr.(type) {
 		case *dns.NSEC:
 			set, sigs := split(m.Ns, owner, dns.TypeNSEC)
-			if _, ok, _ := r.verify("NSEC", set, sigs, zoneKeys); ok && owner == zone && !hasDS(n.TypeBitMap) {
+			if _, ok, _ := r.verify(from, "NSEC", set, sigs, zoneKeys); ok && owner == zone && !hasDS(n.TypeBitMap) {
 				return "a signed NSEC record shows there is no DS"
 			}
 		case *dns.NSEC3:
 			set, sigs := split(m.Ns, owner, dns.TypeNSEC3)
-			if _, ok, _ := r.verify("NSEC3", set, sigs, zoneKeys); !ok || n.Hash != 1 {
+			if _, ok, _ := r.verify(from, "NSEC3", set, sigs, zoneKeys); !ok || n.Hash != 1 {
 				continue
 			}
 			hash := nsec3Hash(zone, n.Iterations, n.Salt)
@@ -605,6 +641,7 @@ func capital(s string) string {
 // final state and, when that is secure, the end of the headline sentence.
 func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question string) (string, string) {
 	q, ok := r.ask(servers, name, qtype)
+	ansSrc := r.note("the answer to "+question, q)
 	if !ok {
 		return r.fail(nil, "the signed answer could not be fetched", fmt.Sprintf("The zone's nameservers gave no usable response for %s with DNSSEC records requested: %s.", question, whyFailed(q))), ""
 	}
@@ -639,7 +676,7 @@ func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question
 			return stop(st, "", "")
 		}
 		row.Parent = zoneLabel(signer)
-		rows, good, why := r.verify(what, set, sigs, r.secure[signer])
+		rows, good, why := r.verify(ansSrc, what, set, sigs, r.secure[signer])
 		row.Signatures = append(row.Signatures, rows...)
 		if !good {
 			return stop(chainBroken, fmt.Sprintf("%s is not validly signed by %s", what, zoneLabel(signer)),
@@ -694,7 +731,7 @@ func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question
 					Severity:    SevInfo,
 					Title:       fmt.Sprintf("%s is an alias for %s", bare(name), target),
 					Explanation: "The alias record itself validates. The name it points at has its own chain of trust; run the DNSSEC check on it to validate the final answer.",
-					Evidence:    map[string]any{"cname": target},
+					Evidence:    map[string]any{"cname": target, EvSources: []engine.Source{ansSrc}},
 				})
 			}
 		}
@@ -725,7 +762,17 @@ func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question
 		Severity:    SevInfo,
 		Title:       fmt.Sprintf("%s %s, and that answer is signed", bare(name), kind),
 		Explanation: "The zone's signed NSEC or NSEC3 records and their signatures validate. dnsview checks those signatures; it does not re-derive the full proof of which names the records cover.",
-		Evidence:    map[string]any{"rcode": q.Rcode},
+		Evidence:    map[string]any{"rcode": q.Rcode, EvSources: []engine.Source{ansSrc}},
 	})
 	return chainSecure, "the answer that there are no such records is signed."
+}
+
+// noDSSources is what the "keys published but nothing points at them"
+// finding rests on: the parent's reply about the DS record and the zone's
+// own keys.
+func noDSSources(l *zoneLink, keys engine.Source) []engine.Source {
+	if l.dsSrc != nil {
+		return []engine.Source{*l.dsSrc, keys}
+	}
+	return []engine.Source{keys}
 }

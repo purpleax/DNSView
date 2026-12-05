@@ -47,6 +47,13 @@ func TestBulkTable(t *testing.T) {
 		!strings.Contains(f.Explanation, "5 answered with records, 2 were for names that do not exist") {
 		t.Errorf("finding: %+v", f)
 	}
+	// Each lookup is a source under the finding: question, resolver, answer.
+	var from []engine.Source
+	viaJSON(t, f.Evidence["sources"], &from)
+	if len(from) != 7 || from[0].Asked != "example.test A" || from[0].Answer[0] != "example.test. 300 A 192.0.2.10" ||
+		from[4].Asked != "nope.example.test A" || from[4].Answer[0] != "NXDOMAIN" || from[0].Of == "" {
+		t.Errorf("sources: %+v", from)
+	}
 
 	// The table survives the trip through JSON that the API gives it.
 	data, _ := json.Marshal(res)

@@ -28,6 +28,7 @@ func trace(t *testing.T, e *engine.Engine, name, typ string) *engine.Result {
 	if res.Feature != "trace" || len(res.Findings) == 0 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
+	requireSourced(t, res)
 	return res
 }
 
@@ -102,6 +103,48 @@ func TestTraceWalksFromRootToAnswer(t *testing.T) {
 	// Only the nameservers on the path heard the question.
 	if n := len(h.NS2.Seen()); n != 1 {
 		t.Errorf("ns2 should only get the SOA check, saw %v", h.NS2.Seen())
+	}
+	// The outcome rests on each step of the walk: who was asked and what
+	// came back, the referrals included.
+	requireSourced(t, res)
+	src := findingSources(t, res.Findings[0])
+	if len(src) != 4 {
+		t.Fatalf("outcome sources: %+v", src)
+	}
+	if got := src[2]; got.For != "test" || got.Asked != "example.test A" || !strings.Contains(got.Of, "a.nic.test "+testdns.TLDIP+":53 (udp)") ||
+		len(got.Answer) < 2 || got.Answer[0] != "example.test. 300 NS ns1.example.test." {
+		t.Errorf("referral source: %+v", got)
+	}
+	if got := src[3]; got.For != "example.test" || len(got.Answer) != 1 || got.Answer[0] != "example.test. 300 A 192.0.2.10" {
+		t.Errorf("answer source: %+v", got)
+	}
+	// The nameserver check rests on each nameserver's own SOA reply.
+	src = findingSources(t, *finding(res, checks.SevOK, "All 2 nameservers"))
+	if len(src) != 2 || src[0].For != "ns1.example.test" || src[0].Asked != "example.test SOA" || !strings.Contains(src[0].Answer[0], " SOA ") {
+		t.Errorf("nameserver sources: %+v", src)
+	}
+}
+
+// findingSources reads the sources a finding rests on.
+func findingSources(t *testing.T, f engine.Finding) []engine.Source {
+	t.Helper()
+	src, _ := f.Evidence[checks.EvSources].([]engine.Source)
+	return src
+}
+
+// requireSourced fails when a finding does not say what it rests on.
+func requireSourced(t *testing.T, res *engine.Result) {
+	t.Helper()
+	for _, f := range res.Findings {
+		src := findingSources(t, f)
+		if len(src) == 0 {
+			t.Errorf("finding %q has no sources", f.Title)
+		}
+		for _, s := range src {
+			if s.Asked == "" || s.Of == "" || len(s.Answer) == 0 {
+				t.Errorf("finding %q has an incomplete source: %+v", f.Title, s)
+			}
+		}
 	}
 }
 

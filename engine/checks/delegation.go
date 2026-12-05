@@ -368,3 +368,73 @@ func plural(n int, one, many string) string {
 	}
 	return fmt.Sprintf("%d %s", n, many)
 }
+
+// srcHop is one step of the walk as a source. A referral and an empty
+// answer carry their records in the authority section, so that section is
+// shown when the answer section is empty.
+func srcHop(what string, q engine.Query) engine.Source {
+	if len(q.Answers) == 0 && len(q.Authority) > 0 && q.OK() {
+		s := srcSection(q, what, q.Authority)
+		if q.Rcode != "" && q.Rcode != "NOERROR" {
+			s.Answer = append([]string{q.Rcode}, s.Answer...)
+		}
+		return s
+	}
+	return srcFor(what, q)
+}
+
+// walkSources is what a walk from the root rests on: the question that
+// found the root servers, or a note that the built-in list was used, and
+// every question put to a nameserver on the way down, the ones that failed
+// included. Queries the walk did not send are left out.
+func walkSources(d *delegation, qs []engine.Query) []engine.Source {
+	var out []engine.Source
+	if d.rootQuery >= 0 && d.rootQuery < len(qs) {
+		out = append(out, srcFor("the root servers", qs[d.rootQuery]))
+	}
+	if d.hintsWhy != "" {
+		out = append(out, rootHintsSource(d))
+	}
+	zoneOf := map[int]string{}
+	for _, h := range d.hops {
+		if h.Query >= 0 {
+			zoneOf[h.Query] = zoneLabel(h.Zone)
+		}
+	}
+	for i, q := range qs {
+		if !has(q.Tags, TagHop) {
+			continue
+		}
+		what := zoneOf[i]
+		if what == "" {
+			what = "no usable response"
+		}
+		out = append(out, srcHop(what, q))
+	}
+	return out
+}
+
+// rootHintsSource says the root servers came from the list built into the
+// program, and why.
+func rootHintsSource(d *delegation) engine.Source {
+	var hosts []string
+	for _, r := range engine.RootHints {
+		hosts = append(hosts, fmt.Sprintf("%s %s %s", r.Host, r.IPv4, r.IPv6))
+	}
+	return srcNote("the root servers", ". NS", "the root hints built into dnsview ("+engine.RootHintsVersion+"), used because "+d.hintsWhy, hosts...)
+}
+
+// rowSources turns the rows checkNameservers returns into sources: each
+// nameserver's own reply to the SOA question.
+func rowSources(rows []map[string]any, qs []engine.Query) []engine.Source {
+	var out []engine.Source
+	for _, row := range rows {
+		i, ok := row["query"].(int)
+		if !ok || i < 0 || i >= len(qs) {
+			continue
+		}
+		host, _ := row["nameserver"].(string)
+		out = append(out, srcFor(host, qs[i]))
+	}
+	return out
+}

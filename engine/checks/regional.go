@@ -100,6 +100,8 @@ type RegionalPoint struct {
 	// the names its answer passed through.
 	answered bool
 	aliases  []string
+	// source is the question this point's answer came from, for findings.
+	source engine.Source
 }
 
 // RegionRow is one line of the table by region.
@@ -413,6 +415,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 				ups, err := e.Resolve(ctx, p)
 				if err != nil {
 					pt.State, pt.Error, pt.Answer = PointError, err.Error(), []string{}
+					pt.source = srcNote(p.Name, name+" "+tname, p.Name, "Not asked: "+err.Error())
 					resolvers[i] = pt
 					return
 				}
@@ -420,6 +423,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 				q.Resolver, q.Tags = p.Name, []string{TagRegional}
 				c.add(q)
 				pt.Resolver = q.Server
+				pt.source = srcFor(p.Name, q)
 				resolvers[i] = pointFromQuery(pt, q, tname)
 			}()
 		}
@@ -440,7 +444,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 				q := e.Exchange(ctx, engine.Request{Name: target.Name, Type: qtype, NoRecursion: true, Upstream: engine.Upstream{Transport: "udp", Addr: s.Addr}})
 				q.Resolver, q.Tags = authPrefix+s.Host, []string{TagRegional}
 				c.add(q)
-				auth[i] = pointFromQuery(RegionalPoint{Kind: "authoritative", Label: s.Host, Region: RegionAuthoritative}, q, tname)
+				auth[i] = pointFromQuery(RegionalPoint{Kind: "authoritative", Label: s.Host, Region: RegionAuthoritative, source: srcFor(s.Host, q)}, q, tname)
 			}()
 		}
 		aw.Wait()
@@ -450,8 +454,11 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	round := &RegionalRound{At: time.Now().UTC(), Regions: map[string]int{}, OldTTL: req.OldTTL, ProbesAsked: gpErr == nil}
 	var points []RegionalPoint
 	if gp != nil {
+		sent := rec.Sent()
 		for _, r := range gp.Results {
-			points = append(points, pointFromProbe(r, tname))
+			pt := pointFromProbe(r, tname)
+			pt.source = probeSource(pt.Label, r, sent, name+" "+tname)
+			points = append(points, pt)
 		}
 	}
 
@@ -560,10 +567,12 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	// A cache that holds "no such record" keeps it for the zone's negative
 	// TTL, which only the zone's SOA record gives.
 	var negTTL uint32
+	var negSrc []engine.Source
 	if negative && authErr == nil && len(authNS) > 0 {
 		q := e.Exchange(ctx, engine.Request{Name: zone, Type: dns.TypeSOA, NoRecursion: true, Upstream: engine.Upstream{Transport: "udp", Addr: authNS[0].Addr}})
 		q.Resolver, q.Tags = authPrefix+authNS[0].Host, []string{TagRegional}
 		c.add(q)
+		negSrc = []engine.Source{srcFor("The zone's negative TTL (the last field of its SOA record)", q)}
 		for _, r := range q.Answers {
 			if f := strings.Fields(r.Data); r.Type == "SOA" && len(f) == 7 {
 				if m, err := strconv.ParseUint(f[6], 10, 32); err == nil {
@@ -604,11 +613,37 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	}
 	res.DurationMS = time.Since(start).Milliseconds()
 
-	// Findings.
+	// Findings. Each rests on the answers of the vantage points it counts.
+	pointSources := func(pts []RegionalPoint, keep func(RegionalPoint) bool) []engine.Source {
+		out := []engine.Source{}
+		for _, p := range pts {
+			if keep == nil || keep(p) {
+				out = append(out, p.source)
+			}
+		}
+		return out
+	}
+	sent := rec.Sent()
+	gpSources := func(lines ...string) []engine.Source {
+		out := []engine.Source{}
+		for _, s := range sent {
+			out = append(out, srcSent("", s, lines...))
+		}
+		if len(out) == 0 {
+			out = append(out, srcNote("", "A Globalping measurement of "+name+" "+tname, "Globalping", lines...))
+		}
+		return out
+	}
 	answered := round.New + round.Old
+	headSources := pointSources(points, nil)
+	if fromNS {
+		headSources = append(headSources, pointSources(auth, nil)...)
+	} else {
+		headSources = append(headSources, srcNote("The expected value", "The new value to look for", "typed into dnsview", ref.text))
+	}
 	head := engine.Finding{Evidence: map[string]any{
 		"name": name, "type": tname, "expected": ref.text, "from_nameservers": fromNS, "points": points, "reference": auth, "regions": table,
-		"round": round, "requests": rec.Sent(),
+		"round": round, "requests": sent, EvSources: headSources,
 	}}
 	switch {
 	case answered == 0:
@@ -639,7 +674,8 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	switch {
 	case authErr != nil:
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "The authoritative servers could not be asked",
-			Explanation: capital(authErr.Error()) + ". Without them there is no reference to say whether the new value is published at all.", Evidence: map[string]any{}})
+			Explanation: capital(authErr.Error()) + ". Without them there is no reference to say whether the new value is published at all.", Evidence: map[string]any{
+				EvSources: []engine.Source{srcNote("", "The nameservers of "+name, "following the delegations from the root", authErr.Error())}}})
 	default:
 		var has, lacks []string
 		for _, a := range auth {
@@ -649,7 +685,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 				lacks = append(lacks, a.Label)
 			}
 		}
-		ev := map[string]any{"zone": bare(zone), "serving": has, "not_serving": lacks}
+		ev := map[string]any{"zone": bare(zone), "serving": has, "not_serving": lacks, EvSources: pointSources(auth, nil)}
 		switch {
 		case len(lacks) == 0 && fromNS:
 			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: "The new value is what the nameservers serve now",
@@ -670,7 +706,8 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
 			Title:       fmt.Sprintf("Worst case: fully propagated by %s", round.WorstCase.Local().Format("15:04 on 2 January")),
 			Explanation: fmt.Sprintf("The old answer carries a TTL of up to %s. A resolver that fetched it just before the change may keep it that long, so the last cache should let go by then. Most finish sooner.", span(int64(round.OldTTL))),
-			Evidence:    map[string]any{"old_ttl_s": round.OldTTL, "worst_case": round.WorstCase}})
+			Evidence: map[string]any{"old_ttl_s": round.OldTTL, "worst_case": round.WorstCase, EvSources: worstSources(
+				pointSources(points, func(p RegionalPoint) bool { return p.State == PointOld }), negSrc, req, round)}})
 	}
 
 	// Globalping: what went wrong, or what is left of the allowance.
@@ -681,12 +718,17 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: "Globalping's allowance is used up",
 			Explanation: fmt.Sprintf("Globalping refused this round's probes: %s The allowance refills by the hour; the next try is at %s. This round shows the public resolvers and the authoritative servers only. A Globalping token, set in the Mac app's settings, raises the limit.",
 				sentence(used.Message), used.Reset.Local().Format("15:04")),
-			Evidence: map[string]any{"retry_at": used.Reset, "message": used.Message}})
+			Evidence: map[string]any{"retry_at": used.Reset, "message": used.Message, EvSources: gpSources("Refused: "+used.Message, "Allowance refills at "+used.Reset.UTC().Format(time.RFC3339))}})
 	case gpErr != nil:
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Globalping's probes could not be used",
-			Explanation: capital(gpErr.Error()) + ". This round shows the public resolvers and the authoritative servers only.", Evidence: map[string]any{}})
+			Explanation: capital(gpErr.Error()) + ". This round shows the public resolvers and the authoritative servers only.", Evidence: map[string]any{EvSources: gpSources("Failed: " + gpErr.Error())}})
 	default:
-		ev := map[string]any{"measurement": gp.ID, "probes": len(gp.Results), "allowance": gp.Allowance}
+		lines := []string{fmt.Sprintf("Measurement %s: %s reported", gp.ID, plural(len(gp.Results), "probe", "probes"))}
+		if gp.Allowance.Known {
+			lines = append(lines, fmt.Sprintf("Allowance: %d of %d tests left this hour", gp.Allowance.Remaining, gp.Allowance.Limit))
+		}
+		ev := map[string]any{"measurement": gp.ID, "probes": len(gp.Results), "allowance": gp.Allowance,
+			EvSources: append(gpSources(lines...), pointSources(points, func(p RegionalPoint) bool { return p.Kind == "probe" })...)}
 		expl := fmt.Sprintf("%s reported, each asking the resolver of the network it sits in. This is a sample, not a census: each probe shows what one network's resolver has cached, and each round picks probes afresh.", capital(plural(len(gp.Results), "Globalping probe", "Globalping probes")))
 		if gp.Allowance.Known {
 			expl += fmt.Sprintf(" Globalping counts one test for each probe: %d of this hour's %d are left.", gp.Allowance.Remaining, gp.Allowance.Limit)
@@ -705,4 +747,48 @@ func sentence(s string) string {
 		return s
 	}
 	return s + "."
+}
+
+// probeSource is one Globalping probe's report as a source: the request
+// that fetched the measurement, the resolver the probe used and the records
+// it got back.
+func probeSource(label string, r external.GPResult, sent []external.Sent, question string) engine.Source {
+	var lines []string
+	if r.Status != "finished" {
+		lines = append(lines, "Probe status: "+r.Status)
+	}
+	for _, a := range r.Answers {
+		lines = append(lines, fmt.Sprintf("%s %d %s %s", a.Name, a.TTL, strings.ToUpper(a.Type), a.Value))
+	}
+	if len(r.Answers) == 0 && r.Status == "finished" {
+		rcode := strings.ToUpper(r.Rcode)
+		if rcode == "" {
+			rcode = "no response code"
+		}
+		lines = append(lines, "No records ("+rcode+")")
+	}
+	of := "Globalping probe"
+	if r.Resolver != "" {
+		of += ", asking its own resolver " + r.Resolver
+	}
+	if len(sent) > 0 {
+		last := sent[len(sent)-1]
+		of += "; read with " + last.Question + " at " + last.Destination
+	}
+	return engine.Source{For: label, Asked: question, Of: of, Answer: lines}
+}
+
+// worstSources says what the worst-case time was worked out from: the old
+// answers and the TTL left on each, the zone's negative TTL when an old
+// answer was "no record", and when the re-checks began.
+func worstSources(old, neg []engine.Source, req RegionalRequest, round *RegionalRound) []engine.Source {
+	out := append(append([]engine.Source{}, old...), neg...)
+	if req.OldTTL > 0 {
+		out = append(out, srcNote("Earlier rounds", "The longest TTL seen on an old answer", "earlier rounds of this run, kept by dnsview", fmt.Sprintf("%d seconds", req.OldTTL)))
+	}
+	if !req.Since.IsZero() {
+		out = append(out, srcNote("When the re-checks began", "Start of this run", "dnsview's own clock", req.Since.UTC().Format(time.RFC3339)))
+	}
+	out = append(out, srcNote("This round", "Time of this round", "dnsview's own clock", round.At.Format(time.RFC3339)))
+	return out
 }

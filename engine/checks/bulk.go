@@ -257,7 +257,8 @@ send:
 			plural(len(names), "name", "names"), resolver),
 		Explanation: fmt.Sprintf("Of the %s: %s. Questions were sent no faster than %d a second.",
 			plural(len(rows), "question", "questions"), strings.Join(parts, ", "), BulkRate),
-		Evidence: map[string]any{"rows": rows, "types": typeList, "names": len(names), "resolver": resolver, "counts": counts},
+		Evidence: map[string]any{"rows": rows, "types": typeList, "names": len(names), "resolver": resolver, "counts": counts,
+			EvSources: bulkSources(res.Queries)},
 	})
 	return res, nil
 }
@@ -352,4 +353,23 @@ func BulkCSV(res *engine.Result) []byte {
 		}
 	}
 	return writeCSV([]string{"name", "type", "status", "ttl", "data", "alias", "error"}, out)
+}
+
+// maxBulkSources bounds the sources listed under the bulk finding; the
+// table and the list of every query sent hold the rest.
+const maxBulkSources = 50
+
+// bulkSources is each lookup as a source: its question, the resolver and
+// the answer.
+func bulkSources(qs []engine.Query) []engine.Source {
+	out := []engine.Source{}
+	for i, q := range qs {
+		if i == maxBulkSources {
+			out = append(out, srcNote("", fmt.Sprintf("%d more lookups", len(qs)-i), "the table above and the list of every query sent",
+				"Left out here to keep the list short; each is shown in full in the table and under every query sent"))
+			break
+		}
+		out = append(out, src(q))
+	}
+	return out
 }

@@ -135,6 +135,7 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
 .hero .bar.estate span.s0 { background: var(--s0); } .hero .bar.estate span.s1 { background: var(--s1); } .hero .bar.estate span.s2 { background: var(--s2); } .hero .bar.estate span.s3 { background: var(--s3); }
 .hero .bar.estate span.s4 { background: var(--s4); } .hero .bar.estate span.s5 { background: var(--s5); } .hero .bar.estate span.s6 { background: var(--s6); }
 .pill.vendor { margin: 0 6px 4px 0; font-weight: 500; cursor: default; }
+.proof { margin: 8px 0; } .proof td { vertical-align: top; } .proof td .rec { overflow-wrap: anywhere; } .proof td.plain { font-family: inherit; }
 table.kv.vendors { margin: 8px 0 4px; } table.kv.vendors th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 12px 4px 0; border: 0; } table.kv.vendors td { border: 0; padding: 4px 0; }
 .estatekey { display: flex; flex-wrap: wrap; gap: 6px; }
 .estatekey .chip { background: none; border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
@@ -895,12 +896,39 @@ function renderFindings(findings, root, skip) {
     return { ...f, evidence: Object.fromEntries(Object.entries(f.evidence).filter(([k]) => !drop.includes(k))) };
   });
   if (findings.length > 1) root.append(h("p", { class: "tally" }, counts(findings)));
-  for (const f of findings) {
+  for (const f0 of findings) {
+    const sources = f0.evidence && Array.isArray(f0.evidence.sources) ? f0.evidence.sources : [];
+    const f = sources.length ? { ...f0, evidence: Object.fromEntries(Object.entries(f0.evidence).filter(([k]) => k !== "sources")) } : f0;
     root.append(h("div", { class: "finding " + f.severity },
       h("h4", {}, h("span", { class: "pill " + (SEV_CLS[f.severity] || "idle") }, SEV_LABEL[f.severity] || f.severity), f.title),
       h("p", {}, f.explanation),
-      f.evidence && Object.keys(f.evidence).length ? h("details", {}, h("summary", {}, "Evidence"), h("pre", {}, JSON.stringify(f.evidence, null, 2))) : null));
+      sourcesBox(sources),
+      f.evidence && Object.keys(f.evidence).length ? h("details", {}, h("summary", {}, "Other details"), h("pre", {}, JSON.stringify(f.evidence, null, 2))) : null));
   }
+}
+
+// sourcesBox shows what a finding rests on, the same way in every section:
+// each question, who it was put to and the answer in full. Sources with the
+// same question and answer share a row, so a record that shows several
+// things is printed once.
+function sourcesBox(sources) {
+  if (!sources.length) return null;
+  const rows = [];
+  for (const s of sources) {
+    const key = JSON.stringify([s.asked, s.of, s.answer]);
+    let row = rows.find(r => r.key === key);
+    if (!row) rows.push(row = { key, s, shows: [] });
+    if (s.for && !row.shows.includes(s.for)) row.shows.push(s.for);
+  }
+  const labelled = rows.some(r => r.shows.length);
+  const tbody = h("tbody", {}, rows.map(r => h("tr", {},
+    labelled ? h("td", { class: "plain" }, r.shows.map(t => h("span", { class: "rec" }, t))) : null,
+    h("td", {}, r.s.asked), h("td", { class: "plain" }, r.s.of),
+    h("td", {}, (r.s.answer || []).map(a => h("span", { class: "rec" }, a))))));
+  const box = h("details", { class: "proof" }, h("summary", {}, "What this is based on (" + rows.length + (rows.length === 1 ? " answer)" : " answers)")),
+    tableBox([...(labelled ? ["Shows"] : []), "Question asked", "Asked of", "Answer, in full"], tbody));
+  box.open = rows.length <= 30;
+  return box;
 }
 
 // rawToggle returns a "Show raw" button and the hidden row it opens.
@@ -2031,10 +2059,10 @@ function renderVendors() {
     for (const [role, label] of ROLES) {
       const got = ev.vendors.filter(v => v.role === role);
       tbody.append(h("tr", {}, h("th", {}, label), h("td", { class: "plain" },
-        got.length ? got.map(v => h("span", { class: "pill idle vendor", title: v.seen }, v.service)) : h("span", { class: "none" }, "None recognised"))));
+        got.length ? got.map(v => h("span", { class: "pill idle vendor", title: (v.records || []).join("\n") }, v.service)) : h("span", { class: "none" }, "None recognised"))));
     }
     root.append(h("div", { class: "hero" }, h("div", { class: "big" }, h("span", { class: "what" }, head.title)),
-      h("table", { class: "kv vendors" }, tbody), h("p", {}, "Hold the pointer over a name to see the record it was recognised from.")));
+      h("table", { class: "kv vendors" }, tbody), h("p", {}, "The question asked and the record each company was recognised from are shown in full under each finding below.")));
   }
   renderFindings(res.findings, root, ["vendors"]);
   if (res.queries.length) root.append(allQueries(res));

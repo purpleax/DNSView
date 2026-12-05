@@ -446,3 +446,67 @@ func TestEmailValidationAndFailure(t *testing.T) {
 		t.Error("a failed lookup was reported as a missing record")
 	}
 }
+
+// Every email finding says which lookups it rests on: the question, who
+// answered and the records in full.
+func TestEmailFindingsNameTheirSources(t *testing.T) {
+	_, e := mailEngine(t, "www.example.test. 300 IN A 192.0.2.10")
+	res := email(t, e, "www.example.test")
+	sources := func(f engine.Finding) []engine.Source {
+		t.Helper()
+		var out []engine.Source
+		viaJSON(t, f.Evidence["sources"], &out)
+		return out
+	}
+	show := func(in []engine.Source) string {
+		got := ""
+		for _, s := range in {
+			got += s.For + " <- " + s.Asked + ": " + strings.Join(s.Answer, " + ") + "; "
+		}
+		return got
+	}
+	for _, f := range res.Findings {
+		got := sources(f)
+		if len(got) == 0 {
+			t.Errorf("%q has no sources", f.Title)
+		}
+		for _, s := range got {
+			if s.Asked == "" || s.Of == "" || len(s.Answer) == 0 {
+				t.Errorf("%q has an incomplete source: %+v", f.Title, s)
+			}
+		}
+	}
+	if got, want := show(sources(titled(t, res, "Mail for example.test goes to"))), "<- example.test MX: example.test. 300 MX 10 mail.example.test.; "; !strings.HasSuffix(got, want) {
+		t.Errorf("MX sources: %s", got)
+	}
+	// The SPF finding lists the record and each one it includes, then the
+	// count made from them.
+	spf := show(sources(titled(t, res, "uses 8 of 10")))
+	for _, want := range []string{
+		`SPF record of example.test <- example.test TXT: example.test. 300 TXT "v=spf1 a mx include:_spf.a.test include:_spf.b.test ip4:192.0.2.0/24 -all"; `,
+		`SPF record of _spf.c.test (include:_spf.c.test) <- _spf.c.test TXT: _spf.c.test. 300 TXT "v=spf1 ip4:198.51.100.0/24 mx -all"; `,
+		"Lookup count <- ", "8, against a limit of 10",
+	} {
+		if !strings.Contains(spf, want) {
+			t.Errorf("SPF sources lack %q:\n%s", want, spf)
+		}
+	}
+	if strings.Contains(spf, "some-site-verification") {
+		t.Errorf("SPF sources hold a record that is not SPF:\n%s", spf)
+	}
+	if got := show(sources(titled(t, res, "DMARC tells receivers to reject"))); !strings.Contains(got, `_dmarc.example.test TXT: _dmarc.example.test. 300 TXT "v=DMARC1; p=reject;`) {
+		t.Errorf("DMARC sources: %s", got)
+	}
+	// An absent record is shown as what the lookup came back with.
+	if got := sources(titled(t, res, "No MTA-STS record")); len(got) != 1 || got[0].Asked != "_mta-sts.example.test TXT" || got[0].Answer[0] != "NXDOMAIN" {
+		t.Errorf("MTA-STS sources: %+v", got)
+	}
+	if got := sources(titled(t, res, "No DKIM key found")); len(got) != len(checks.CommonSelectors) || !strings.HasPrefix(got[0].For, "Selector ") {
+		t.Errorf("DKIM sources: %+v", got)
+	}
+	// The note on which domain was read rests on the built-in list and on
+	// the lookups of the name entered.
+	if got := show(sources(titled(t, res, "Showing the email records of example.test"))); !strings.Contains(got, "Registered domain <- Registered domain of www.example.test: example.test; ") || !strings.Contains(got, "<- www.example.test MX: ") {
+		t.Errorf("moved sources: %s", got)
+	}
+}

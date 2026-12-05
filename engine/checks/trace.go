@@ -48,7 +48,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 
 	if n := len(checked); n > 0 {
 		zone := bare(last.Zone)
-		ev := map[string]any{"zone": zone, "nameservers": checked}
+		ev := map[string]any{"zone": zone, "nameservers": checked, EvSources: rowSources(checked, res.Queries)}
 		switch {
 		case len(lame) == 0:
 			res.Findings = append(res.Findings, engine.Finding{
@@ -79,8 +79,10 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 	}
 
 	var skipped []map[string]any
+	var skippedSrc []engine.Source
 	for _, q := range res.Queries {
 		if has(q.Tags, TagHop) && (has(q.Tags, TagFailed) || has(q.Tags, TagLame)) {
+			skippedSrc = append(skippedSrc, srcHop(q.Resolver, q))
 			why := q.Error
 			if why == "" {
 				why = "answered " + q.Rcode + " without an answer or a referral"
@@ -93,7 +95,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s on the way gave no usable response", plural(len(skipped), "nameserver", "nameservers")),
 			Explanation: "The trace went on by asking the next nameserver of the same zone. Resolvers do the same, at the cost of a delay.",
-			Evidence:    map[string]any{"skipped": skipped},
+			Evidence:    map[string]any{"skipped": skipped, EvSources: skippedSrc},
 		})
 	}
 	if d.hintsWhy != "" {
@@ -101,7 +103,7 @@ func Trace(ctx context.Context, e *engine.Engine, req TraceRequest, emit func(en
 			Severity:    SevInfo,
 			Title:       "Started from the built-in list of root servers",
 			Explanation: "The system resolver did not say which servers serve the root, so the trace used the list built into dnsview. The result is the same; the root servers rarely change.",
-			Evidence:    map[string]any{"why": d.hintsWhy, "list": engine.RootHintsVersion},
+			Evidence:    map[string]any{"why": d.hintsWhy, "list": engine.RootHintsVersion, EvSources: hintsSources(d, res.Queries)},
 		})
 	}
 	res.DurationMS = time.Since(start).Milliseconds()
@@ -204,7 +206,7 @@ func traceOutcome(d *delegation, qs []engine.Query, question string, path []map[
 		zones = append(zones, z)
 	}
 	route := strings.Join(zones, " → ")
-	ev := map[string]any{"path": path, "zone": bare(last.Zone)}
+	ev := map[string]any{"path": path, "zone": bare(last.Zone), EvSources: walkSources(d, qs)}
 	if last.Kind == hopFailed {
 		return engine.Finding{
 			Severity: SevError,
@@ -266,4 +268,15 @@ func zoneLabel(zone string) string {
 		return "the root zone"
 	}
 	return bare(zone)
+}
+
+// hintsSources is what the "built-in root servers" finding rests on: the
+// system resolver's reply to the question about the root, when one was
+// sent, and the built-in list used in its place.
+func hintsSources(d *delegation, qs []engine.Query) []engine.Source {
+	var out []engine.Source
+	if d.rootQuery >= 0 && d.rootQuery < len(qs) {
+		out = append(out, srcFor("the root servers", qs[d.rootQuery]))
+	}
+	return append(out, rootHintsSource(d))
 }

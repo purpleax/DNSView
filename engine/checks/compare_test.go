@@ -92,6 +92,20 @@ func TestCompareFlagsBlackholeAnswer(t *testing.T) {
 	if s, _ := why["Filter"].(string); !strings.Contains(s, "0.0.0.0") {
 		t.Errorf("evidence %v", f.Evidence)
 	}
+	// The sources are the filtered resolver's own answer and the answers it
+	// is held against, each in full.
+	var from []engine.Source
+	viaJSON(t, f.Evidence["sources"], &from)
+	list := ""
+	for _, s := range from {
+		list += s.For + " <- " + s.Asked + ": " + strings.Join(s.Answer, " + ") + "; "
+	}
+	if want := "One <- example.test A: example.test. 300 A 192.0.2.10; Two <- example.test A: example.test. 300 A 192.0.2.10; Filter <- example.test A: example.test. 60 A 0.0.0.0; "; list != want {
+		t.Errorf("sources:\n got %s\nwant %s", list, want)
+	}
+	if len(from) != 3 || !strings.Contains(from[2].Of, "(udp)") || !strings.HasPrefix(from[2].Of, "Filter ") {
+		t.Errorf("who answered: %+v", from)
+	}
 	// The filtering finding explains the difference; it is not reported twice.
 	if f.Explanation == "" || len(res.Findings) != 1 {
 		t.Errorf("findings %+v", res.Findings)

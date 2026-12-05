@@ -27,6 +27,22 @@ type Finding struct {
 	Evidence    map[string]any `json:"evidence"`
 }
 
+// Source is one thing a finding rests on: a question, who it was put to and
+// the answer in full, so the finding can be checked by asking again.
+type Source struct {
+	// For says which part of the finding this shows, such as a company's
+	// name, when a finding rests on several things.
+	For string `json:"for,omitempty"`
+	// Asked is the question: a name and record type, or a request to a
+	// service.
+	Asked string `json:"asked"`
+	// Of is who answered: a resolver or server and the transport.
+	Of string `json:"of"`
+	// Answer is each record or line that came back, or what came back in
+	// their place, such as NXDOMAIN.
+	Answer []string `json:"answer"`
+}
+
 // Query is one question sent to one server and what came back.
 type Query struct {
 	// Resolver is the name of the resolver profile the query went to, when

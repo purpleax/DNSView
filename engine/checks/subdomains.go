@@ -315,7 +315,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			expl = fmt.Sprintf("The certificate search service did not give a usable answer (%s). crt.sh is a free public service and is often overloaded; nothing is wrong with %s. Try again in a few minutes.", down.Why, domain)
 		}
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: title, Explanation: expl,
-			Evidence: map[string]any{"domain": domain, "requests": rec.Sent()}})
+			Evidence: map[string]any{"domain": domain, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res, nil
 	}
@@ -378,6 +378,28 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		wild[i] = w.Name
 	}
 
+	// What the findings rest on: the one search of the logs, and the
+	// lookups of the names each finding lists.
+	about := queriesAbout(res.Queries)
+	logged := make([]string, len(rows))
+	for i, r := range rows {
+		logged[i] = r.Name
+	}
+	search := func(what string, lines ...string) []engine.Source {
+		head := fmt.Sprintf("%s naming %s under %s", plural(found.Entries, "certificate entry", "certificate entries"), plural(len(rows), "hostname", "hostnames"), domain)
+		return sentSources(what, rec.Sent(), append([]string{head}, capLines(lines, 50)...)...)
+	}
+	lookups := func(names []string, label func(string) string) []engine.Source {
+		var out []engine.Source
+		for _, n := range names {
+			for _, q := range about[strings.ToLower(n)] {
+				out = append(out, srcFor(label(n), q))
+			}
+		}
+		return out
+	}
+	plain := func(n string) string { return n }
+
 	sev := SevOK
 	if len(rows) == 0 {
 		sev = SevInfo
@@ -400,9 +422,40 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		Severity:    sev,
 		Title:       fmt.Sprintf("%s found in certificate logs for %s", capital(plural(len(rows), "name", "names")), domain),
 		Explanation: expl,
-		Evidence:    map[string]any{"rows": rows, "counts": counts, "entries": found.Entries, "wildcards": wild, "requests": rec.Sent()},
+		Evidence: map[string]any{"rows": rows, "counts": counts, "entries": found.Entries, "wildcards": wild, "requests": rec.Sent(),
+			EvSources: append(search("Names in the logs", logged...), capSources(lookups(logged, plain))...)},
 	})
 	if f, ok := estateFinding(domain, rows, req.Owner); ok {
+		// Each name placed, with the answer that placed it; then the
+		// network-owner answers, for the names placed by their network.
+		var live []string
+		placed := map[string]string{}
+		for _, r := range rows {
+			if r.State != SubResolves {
+				continue
+			}
+			live = append(live, r.Name)
+			switch {
+			case r.Service != "":
+				placed[r.Name] = fmt.Sprintf("%s: %s, by its %s", r.Name, r.Service, r.By)
+			case r.Network != "":
+				placed[r.Name] = fmt.Sprintf("%s: not recognised, network %s", r.Name, r.Network)
+			default:
+				placed[r.Name] = r.Name + ": not recognised"
+			}
+		}
+		from := capTo(lookups(live, func(n string) string { return placed[n] }), 40)
+		var owners []engine.Source
+		for _, q := range res.Queries {
+			for _, t := range q.Tags {
+				if t == TagOwner {
+					owners = append(owners, srcFor("Network owner (Team Cymru)", q))
+				}
+			}
+		}
+		from = append(from, capTo(owners, 20)...)
+		from = append(from, srcNote("", "Which service does each alias or network belong to?", "dnsview's built-in list of CDNs and hosting services", "Each name above was matched against the list by its alias, or by the network number (AS) of its first address."))
+		f.Evidence = withSources(f.Evidence, from...)
 		res.Findings = append(res.Findings, f)
 	}
 	if len(dangling) > 0 {
@@ -410,7 +463,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s to a target that does not exist", capital(plural(len(dangling), "alias points", "aliases point"))),
 			Explanation: "Each of these is a CNAME whose target no longer exists. If the target is at a hosting service where anyone can claim the name, someone else could claim it and serve content under your domain (a subdomain takeover). Remove the record, or point it somewhere that exists.",
-			Evidence:    map[string]any{"names": dangling},
+			Evidence:    map[string]any{"names": dangling, EvSources: capSources(lookups(dangling, plain))},
 		})
 	}
 	if len(gone) > 0 {
@@ -418,7 +471,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("%s no longer %s", capital(plural(len(gone), "name", "names")), map[bool]string{true: "resolves", false: "resolve"}[len(gone) == 1]),
 			Explanation: "A certificate was once issued for each of these, but the DNS now says the name does not exist. That is normal for retired services; it is listed so you can confirm each was meant to go.",
-			Evidence:    map[string]any{"names": gone},
+			Evidence:    map[string]any{"names": gone, EvSources: capSources(lookups(gone, plain))},
 		})
 	}
 	if len(wild) > 0 {
@@ -426,7 +479,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("%s in the logs", capital(plural(len(wild), "wildcard certificate name", "wildcard certificate names"))),
 			Explanation: "A wildcard certificate covers every name one level below it, so hosts served under it never appear in the logs by name. Wildcards are listed, not looked up.",
-			Evidence:    map[string]any{"names": wild},
+			Evidence:    map[string]any{"names": wild, EvSources: search("Wildcard names in the logs", wild...)},
 		})
 	}
 	if len(rows) > MaxSubdomains {
@@ -434,7 +487,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("Only the first %d names were looked up", MaxSubdomains),
 			Explanation: fmt.Sprintf("The logs hold %d names for this domain. dnsview looks up at most %d in one run, at no more than %d a second; the rest are listed without a result.", len(rows), MaxSubdomains, BulkRate),
-			Evidence:    map[string]any{"found": len(rows), "looked_up": MaxSubdomains},
+			Evidence:    map[string]any{"found": len(rows), "looked_up": MaxSubdomains, EvSources: search("Names in the logs")},
 		})
 	}
 	return res, nil

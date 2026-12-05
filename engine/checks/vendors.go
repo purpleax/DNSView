@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,8 +29,8 @@ type Vendor struct {
 	// to send mail as the domain) or "verified" (the domain proved its
 	// ownership to the service).
 	Role string `json:"role"`
-	// Seen is the record, without any secret-looking value.
-	Seen string `json:"seen"`
+	// Records are the DNS records that gave it away, as published.
+	Records []string `json:"records"`
 }
 
 type vendorRule struct {
@@ -161,18 +162,6 @@ func ruleBySuffix(rules []vendorRule, host string) string {
 	return ""
 }
 
-// txtLabel is the part of a TXT record safe to show: what comes before
-// the first "=" or ":", which names the scheme and never the token.
-func txtLabel(s string) string {
-	if i := strings.IndexAny(s, "=:"); i > 0 {
-		return s[:i]
-	}
-	if len(s) > 40 {
-		return s[:40]
-	}
-	return s
-}
-
 // spfIncludes returns the domains an SPF record hands over to.
 func spfIncludes(record string) []string {
 	var out []string
@@ -218,13 +207,26 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 	fqdn := canon(domain)
 
 	var found []Vendor
-	seen := map[string]bool{}
-	add := func(service, role, where string) {
-		if service == "" || seen[role+"\x00"+service] {
+	seen := map[string]int{}
+	// proofs holds, for each company found, the question and the answer
+	// record it was recognised from.
+	proofs := map[int][]engine.Source{}
+	add := func(service, role, record string, q engine.Query, hint, answer string) {
+		if service == "" {
 			return
 		}
-		seen[role+"\x00"+service] = true
-		found = append(found, Vendor{Service: service, Role: role, Seen: where})
+		i, ok := seen[role+"\x00"+service]
+		if !ok {
+			i = len(found)
+			seen[role+"\x00"+service] = i
+			found = append(found, Vendor{Service: service, Role: role})
+		}
+		found[i].Records = append(found[i].Records, record)
+		what := service
+		if hint != "" {
+			what += " (" + hint + ")"
+		}
+		proofs[i] = append(proofs[i], engine.Source{For: what, Asked: q.Question, Of: askedOf(q), Answer: []string{answer}})
 	}
 	failed := 0
 
@@ -233,7 +235,7 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 	for _, rec := range ns.Answers {
 		if rec.Type == "NS" {
 			nsHosts = append(nsHosts, bare(rec.Data))
-			add(dnsHostOf(rec.Data), "dns", "nameserver "+bare(rec.Data))
+			add(dnsHostOf(rec.Data), "dns", domain+" NS "+bare(rec.Data), ns, "", recordText(rec))
 		}
 	}
 	mx := r.sys(fqdn, dns.TypeMX, TagVendor)
@@ -248,10 +250,10 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 			continue // a null MX: the domain takes no mail
 		}
 		mxHosts = append(mxHosts, host)
-		add(ruleBySuffix(mailHosts, host), "mail", "mail server "+host)
+		add(ruleBySuffix(mailHosts, host), "mail", domain+" MX "+strings.TrimSuffix(rec.Data, "."), mx, "", recordText(rec))
 	}
 	tx := r.sys(fqdn, dns.TypeTXT, TagVendor)
-	var includes, unknownTXT []string
+	var includes, unknownTXT, unknownFull []string
 	if m := tx.Message(); m != nil {
 		for _, rr := range m.Answer {
 			t, ok := rr.(*dns.TXT)
@@ -259,11 +261,12 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 				continue
 			}
 			text := strings.TrimSpace(strings.Join(t.Txt, ""))
+			full := fmt.Sprintf("%s %d TXT %s", t.Hdr.Name, t.Hdr.TTL, strconv.Quote(text))
 			low := strings.ToLower(text)
 			if strings.HasPrefix(low, "v=spf1") {
 				for _, inc := range spfIncludes(text) {
 					includes = append(includes, inc)
-					add(ruleBySuffix(senders, inc), "sender", "SPF include "+inc)
+					add(ruleBySuffix(senders, inc), "sender", "include:"+inc+" in "+domain+" TXT "+strconv.Quote(text), tx, "include:"+inc, full)
 				}
 				continue
 			}
@@ -271,13 +274,14 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 			for _, v := range verifiers {
 				for _, p := range v.Marks {
 					if strings.HasPrefix(low, p) {
-						add(v.Name, "verified", "TXT record "+txtLabel(text))
+						add(v.Name, "verified", domain+" TXT "+strconv.Quote(text), tx, "", full)
 						matched = true
 					}
 				}
 			}
 			if !matched && !strings.HasPrefix(low, "v=") {
-				unknownTXT = append(unknownTXT, txtLabel(text))
+				unknownTXT = append(unknownTXT, domain+" TXT "+strconv.Quote(text))
+				unknownFull = append(unknownFull, full)
 			}
 		}
 	}
@@ -298,6 +302,20 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 		}
 		return out
 	}
+	// proof lists, for one role, the record behind each company. With no
+	// company recognised it is the whole answer the role was read from.
+	proof := func(role string, q engine.Query) []engine.Source {
+		var out []engine.Source
+		for i, v := range found {
+			if v.Role == role {
+				out = append(out, proofs[i]...)
+			}
+		}
+		if out == nil {
+			out = srcs(q)
+		}
+		return out
+	}
 	names := map[string]bool{}
 	for _, v := range found {
 		names[v.Service] = true
@@ -308,7 +326,7 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 	sort.Strings(unknownTXT)
 	ev := map[string]any{"domain": domain, "entered": entered, "vendors": found, "nameservers": nsHosts, "mail_servers": mxHosts,
 		"spf_includes": includes, "other_txt": unknownTXT}
-	head := engine.Finding{Severity: SevInfo, Evidence: ev,
+	head := engine.Finding{Severity: SevInfo, Evidence: withSources(ev, srcs(ns, mx, tx)...),
 		Title: fmt.Sprintf("%s found in the DNS records of %s", capital(plural(len(names), "company", "companies")), domain),
 		Explanation: "These are the companies the domain's public records point to. The records show a relationship exists, not how much it is used: a verification record can outlive the account it was made for. " +
 			"Companies are recognised from a list built into dnsview, so one it does not know is not named."}
@@ -324,9 +342,9 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 		return res, nil
 	}
 
-	line := func(role, title, none string, raw []string, rawWhat string) {
+	line := func(role, title, none string, raw []string, rawWhat string, q engine.Query) {
 		got := by(role)
-		f := engine.Finding{Severity: SevInfo, Evidence: map[string]any{"services": got, "records": raw}}
+		f := engine.Finding{Severity: SevInfo, Evidence: map[string]any{EvSources: proof(role, q), "records": raw}}
 		switch {
 		case len(got) > 0:
 			f.Severity = SevOK
@@ -339,28 +357,25 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 			f.Title = title + ": " + none
 			f.Explanation = fmt.Sprintf("%s has no %s.", domain, rawWhat)
 		}
-		if got == nil {
-			f.Evidence["services"] = []string{}
-		}
 		if raw == nil {
 			f.Evidence["records"] = []string{}
 		}
 		res.Findings = append(res.Findings, f)
 	}
-	line("dns", "DNS hosting", "none found", nsHosts, "nameserver")
-	line("mail", "Receives mail", "nothing does", mxHosts, "mail server")
-	line("sender", "May send mail as the domain", "nobody else", includes, "SPF include")
+	line("dns", "DNS hosting", "none found", nsHosts, "nameserver", ns)
+	line("mail", "Receives mail", "nothing does", mxHosts, "mail server", mx)
+	line("sender", "May send mail as the domain", "nobody else", includes, "SPF include", tx)
 	if got := by("verified"); len(got) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevOK,
 			Title:       "Ownership proved to: " + strings.Join(got, ", "),
-			Explanation: "Each of these services asked for a TXT record to prove the domain's owner controls it, which is done when signing up or linking an account.",
-			Evidence:    map[string]any{"services": got}})
+			Explanation: "Each of these services asks for a TXT record to prove the domain's owner controls it, which is done when signing up or linking an account. The evidence shows the record published for each; a lookup of the domain's TXT records will show the same.",
+			Evidence:    map[string]any{EvSources: proof("verified", tx)}})
 	}
 	if len(unknownTXT) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
 			Title:       fmt.Sprintf("%s dnsview does not recognise", capital(plural(len(unknownTXT), "other TXT record", "other TXT records"))),
-			Explanation: "These may belong to services not on dnsview's list. Only the start of each record is shown, never its value.",
-			Evidence:    map[string]any{"records": unknownTXT}})
+			Explanation: "These may belong to services not on dnsview's list. They are shown as published.",
+			Evidence:    map[string]any{"records": unknownTXT, EvSources: []engine.Source{{Asked: tx.Question, Of: askedOf(tx), Answer: unknownFull}}}})
 	}
 	return res, nil
 }

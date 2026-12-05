@@ -31,6 +31,7 @@ func dnssec(t *testing.T, e *engine.Engine, name, typ string) *engine.Result {
 	if res.Feature != "dnssec" || len(res.Findings) == 0 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
+	requireSourced(t, res)
 	return res
 }
 
@@ -87,6 +88,21 @@ func TestDNSSECValidChain(t *testing.T) {
 		if f.Severity == checks.SevWarn || f.Severity == checks.SevError {
 			t.Errorf("unexpected problem: %+v", f)
 		}
+	}
+	// The headline rests on the built-in trust anchors and on every DS,
+	// DNSKEY and answer response that was validated, signatures included.
+	requireSourced(t, res)
+	src := findingSources(t, res.Findings[0])
+	var asked []string
+	for _, s := range src {
+		asked = append(asked, s.Asked)
+	}
+	if got := strings.Join(asked, ", "); got != ". DS, . DNSKEY, test DS, test DNSKEY, example.test DS, example.test DNSKEY, example.test A" {
+		t.Errorf("sources asked: %s", got)
+	}
+	if !strings.Contains(src[0].Of, "built into dnsview") || !strings.Contains(strings.Join(src[4].Answer, "\n"), " RRSIG DS ") ||
+		!strings.Contains(strings.Join(src[6].Answer, "\n"), "example.test. 300 A 192.0.2.10") {
+		t.Errorf("sources: %+v", src)
 	}
 	// The DNSSEC questions asked for signatures.
 	for _, q := range tagged(res, checks.TagDNSSEC) {

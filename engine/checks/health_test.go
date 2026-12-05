@@ -19,6 +19,7 @@ func health(t *testing.T, e *engine.Engine, name string) *engine.Result {
 	if res.Feature != "health" || len(res.Findings) == 0 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
+	requireSourced(t, res)
 	return res
 }
 
@@ -86,6 +87,14 @@ func TestHealthFlagsDanglingCNAME(t *testing.T) {
 	}
 	if !strings.Contains(f.Explanation, "takeover") || f.Evidence["cname"] != "old-site.hosting.test" {
 		t.Errorf("finding: %+v", f)
+	}
+	// The finding shows the alias as the zone's nameserver gave it, and
+	// the system resolver saying its target does not exist.
+	requireSourced(t, res)
+	src := findingSources(t, *f)
+	if len(src) != 2 || src[0].Asked != "www.example.test CNAME" || src[0].Answer[0] != "www.example.test. 300 CNAME old-site.hosting.test." ||
+		src[1].For != "old-site.hosting.test" || !strings.HasPrefix(src[1].Of, "System resolver") || src[1].Answer[0] != "NXDOMAIN" {
+		t.Errorf("sources: %+v", src)
 	}
 	// So is the name entered.
 	res = health(t, e, "shop.example.test")

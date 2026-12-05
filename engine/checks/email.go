@@ -112,8 +112,14 @@ func Email(ctx context.Context, e *engine.Engine, req EmailRequest, emit func(en
 	// was read, and whether the name entered has mail records of its own.
 	var moved *engine.Finding
 	if org := registeredDomain(domain); org != "" && org != domain {
-		own, known := m.ownMail(domain)
+		own, known, asked := m.ownMail(domain)
 		ev := map[string]any{"entered": bare(domain), "registered_domain": bare(org), "own_records": own, "exact": req.Exact}
+		// The registered domain comes from a list, not a lookup; whether the
+		// name entered has mail records of its own was asked.
+		ev = withSources(ev, srcNote("Registered domain", "Registered domain of "+bare(domain), "Public suffix list built into dnsview (no lookup)", bare(org)))
+		for _, q := range asked {
+			ev = withSources(ev, srcFor("Own mail records of "+bare(domain), q))
+		}
 		switch {
 		case req.Exact:
 			ev["checked"] = bare(domain)
@@ -180,12 +186,14 @@ func registeredDomain(name string) string {
 
 // ownMail says which mail records a name has of its own: "MX record", "SPF
 // record" or both. ok is false when the lookups failed, so nothing is known.
-func (m *emailRun) ownMail(domain string) (own []string, ok bool) {
+// asked holds the lookups made, for the finding's sources.
+func (m *emailRun) ownMail(domain string) (own []string, ok bool, asked []engine.Query) {
 	q := m.e.ExchangeFirst(m.ctx, engine.Request{Name: domain, Type: dns.TypeMX}, m.system)
 	q.Resolver, q.Tags = "System resolver", []string{TagMX}
 	m.c.add(q)
+	asked = append(asked, q)
 	if !q.OK() || (q.Rcode != "NOERROR" && q.Rcode != "NXDOMAIN") {
-		return nil, false
+		return nil, false, asked
 	}
 	for _, r := range q.Answers {
 		if r.Type == "MX" {
@@ -194,13 +202,14 @@ func (m *emailRun) ownMail(domain string) (own []string, ok bool) {
 		}
 	}
 	spf, sq := m.spfRecords(domain)
+	asked = append(asked, sq)
 	if !sq.OK() {
-		return nil, false
+		return nil, false, asked
 	}
 	if len(spf) > 0 {
 		own = append(own, "SPF record")
 	}
-	return own, true
+	return own, true, asked
 }
 
 // ValidateEmail checks a request without sending anything.
@@ -285,12 +294,45 @@ func tags(record string) map[string]string {
 	return out
 }
 
+// mailTXT is a TXT lookup as a source, keeping only the records that start
+// with a version tag such as "v=spf1". When none does, the whole answer is
+// shown, since that is what proves the record is absent.
+func mailTXT(what string, q engine.Query, tag string) engine.Source {
+	keep := func(r engine.Record) bool {
+		if r.Type != "TXT" {
+			return false
+		}
+		data := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(r.Data, `"`, "")))
+		return strings.HasPrefix(data, strings.ToLower(tag))
+	}
+	for _, r := range q.Answers {
+		if keep(r) {
+			return srcIf(q, what, keep)
+		}
+	}
+	return srcFor(what, q)
+}
+
+// spfTrail carries the SPF lookups made so far while a record is walked:
+// chain is the records that lead to the term being read, and all is every
+// lookup of the walk.
+type spfTrail struct {
+	chain []engine.Source
+	all   *[]engine.Source
+}
+
+// with returns the trail one record deeper.
+func (t spfTrail) with(s engine.Source) spfTrail {
+	*t.all = append(*t.all, s)
+	return spfTrail{chain: append(append([]engine.Source{}, t.chain...), s), all: t.all}
+}
+
 func lookupFailed(what string, q engine.Query) engine.Finding {
 	return engine.Finding{
 		Severity:    SevWarn,
 		Title:       "Could not look up the " + what,
 		Explanation: "The system resolver gave no usable response, so this part was not checked: " + q.Error + ".",
-		Evidence:    map[string]any{"question": q.Question, "error": q.Error},
+		Evidence:    map[string]any{"question": q.Question, "error": q.Error, EvSources: srcs(q)},
 	}
 }
 
@@ -332,15 +374,15 @@ func (m *emailRun) mx(domain string) []engine.Finding {
 	case null && len(hosts) == 0:
 		return []engine.Finding{{Severity: SevInfo, Title: bare(domain) + " says it accepts no mail",
 			Explanation: "It publishes a null MX record (a single dot), which tells senders not to try. SPF and DMARC still matter, to stop others sending mail in its name.",
-			Evidence:    map[string]any{"mx": []string{"0 ."}}}}
+			Evidence:    map[string]any{"mx": []string{"0 ."}, EvSources: srcs(q)}}}
 	case len(hosts) == 0:
 		return []engine.Finding{{Severity: SevInfo, Title: bare(domain) + " has no MX records",
 			Explanation: "Nothing says where mail for this domain goes, so it does not receive mail in the normal way. If it sends none either, an SPF record of \"v=spf1 -all\" and a DMARC policy of reject stop others using its name.",
-			Evidence:    map[string]any{"rcode": q.Rcode}}}
+			Evidence:    map[string]any{"rcode": q.Rcode, EvSources: srcs(q)}}}
 	}
 	return []engine.Finding{{Severity: SevOK, Title: fmt.Sprintf("Mail for %s goes to %s", bare(domain), plural(len(hosts), "server", "servers")),
 		Explanation: "MX records, lowest number first: " + strings.Join(hosts, ", ") + ".",
-		Evidence:    map[string]any{"mx": hosts}}}
+		Evidence:    map[string]any{"mx": hosts, EvSources: srcs(q)}}}
 }
 
 // spfRecords fetches the SPF records at a domain.
@@ -360,7 +402,7 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 			Severity:    SevWarn,
 			Title:       bare(domain) + " has no SPF record",
 			Explanation: "SPF lists the servers allowed to send mail for a domain. Without it, receivers cannot tell real mail from forged mail by sender address, and some treat the domain's mail as suspect.",
-			Evidence:    map[string]any{"name": bare(domain)},
+			Evidence:    map[string]any{"name": bare(domain), EvSources: srcs(q)},
 		}}
 	case 1:
 	default:
@@ -368,12 +410,19 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 			Severity:    SevError,
 			Title:       fmt.Sprintf("%s has %d SPF records", bare(domain), len(recs)),
 			Explanation: "A domain may have only one. With more than one, receivers give up with a permanent error and SPF fails for all of the domain's mail. Merge them into a single record.",
-			Evidence:    map[string]any{"records": recs},
+			Evidence:    map[string]any{"records": recs, EvSources: []engine.Source{mailTXT("", q, "v=spf1")}},
 		}}
 	}
 	record := recs[0]
-	nodes, total, problems, policy := m.walkSPF(record, domain, []string{bare(domain)})
+	var asked []engine.Source
+	trail := spfTrail{all: &asked}.with(mailTXT("SPF record of "+bare(domain), q, "v=spf1"))
+	nodes, total, problems, policy := m.walkSPF(record, domain, []string{bare(domain)}, trail)
 	ev := map[string]any{"record": record, "lookups": total, "limit": SPFLookupLimit, "tree": nodes, "tree_text": spfText(nodes, "")}
+	// The head finding rests on every record that was followed, and on a
+	// count dnsview makes from them.
+	ev = withSources(ev, asked...)
+	ev = withSources(ev, srcNote("Lookup count", "Terms that cost a DNS lookup: include, a, mx, exists, ptr and redirect", "Counted by dnsview in the records above (no lookup)",
+		fmt.Sprintf("%d, against a limit of %d", total, SPFLookupLimit)))
 
 	var out []engine.Finding
 	switch {
@@ -405,12 +454,12 @@ func (m *emailRun) spf(domain string) []engine.Finding {
 // walkSPF parses one SPF record and follows its includes and redirect. It
 // returns the terms, the worst-case lookup count, findings for anything
 // that breaks or weakens the record, and a sentence on its final policy.
-func (m *emailRun) walkSPF(record, domain string, path []string) (nodes []*SPFNode, total int, problems []engine.Finding, policy string) {
+func (m *emailRun) walkSPF(record, domain string, path []string, trail spfTrail) (nodes []*SPFNode, total int, problems []engine.Finding, policy string) {
 	top := len(path) == 1
 	problem := func(n *SPFNode, sev, title, why string) {
 		n.Problem = why
 		problems = append(problems, engine.Finding{Severity: sev, Title: title, Explanation: why,
-			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1]}})
+			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1], EvSources: append([]engine.Source{}, trail.chain...)}})
 	}
 	seenAll := false
 	var redirect *SPFNode
@@ -493,7 +542,7 @@ func (m *emailRun) walkSPF(record, domain string, path []string) (nodes []*SPFNo
 			n.Lookups = 1
 			n.Domain = strings.ToLower(strings.TrimSuffix(arg, "."))
 			n.Meaning = "also allow whatever the SPF record of " + n.Domain + " allows"
-			m.follow(n, path, &problems)
+			m.follow(n, path, &problems, trail)
 		default:
 			problem(n, SevError, fmt.Sprintf("SPF has a term receivers do not understand: %s", term), fmt.Sprintf("%q is not an SPF mechanism. Receivers stop with a permanent error at an unknown term, so SPF fails for all mail. Check it for a typing mistake.", term))
 			n.Meaning = "not a valid SPF term"
@@ -507,7 +556,7 @@ func (m *emailRun) walkSPF(record, domain string, path []string) (nodes []*SPFNo
 			redirect.Meaning += " (ignored, because the record has \"all\")"
 		} else {
 			redirect.Lookups = 1
-			m.follow(redirect, path, &problems)
+			m.follow(redirect, path, &problems, trail)
 			redirect.Total += redirect.Lookups
 			total += redirect.Total
 			policy = "It hands over to the record of " + redirect.Domain + "."
@@ -519,7 +568,7 @@ func (m *emailRun) walkSPF(record, domain string, path []string) (nodes []*SPFNo
 				Severity:    SevWarn,
 				Title:       "SPF does not end in \"all\"",
 				Explanation: "Without -all or ~all at the end, mail from servers the record does not list gets a neutral result, as if there were no SPF record for them. Add ~all, or -all once you are sure every sending service is listed.",
-				Evidence:    map[string]any{"record": record},
+				Evidence:    map[string]any{"record": record, EvSources: append([]engine.Source{}, trail.chain...)},
 			})
 		}
 	}
@@ -535,11 +584,15 @@ func orSelf(arg, domain string) string {
 
 // follow fetches the record an include or redirect points at and hangs its
 // terms under the node.
-func (m *emailRun) follow(n *SPFNode, path []string, problems *[]engine.Finding) {
+func (m *emailRun) follow(n *SPFNode, path []string, problems *[]engine.Finding, trail spfTrail) {
+	// A failure rests on the records that led to the term, and on the
+	// lookup of the name it points at when one was made.
+	var looked []engine.Source
 	fail := func(title, why string) {
 		n.Problem = why
 		*problems = append(*problems, engine.Finding{Severity: SevError, Title: title, Explanation: why,
-			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1], "path": append(append([]string{}, path...), n.Domain)}})
+			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1], "path": append(append([]string{}, path...), n.Domain),
+				EvSources: append(append([]engine.Source{}, trail.chain...), looked...)}})
 	}
 	switch {
 	case n.Domain == "":
@@ -569,18 +622,25 @@ func (m *emailRun) follow(n *SPFNode, path []string, problems *[]engine.Finding)
 		return
 	}
 	recs, q := m.spfRecords(canon(n.Domain))
+	here := mailTXT("SPF record of "+n.Domain+" ("+n.Term+")", q, "v=spf1")
+	looked = []engine.Source{here}
 	switch {
 	case !q.OK():
 		n.Problem = "could not be looked up: " + q.Error
-		*problems = append(*problems, lookupFailed("SPF record of "+n.Domain, q))
+		*trail.all = append(*trail.all, here)
+		f := lookupFailed("SPF record of "+n.Domain, q)
+		f.Evidence[EvSources] = append(append([]engine.Source{}, trail.chain...), here)
+		*problems = append(*problems, f)
 	case len(recs) == 0:
+		*trail.all = append(*trail.all, here)
 		fail(fmt.Sprintf("SPF %s %s, which has no SPF record", map[string]string{"include": "includes", "redirect": "redirects to"}[n.Kind], n.Domain),
 			fmt.Sprintf("%s publishes no SPF record (the lookup answered %s). An include or redirect that leads nowhere is a permanent error, so SPF fails for all mail. Remove it, or correct the name.", n.Domain, q.Rcode))
 	case len(recs) > 1:
+		*trail.all = append(*trail.all, here)
 		fail(fmt.Sprintf("%s has %d SPF records", n.Domain, len(recs)), "An included domain with more than one SPF record is a permanent error for every record that includes it.")
 	default:
 		n.Record = recs[0]
-		kids, total, probs, _ := m.walkSPF(recs[0], canon(n.Domain), append(append([]string{}, path...), n.Domain))
+		kids, total, probs, _ := m.walkSPF(recs[0], canon(n.Domain), append(append([]string{}, path...), n.Domain), trail.with(here))
 		n.Children, n.Total = kids, total
 		*problems = append(*problems, probs...)
 	}
@@ -634,9 +694,12 @@ func (m *emailRun) dkim(domain string, selectors []string, typed bool) []engine.
 	var out []engine.Finding
 	var found, missing []string
 	rows := []map[string]any{}
+	var tried []engine.Source
 	for i, s := range selectors {
 		r := results[i]
 		row := map[string]any{"selector": s, "name": s + "._domainkey." + bare(domain)}
+		one := []engine.Source{srcFor("Selector "+s, r.q)}
+		tried = append(tried, one...)
 		switch {
 		case !r.q.OK():
 			row["status"], row["why"] = "failed", r.q.Error
@@ -653,28 +716,30 @@ func (m *emailRun) dkim(domain string, selectors []string, typed bool) []engine.
 				row["key"] = "revoked"
 				out = append(out, engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("The DKIM key for selector %s is revoked", s),
 					Explanation: "The record exists with an empty key (p=), which tells receivers that signatures made with this selector are no longer valid. That is the right way to retire a key; it is a problem only if mail is still being signed with it.",
-					Evidence:    map[string]any{"selector": s, "record": r.records[0]}})
+					Evidence:    map[string]any{"selector": s, "record": r.records[0], EvSources: one}})
 			case err != nil:
 				row["key"] = "unreadable"
 				out = append(out, engine.Finding{Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s cannot be read", s),
 					Explanation: "The p= value is not a valid public key, so receivers cannot check signatures made with this selector and DKIM fails. It is usually a copy-and-paste error: a missing piece, or quote marks inside the value.",
-					Evidence:    map[string]any{"selector": s, "record": r.records[0], "error": err.Error()}})
+					Evidence:    map[string]any{"selector": s, "record": r.records[0], "error": err.Error(), EvSources: one}})
 			default:
 				row["key"] = fmt.Sprintf("%s %d bits", kind, bits)
 				if kind == "RSA" && bits < 1024 {
 					out = append(out, engine.Finding{Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s is too short (%d bits)", s, bits),
 						Explanation: "RSA keys under 1024 bits can be broken and large receivers ignore signatures made with them. Publish a 2048-bit key.",
-						Evidence:    map[string]any{"selector": s, "bits": bits}})
+						Evidence: map[string]any{"selector": s, "bits": bits, EvSources: append(append([]engine.Source{}, one...),
+							srcNote("Key size", "Size of the public key in p=", "Decoded by dnsview from the record above (no lookup)", fmt.Sprintf("%s, %d bits", kind, bits)))}})
 				} else if kind == "RSA" && bits < 2048 {
 					out = append(out, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("The DKIM key for selector %s is %d bits", s, bits),
 						Explanation: "It still works, but 2048 bits is now the recommended size for RSA keys.",
-						Evidence:    map[string]any{"selector": s, "bits": bits}})
+						Evidence: map[string]any{"selector": s, "bits": bits, EvSources: append(append([]engine.Source{}, one...),
+							srcNote("Key size", "Size of the public key in p=", "Decoded by dnsview from the record above (no lookup)", fmt.Sprintf("%s, %d bits", kind, bits)))}})
 				}
 			}
 		}
 		rows = append(rows, row)
 	}
-	ev := map[string]any{"selectors": rows, "tried": selectors}
+	ev := map[string]any{"selectors": rows, "tried": selectors, EvSources: tried}
 	var head engine.Finding
 	switch {
 	case len(found) > 0:
@@ -732,12 +797,18 @@ func dkimKey(t map[string]string) (kind string, bits int, err error) {
 func (m *emailRun) dmarc(domain string) ([]engine.Finding, string) {
 	labels := strings.Split(strings.TrimSuffix(domain, "."), ".")
 	var tried []string
+	// asked is every lookup made on the way to the record, or to finding
+	// there is none.
+	var asked []engine.Source
 	for i := 0; i < len(labels)-1 && i < 5; i++ {
 		at := strings.Join(labels[i:], ".")
 		tried = append(tried, "_dmarc."+at)
 		all, q := m.txt("_dmarc."+at+".", TagDMARC)
+		asked = append(asked, mailTXT("", q, "v=DMARC1"))
 		if !q.OK() {
-			return []engine.Finding{lookupFailed("DMARC record", q)}, ""
+			f := lookupFailed("DMARC record", q)
+			f.Evidence[EvSources] = asked
+			return []engine.Finding{f}, ""
 		}
 		recs := withPrefix(all, "v=DMARC1")
 		if len(recs) == 0 {
@@ -746,21 +817,21 @@ func (m *emailRun) dmarc(domain string) ([]engine.Finding, string) {
 		if len(recs) > 1 {
 			return []engine.Finding{{Severity: SevError, Title: fmt.Sprintf("%s has %d DMARC records", at, len(recs)),
 				Explanation: "A domain may have only one. With more than one, receivers ignore them all and apply no DMARC policy.",
-				Evidence:    map[string]any{"records": recs}}}, ""
+				Evidence:    map[string]any{"records": recs, EvSources: asked}}}, ""
 		}
-		return dmarcFindings(recs[0], bare(domain), at, i > 0)
+		return dmarcFindings(recs[0], bare(domain), at, i > 0, asked)
 	}
 	return []engine.Finding{{
 		Severity:    SevWarn,
 		Title:       bare(domain) + " has no DMARC record",
 		Explanation: "DMARC tells receivers what to do with mail that fails SPF and DKIM, and where to send reports. Without it, forged mail using this domain is judged by each receiver's own rules, and the large mailbox providers now expect bulk senders to have one. Start with \"v=DMARC1; p=none; rua=mailto:…\" to collect reports.",
-		Evidence:    map[string]any{"looked_at": tried},
+		Evidence:    map[string]any{"looked_at": tried, EvSources: asked},
 	}}, ""
 }
 
-func dmarcFindings(record, domain, at string, inherited bool) ([]engine.Finding, string) {
+func dmarcFindings(record, domain, at string, inherited bool, asked []engine.Source) ([]engine.Finding, string) {
 	t := tags(record)
-	ev := map[string]any{"record": record, "found_at": "_dmarc." + at, "tags": t}
+	ev := map[string]any{"record": record, "found_at": "_dmarc." + at, "tags": t, EvSources: asked}
 	policy := strings.ToLower(t["p"])
 	if inherited && t["sp"] != "" {
 		policy = strings.ToLower(t["sp"])
@@ -804,7 +875,7 @@ func dmarcFindings(record, domain, at string, inherited bool) ([]engine.Finding,
 	if t["rua"] == "" {
 		out = append(out, engine.Finding{Severity: SevInfo, Title: "DMARC has no address for reports",
 			Explanation: "Without rua=, receivers send no summary reports, so there is no way to see who is sending mail as this domain or whether real mail is failing.",
-			Evidence:    map[string]any{"record": record}})
+			Evidence:    map[string]any{"record": record, EvSources: asked[len(asked)-1:]}})
 	}
 	return out, policy
 }
@@ -818,11 +889,11 @@ func (m *emailRun) mtaSTS(domain string) []engine.Finding {
 	if len(recs) == 0 {
 		return []engine.Finding{{Severity: SevInfo, Title: "No MTA-STS record",
 			Explanation: "MTA-STS lets a domain require that mail sent to it travels over verified TLS. It is optional; without it, delivery falls back to unencrypted when TLS cannot be set up.",
-			Evidence:    map[string]any{"name": "_mta-sts." + bare(domain)}}}
+			Evidence:    map[string]any{"name": "_mta-sts." + bare(domain), EvSources: srcs(q)}}}
 	}
 	return []engine.Finding{{Severity: SevOK, Title: "MTA-STS record is present",
 		Explanation: fmt.Sprintf("The record announces a policy with id %q. dnsview checks the DNS record only; the policy file itself, served over HTTPS at mta-sts.%s, is not fetched.", tags(recs[0])["id"], bare(domain)),
-		Evidence:    map[string]any{"record": recs[0]}}}
+		Evidence:    map[string]any{"record": recs[0], EvSources: []engine.Source{mailTXT("", q, "v=STSv1")}}}}
 }
 
 func (m *emailRun) bimi(domain, dmarcPolicy string) []engine.Finding {
@@ -834,13 +905,18 @@ func (m *emailRun) bimi(domain, dmarcPolicy string) []engine.Finding {
 	if len(recs) == 0 {
 		return []engine.Finding{{Severity: SevInfo, Title: "No BIMI record",
 			Explanation: "BIMI lets mail apps show a brand logo beside messages that pass DMARC. It is optional.",
-			Evidence:    map[string]any{"name": "default._bimi." + bare(domain)}}}
+			Evidence:    map[string]any{"name": "default._bimi." + bare(domain), EvSources: srcs(q)}}}
 	}
 	t := tags(recs[0])
 	f := engine.Finding{Severity: SevOK, Title: "BIMI record is present",
 		Explanation: "The record names a logo for mail apps to show. dnsview checks the DNS record only; the logo and its certificate are not fetched.",
-		Evidence:    map[string]any{"record": recs[0], "logo": t["l"], "certificate": t["a"]}}
+		Evidence:    map[string]any{"record": recs[0], "logo": t["l"], "certificate": t["a"], EvSources: []engine.Source{mailTXT("", q, "v=BIMI1")}}}
 	if dmarcPolicy != "quarantine" && dmarcPolicy != "reject" {
+		in := dmarcPolicy
+		if in == "" {
+			in = "none in force"
+		}
+		f.Evidence = withSources(f.Evidence, srcNote("DMARC policy", "DMARC policy of "+bare(domain), "The DMARC finding of this run (its lookups are listed there)", in))
 		f.Severity = SevWarn
 		f.Title = "BIMI record is present, but DMARC is not enforcing"
 		f.Explanation = "Mail apps only show a BIMI logo for domains whose DMARC policy is quarantine or reject, so this record has no effect yet."

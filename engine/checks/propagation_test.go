@@ -101,6 +101,18 @@ func TestPropagationFlagsDifferentSerials(t *testing.T) {
 	if len(serials) != 2 || serials["2026120302"][0] != "ns2.example.test" {
 		t.Errorf("evidence: %v", serials)
 	}
+	// The sources are each nameserver's own SOA record, as it answered.
+	var from []engine.Source
+	viaJSON(t, f.Evidence["sources"], &from)
+	if len(from) != 2 || from[0].For != "ns1.example.test" || from[0].Asked != "example.test SOA" || !strings.Contains(from[0].Answer[0], " SOA ") ||
+		!strings.Contains(from[0].Answer[0], "2026120401") || !strings.Contains(from[1].Answer[0], "2026120302") || !strings.Contains(from[1].Of, "ns2.example.test") {
+		t.Errorf("sources: %+v", from)
+	}
+	// The first finding says where the list of nameservers came from.
+	viaJSON(t, res.Findings[0].Evidence["sources"], &from)
+	if len(from) != 3 || !strings.Contains(from[0].For, "delegation of example.test") || !strings.Contains(strings.Join(from[0].Answer, "\n"), " NS ns1.example.test.") {
+		t.Errorf("zone sources: %+v", from)
+	}
 	if rows := servers(t, res); rows["ns1.example.test"]["serial"] != "2026120401" || rows["ns2.example.test"]["serial"] != "2026120302" {
 		t.Errorf("rows: %v", rows)
 	}

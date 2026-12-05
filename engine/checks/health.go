@@ -37,6 +37,8 @@ type healthRun struct {
 	zone    string
 	mu      sync.Mutex
 	cache   map[string]targetState
+	tcp     map[string]engine.Query // each nameserver's reply over TCP
+	parent  []engine.Source         // the parent zone's delegation
 }
 
 // targetState is what the system resolver says about a hostname.
@@ -45,6 +47,7 @@ type targetState struct {
 	cname string // set when the name is an alias
 	addrs []string
 	why   string
+	qs    []engine.Query // the questions the state was read from
 }
 
 // Health checks the zone a name belongs to: its nameservers, its SOA
@@ -73,13 +76,20 @@ func Health(ctx context.Context, e *engine.Engine, req HealthRequest, emit func(
 			Title:    fmt.Sprintf("Could not find the nameservers for %s", bare(target.Name)),
 			Explanation: fmt.Sprintf("Following the delegations from the root stopped at %s: %s. Run a trace for the full path.",
 				zoneLabel(last.Zone), last.Why),
-			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why},
+			Evidence: map[string]any{"zone": bare(last.Zone), "why": last.Why, EvSources: walkSources(d, c.qs)},
 		})
 		return finish()
 	}
 	zone := last.Zone
 	h := &healthRun{ctx: ctx, e: e, c: c, zone: zone, cache: map[string]targetState{}}
 	h.system, _ = e.Resolve(ctx, engine.Profile{Name: "System", Kind: engine.KindSystem})
+	// The delegation is the referral the parent zone's server gave: the
+	// last-but-one step of the walk.
+	if n := len(d.hops); n >= 2 && d.hops[n-2].Query >= 0 {
+		h.parent = []engine.Source{srcHop("the parent zone, "+zoneLabel(d.hops[n-2].Zone), c.qs[d.hops[n-2].Query])}
+	} else {
+		h.parent = walkSources(d, c.qs)
+	}
 
 	servers := last.Servers
 	if len(servers) > maxNameservers {
@@ -108,7 +118,14 @@ func Health(ctx context.Context, e *engine.Engine, req HealthRequest, emit func(
 		return finish()
 	}
 	if soa != nil {
-		add(soaFinding(*soa, zone))
+		f := soaFinding(*soa, zone)
+		for _, r := range reports {
+			if r.problem == "" {
+				f.Evidence = withSources(f.Evidence, srcFor(r.host, r.soa))
+				break
+			}
+		}
+		add(f)
 	}
 
 	// The remaining checks are independent, so they run at once and report
@@ -156,6 +173,12 @@ func (h *healthRun) tcpCheck(reports []nsReport) map[string]string {
 				out[i] = q.Error
 			}
 			h.c.add(q)
+			h.mu.Lock()
+			if h.tcp == nil {
+				h.tcp = map[string]engine.Query{}
+			}
+			h.tcp[r.host] = q
+			h.mu.Unlock()
 		}()
 	}
 	wg.Wait()
@@ -210,6 +233,31 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 		providers = []string{}
 	}
 	ev["dns_providers"], ev["dns_unrecognised"] = providers, unknown
+	// with returns the shared evidence with one finding's own sources.
+	with := func(base map[string]any, s []engine.Source) map[string]any {
+		out := map[string]any{EvSources: s}
+		for k, v := range base {
+			out[k] = v
+		}
+		return out
+	}
+	var udpAll, udpBad, udpOK, tcpAll, tcpBad, nsLists []engine.Source
+	for _, r := range reports {
+		one := srcFor(r.host, r.soa)
+		udpAll = append(udpAll, one)
+		if r.problem != "" {
+			udpBad = append(udpBad, one)
+		} else {
+			udpOK = append(udpOK, one)
+			nsLists = append(nsLists, srcFor(r.host, r.ns))
+		}
+		if q, ok := h.tcp[r.host]; ok && r.problem == "" {
+			tcpAll = append(tcpAll, srcFor(r.host, q))
+			if tcpFailed[r.host] != "" {
+				tcpBad = append(tcpBad, srcFor(r.host, q))
+			}
+		}
+	}
 
 	switch n := len(reports); {
 	case n < 2:
@@ -217,14 +265,14 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s has only one nameserver", zone),
 			Explanation: "If that one server is down or unreachable, every name in the zone stops resolving. Zones should have at least two nameservers on separate networks.",
-			Evidence:    ev,
+			Evidence:    with(ev, h.parent),
 		})
 	default:
 		out = append(out, engine.Finding{
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("%s has %d nameservers", zone, n),
 			Explanation: "The parent zone delegates to more than one nameserver, so the zone survives the loss of one.",
-			Evidence:    ev,
+			Evidence:    with(ev, h.parent),
 		})
 	}
 
@@ -233,7 +281,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%d of %d nameservers did not answer for the zone", len(bad), len(reports)),
 			Explanation: join(bad) + " gave no authoritative answer over UDP. Resolvers that pick one of them wait and try another, so lookups are slower and can fail. The reason for each is in the evidence.",
-			Evidence:    map[string]any{"errors": why},
+			Evidence:    map[string]any{"errors": why, EvSources: udpBad},
 		}
 		if len(bad) == len(reports) {
 			f.Severity, f.Title = SevError, "No nameserver answered for the zone"
@@ -245,7 +293,7 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevOK,
 			Title:       "Every nameserver answers over UDP",
 			Explanation: "Each one gave an authoritative answer for the zone's SOA record.",
-			Evidence:    ev,
+			Evidence:    with(ev, udpAll),
 		})
 	}
 
@@ -264,14 +312,14 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s not answer over TCP", doesList(noTCP)),
 			Explanation: "DNS needs TCP as well as UDP: answers too large for UDP, such as long TXT records and DNSSEC responses, are retried over TCP and fail if port 53/TCP is blocked. Check the firewall in front of the server.",
-			Evidence:    map[string]any{"errors": tcpWhy},
+			Evidence:    map[string]any{"errors": tcpWhy, EvSources: tcpBad},
 		})
 	case len(bad) < len(reports):
 		out = append(out, engine.Finding{
 			Severity:    SevOK,
 			Title:       "Every nameserver that answers also answers over TCP",
 			Explanation: "Large answers that do not fit in a UDP packet can be fetched.",
-			Evidence:    ev,
+			Evidence:    with(ev, tcpAll),
 		})
 	}
 
@@ -284,14 +332,14 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 			Severity:    SevWarn,
 			Title:       "The nameservers have different SOA serials",
 			Explanation: "The serial is the zone's version number: " + strings.Join(parts, "; ") + ". A change is still being copied to the others, or one has stopped updating. The Propagation tab shows the detail.",
-			Evidence:    map[string]any{"serials": bySerial},
+			Evidence:    map[string]any{"serials": bySerial, EvSources: udpOK},
 		})
 	} else if len(serials) == 1 && len(bySerial[serials[0]]) > 1 {
 		out = append(out, engine.Finding{
 			Severity:    SevOK,
 			Title:       fmt.Sprintf("The nameservers agree on the SOA serial (%s)", serials[0]),
 			Explanation: "Every nameserver holds the same version of the zone.",
-			Evidence:    map[string]any{"serials": bySerial},
+			Evidence:    map[string]any{"serials": bySerial, EvSources: udpOK},
 		})
 	}
 
@@ -303,7 +351,8 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 				Severity:    SevWarn,
 				Title:       "The parent zone and the zone itself list different nameservers",
 				Explanation: "The delegation at the registrar and the zone's own NS records should name the same servers. The Propagation tab shows which side has which.",
-				Evidence:    map[string]any{"parent": parentNS, "zone": child, "only_in_parent": onlyParent, "only_in_zone": onlyChild},
+				Evidence: map[string]any{"parent": parentNS, "zone": child, "only_in_parent": onlyParent, "only_in_zone": onlyChild,
+					EvSources: append(append([]engine.Source{}, h.parent...), nsLists...)},
 			})
 		}
 	}
@@ -443,6 +492,7 @@ func (h *healthRun) lookup(host string) targetState {
 		return st
 	}
 	st = targetState{state: "noaddr"}
+	var asked []engine.Query
 	for _, t := range []uint16{dns.TypeA, dns.TypeAAAA} {
 		if len(h.system) == 0 {
 			st = targetState{state: "unknown", why: "this Mac has no system resolver to ask"}
@@ -452,6 +502,7 @@ func (h *healthRun) lookup(host string) targetState {
 		q.Resolver = "System resolver"
 		q.Tags = []string{TagResolve}
 		h.c.add(q)
+		asked = append(asked, q)
 		if !q.OK() {
 			st = targetState{state: "unknown", why: q.Error}
 			break
@@ -477,6 +528,7 @@ func (h *healthRun) lookup(host string) targetState {
 			break
 		}
 	}
+	st.qs = asked
 	h.mu.Lock()
 	h.cache[name] = st
 	h.mu.Unlock()
@@ -494,7 +546,7 @@ func (h *healthRun) apex() []engine.Finding {
 		Title:    fmt.Sprintf("%s has a CNAME record at the top of the zone", zoneLabel(h.zone)),
 		Explanation: fmt.Sprintf("The zone's own name is an alias for %s. A CNAME cannot sit beside other records, and the top of a zone must hold SOA and NS records, so resolvers behave unpredictably: mail and some lookups fail. Use the DNS host's ALIAS or flattened-CNAME feature, or A and AAAA records, instead.",
 			bare(cn[0])),
-		Evidence: map[string]any{"name": bare(h.zone), "cname": bare(cn[0])},
+		Evidence: map[string]any{"name": bare(h.zone), "cname": bare(cn[0]), EvSources: srcs(q)},
 	}}
 }
 
@@ -502,19 +554,29 @@ func (h *healthRun) apex() []engine.Finding {
 func (h *healthRun) mail(reports []nsReport) []engine.Finding {
 	var out []engine.Finding
 	q := h.auth(h.zone, dns.TypeMX)
-	type target struct{ kind, host string }
+	type target struct {
+		kind, host string
+		from       engine.Source // the record that names the host
+	}
+	mxSrc := srcIf(q, "the MX records", func(r engine.Record) bool { return r.Type == "MX" })
 	var targets []target
 	for _, d := range owned(q, h.zone, "MX") {
 		if f := strings.Fields(d); len(f) == 2 && f[1] != "." {
-			targets = append(targets, target{"MX", bare(f[1])})
+			targets = append(targets, target{"MX", bare(f[1]), mxSrc})
 		}
 	}
 	seen := map[string]bool{}
 	for _, r := range reports {
-		for _, n := range append([]string{r.host}, r.lists...) {
+		for j, n := range append([]string{r.host}, r.lists...) {
 			if !seen[n] {
 				seen[n] = true
-				targets = append(targets, target{"NS", n})
+				// The first name is from the parent's delegation; the
+				// rest are from the NS records this server gave.
+				from := srcFor("the zone's NS records, from "+r.host, r.ns)
+				if j == 0 && len(h.parent) > 0 {
+					from = h.parent[0]
+				}
+				targets = append(targets, target{"NS", n, from})
 			}
 		}
 	}
@@ -530,7 +592,7 @@ func (h *healthRun) mail(reports []nsReport) []engine.Finding {
 	wg.Wait()
 	for i, t := range targets {
 		st := states[i]
-		ev := map[string]any{"record": t.kind, "target": t.host}
+		ev := map[string]any{"record": t.kind, "target": t.host, EvSources: append([]engine.Source{t.from}, targetSources(t.host, st)...)}
 		switch {
 		case st.state == "nxdomain":
 			out = append(out, engine.Finding{
@@ -591,12 +653,21 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 	}
 	wg.Wait()
 	checked := []string{}
+	var asked []engine.Source
 	for i, n := range names {
 		checked = append(checked, bare(n))
+		if results[i].q.Question != "" {
+			asked = append(asked, srcFor(bare(n), results[i].q))
+		}
+		if results[i].srv.Question != "" {
+			asked = append(asked, srcFor(bare(n), results[i].srv))
+		}
 		cn := owned(results[i].q, n, "CNAME")
 		if len(cn) > 0 {
 			st := h.lookup(cn[0])
-			ev := map[string]any{"name": bare(n), "cname": bare(cn[0])}
+			asked = append(asked, targetSources(bare(cn[0]), st)...)
+			ev := map[string]any{"name": bare(n), "cname": bare(cn[0]),
+				EvSources: append([]engine.Source{srcFor(bare(n), results[i].q)}, targetSources(bare(cn[0]), st)...)}
 			switch st.state {
 			case "nxdomain":
 				out = append(out, engine.Finding{
@@ -626,12 +697,15 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 			if len(f) != 4 || f[3] == "." {
 				continue
 			}
-			if st := h.lookup(f[3]); st.state == "nxdomain" {
+			st := h.lookup(f[3])
+			asked = append(asked, targetSources(bare(f[3]), st)...)
+			if st.state == "nxdomain" {
 				out = append(out, engine.Finding{
 					Severity:    SevError,
 					Title:       fmt.Sprintf("The SRV record at %s points at %s, which does not exist", bare(n), bare(f[3])),
 					Explanation: "Clients that use this service record are sent to a host that is not there.",
-					Evidence:    map[string]any{"record": "SRV", "name": bare(n), "target": bare(f[3])},
+					Evidence: map[string]any{"record": "SRV", "name": bare(n), "target": bare(f[3]),
+						EvSources: append([]engine.Source{srcFor(bare(n), results[i].srv)}, targetSources(bare(f[3]), st)...)},
 				})
 			}
 		}
@@ -641,7 +715,7 @@ func (h *healthRun) aliases(name string) []engine.Finding {
 			Severity:    SevOK,
 			Title:       "No dangling aliases found",
 			Explanation: fmt.Sprintf("Checked %s for a CNAME whose target no longer exists. Other subdomains are not checked here.", join(checked)),
-			Evidence:    map[string]any{"checked": checked},
+			Evidence:    map[string]any{"checked": checked, EvSources: asked},
 		})
 	}
 	return out
@@ -657,14 +731,14 @@ func (h *healthRun) caa() []engine.Finding {
 			Severity:    SevOK,
 			Title:       "CAA records limit who may issue certificates",
 			Explanation: fmt.Sprintf("The zone %s publishes %s saying which certificate authorities may issue for it.", zoneLabel(h.zone), plural(len(recs), "CAA record", "CAA records")),
-			Evidence:    map[string]any{"records": recs},
+			Evidence:    map[string]any{"records": recs, EvSources: srcs(q)},
 		}}
 	}
 	return []engine.Finding{{
 		Severity:    SevInfo,
 		Title:       "There is no CAA record",
 		Explanation: "Without one, any certificate authority may issue a certificate for this domain. A CAA record naming the authorities you use narrows that; it is optional but recommended.",
-		Evidence:    map[string]any{"name": bare(h.zone)},
+		Evidence:    map[string]any{"name": bare(h.zone), EvSources: srcs(q)},
 	}}
 }
 
@@ -690,6 +764,23 @@ func (h *healthRun) wildcard() []engine.Finding {
 		Title:    fmt.Sprintf("%s has a wildcard record", zoneLabel(h.zone)),
 		Explanation: fmt.Sprintf("A made-up name under the zone was answered with %s, so every name that has no record of its own resolves. That is fine when intended, but it hides typing mistakes and means a lookup succeeding does not prove a record exists.",
 			strings.Join(data, ", ")),
-		Evidence: map[string]any{"asked": bare(probe), "answer": data},
+		Evidence: map[string]any{"asked": bare(probe), "answer": data, EvSources: srcs(q)},
 	}}
+}
+
+// targetSources is what was asked of the system resolver about a hostname
+// a record points at.
+func targetSources(host string, st targetState) []engine.Source {
+	if len(st.qs) == 0 {
+		why := st.why
+		if why == "" {
+			why = "nothing was asked"
+		}
+		return []engine.Source{srcNote(host, host+" A", "System resolver", "Not asked: "+why)}
+	}
+	out := make([]engine.Source, 0, len(st.qs))
+	for _, q := range st.qs {
+		out = append(out, srcFor(host, q))
+	}
+	return out
 }

@@ -130,12 +130,15 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			}
 			if p.err != nil {
 				res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: sec + " could not be checked",
-					Explanation: capital(p.err.Error()) + ".", Evidence: map[string]any{"section": sec}})
+					Explanation: capital(p.err.Error()) + ".", Evidence: map[string]any{"section": sec,
+						EvSources: []engine.Source{srcNote("", sec, "dnsview", "The check stopped before it could ask anything: "+p.err.Error())}}})
 				continue
 			}
 			res.Queries = append(res.Queries, p.res.Queries...)
 			kept := 0
+			var all []engine.Source // what the whole check rested on
 			for i, f := range p.res.Findings {
+				all = append(all, sourcesIn(f)...)
 				if !p.keep(f, i) {
 					continue
 				}
@@ -152,7 +155,7 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			if kept == 0 && sec == SecEmail {
 				res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: fmt.Sprintf("No problems found in the email records of %s", domain),
 					Explanation: "SPF, DKIM, DMARC and the other mail records were read and none raised a warning. The Email section has the detail.",
-					Evidence:    map[string]any{"section": sec}})
+					Evidence:    map[string]any{"section": sec, EvSources: capSources(all)}})
 			}
 		}
 	}
@@ -165,7 +168,8 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 	}
 	if len(skipped) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: "Left out of this report: " + strings.Join(skipped, " and "),
-			Explanation: "These contact another service and were not ticked.", Evidence: map[string]any{"section": "About this report"}})
+			Explanation: "These contact another service and were not ticked.", Evidence: map[string]any{"section": "About this report",
+				EvSources: []engine.Source{srcNote("", "Nothing was asked", "dnsview", "No request was sent to "+strings.Join(skipped, " or ")+".")}}})
 	}
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res, nil
