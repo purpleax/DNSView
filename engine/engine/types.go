@@ -24,6 +24,10 @@ type Finding struct {
 	Severity    string         `json:"severity"`
 	Title       string         `json:"title"`
 	Explanation string         `json:"explanation"`
+	// Plain says the same thing for someone who does not work with DNS:
+	// what it means and whether anything needs doing, with no record
+	// types or protocol terms. The discovery report leads with it.
+	Plain string `json:"plain,omitempty"`
 	Evidence    map[string]any `json:"evidence"`
 }
 

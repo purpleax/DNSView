@@ -132,10 +132,35 @@ func findingSources(t *testing.T, f engine.Finding) []engine.Source {
 	return src
 }
 
+// plainJargon are terms the plain wording of a finding must not use.
+var plainJargon = []string{"CNAME", "NXDOMAIN", "SERVFAIL", "NOERROR", "TTL", "RRSIG", "DNSKEY", "NSEC", "SOA", "EDNS", "TXT record", "MX record", "A record", "AAAA", "rcode", "glue", "delegation", "authoritative", "resolver", "apex", "ASN", "PTR"}
+
+// requirePlainFinding fails when a finding has no plain wording, or wording
+// that leans on DNS terms.
+func requirePlainFinding(t *testing.T, f engine.Finding) {
+	t.Helper()
+	if strings.TrimSpace(f.Plain) == "" {
+		t.Errorf("finding %q has no plain wording", f.Title)
+		return
+	}
+	if f.Plain == f.Explanation || f.Plain == f.Title {
+		t.Errorf("finding %q repeats itself as its plain wording", f.Title)
+	}
+	if !strings.HasSuffix(f.Plain, ".") {
+		t.Errorf("plain wording of %q does not end a sentence: %q", f.Title, f.Plain)
+	}
+	for _, w := range plainJargon {
+		if strings.Contains(f.Plain, w) {
+			t.Errorf("plain wording of %q uses %q: %q", f.Title, w, f.Plain)
+		}
+	}
+}
+
 // requireSourced fails when a finding does not say what it rests on.
 func requireSourced(t *testing.T, res *engine.Result) {
 	t.Helper()
 	for _, f := range res.Findings {
+		requirePlainFinding(t, f)
 		src := findingSources(t, f)
 		if len(src) == 0 {
 			t.Errorf("finding %q has no sources", f.Title)
