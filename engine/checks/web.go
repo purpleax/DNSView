@@ -81,7 +81,7 @@ var webRules = []webRule{
 	{"Firebase", "platform", []webMark{{"x-served-by", "firebase"}, {"server", "firebase"}}},
 
 	{"AWS WAF", "security", []webMark{{"x-amzn-waf-action", ""}, {"set-cookie", "aws-waf-token"}}},
-	{"Akamai Bot Manager", "security", []webMark{{"set-cookie", "bm_sv"}, {"set-cookie", "_abck"}}},
+	{"Akamai Bot Manager", "security", []webMark{{"set-cookie", "bm_sv"}, {"set-cookie", "_abck"}, {"set-cookie", "ak_bmsc"}, {"set-cookie", "bm_sz"}}},
 	{"Fastly Bot Management", "security", []webMark{{"set-cookie", "_fs_ch_"}, {"set-cookie", "_fs_cd_cp_"}}},
 	{"Radware Bot Manager", "security", []webMark{{"set-cookie", "__uzm"}}},
 	{"Alibaba Cloud WAF", "security", []webMark{{"set-cookie", "acw_tc"}, {"set-cookie", "acw_sc__"}}},
