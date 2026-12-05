@@ -181,3 +181,81 @@ func whoServes(host string, steps []AliasStep, ownerRan bool, asns, ownerNames [
 	}
 	return engine.Finding{Severity: SevOK, Title: title, Explanation: expl, Evidence: ev}
 }
+
+// dnsHosts maps the domains DNS hosting companies run their nameservers
+// under to the company. Like the service list it is built in.
+var dnsHosts = []struct {
+	Name     string
+	Suffixes []string
+}{
+	{"Cloudflare", []string{"ns.cloudflare.com"}},
+	{"Amazon Route 53", []string{"awsdns"}},
+	{"Google Cloud DNS", []string{"googledomains.com"}},
+	{"Azure DNS", []string{"azure-dns.com", "azure-dns.net", "azure-dns.org", "azure-dns.info"}},
+	{"NS1", []string{"nsone.net"}},
+	{"Akamai Edge DNS", []string{"akam.net"}},
+	{"UltraDNS", []string{"ultradns.com", "ultradns.net", "ultradns.org", "ultradns.biz"}},
+	{"Oracle Dyn", []string{"dynect.net"}},
+	{"DNSimple", []string{"dnsimple.com", "dnsimple-edge.net", "dnsimple-edge.org"}},
+	{"DNS Made Easy", []string{"dnsmadeeasy.com"}},
+	{"Constellix", []string{"constellix.com", "constellix.net"}},
+	{"GoDaddy", []string{"domaincontrol.com"}},
+	{"Namecheap", []string{"registrar-servers.com"}},
+	{"Porkbun", []string{"porkbun.com"}},
+	{"Gandi", []string{"gandi.net"}},
+	{"Name.com", []string{"name.com"}},
+	{"Network Solutions", []string{"worldnic.com"}},
+	{"IONOS", []string{"ui-dns.com", "ui-dns.de", "ui-dns.org", "ui-dns.biz"}},
+	{"DigitalOcean", []string{"digitalocean.com"}},
+	{"Linode (Akamai)", []string{"linode.com"}},
+	{"Hetzner", []string{"hetzner.com", "hetzner.de", "second-ns.com"}},
+	{"OVHcloud", []string{"ovh.net"}},
+	{"Hurricane Electric", []string{"he.net"}},
+	{"Vercel", []string{"vercel-dns.com"}},
+	{"Wix", []string{"wixdns.net"}},
+	{"easyDNS", []string{"easydns.com", "easydns.net", "easydns.org"}},
+	{"Bunny DNS", []string{"bunny.net"}},
+	{"deSEC", []string{"desec.io", "desec.org"}},
+}
+
+// dnsHostOf names the company that runs one nameserver, or "".
+func dnsHostOf(host string) string {
+	host = strings.ToLower(bare(host))
+	for _, p := range dnsHosts {
+		for _, s := range p.Suffixes {
+			// Route 53 names look like ns-123.awsdns-45.org: the label
+			// starts with the marker instead of the name ending in it.
+			if s == "awsdns" {
+				if strings.Contains(host, ".awsdns-") {
+					return p.Name
+				}
+				continue
+			}
+			if host == s || strings.HasSuffix(host, "."+s) {
+				return p.Name
+			}
+		}
+	}
+	return ""
+}
+
+// dnsHostsOf names the companies that run a zone's nameservers, in the
+// order first seen. Nameservers nobody on the list runs are left out, and
+// unknown reports how many those are.
+func dnsHostsOf(hosts []string) (names []string, unknown int) {
+	for _, h := range hosts {
+		n := dnsHostOf(h)
+		if n == "" {
+			unknown++
+			continue
+		}
+		dup := false
+		for _, x := range names {
+			dup = dup || x == n
+		}
+		if !dup {
+			names = append(names, n)
+		}
+	}
+	return names, unknown
+}

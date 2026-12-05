@@ -62,3 +62,22 @@ func TestServiceListHasNoDuplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSHostsOf(t *testing.T) {
+	for _, c := range []struct {
+		hosts   []string
+		want    string
+		unknown int
+	}{
+		{[]string{"ada.ns.cloudflare.com.", "bob.ns.cloudflare.com."}, "Cloudflare", 0},
+		{[]string{"ns-12.awsdns-34.org", "ns-56.awsdns-07.co.uk"}, "Amazon Route 53", 0},
+		{[]string{"curitiba.ns.porkbun.com", "ns1.example.test"}, "Porkbun", 1},
+		{[]string{"dns1.p01.nsone.net", "ns1-01.azure-dns.com"}, "NS1, Azure DNS", 0},
+		{[]string{"ns1.example.test", "notporkbun.com"}, "", 2},
+	} {
+		got, unknown := dnsHostsOf(c.hosts)
+		if strings.Join(got, ", ") != c.want || unknown != c.unknown {
+			t.Errorf("%v: %v, %d unknown", c.hosts, got, unknown)
+		}
+	}
+}

@@ -200,6 +200,16 @@ func (h *healthRun) nameserverFindings(reports []nsReport, tcpFailed map[string]
 		rows = append(rows, row)
 	}
 	ev := map[string]any{"zone": bare(h.zone), "servers": rows}
+	// Who runs the nameservers, where their names give it away.
+	var hosts []string
+	for _, r := range reports {
+		hosts = append(hosts, r.host)
+	}
+	providers, unknown := dnsHostsOf(hosts)
+	if providers == nil {
+		providers = []string{}
+	}
+	ev["dns_providers"], ev["dns_unrecognised"] = providers, unknown
 
 	switch n := len(reports); {
 	case n < 2:

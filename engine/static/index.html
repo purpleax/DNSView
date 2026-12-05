@@ -65,6 +65,16 @@ main { padding: 18px 20px 60px; max-width: 1180px; margin: 0 auto; }
 .card ul { list-style: none; margin: 8px 0 0; padding: 0; }
 .card li { font-family: var(--mono); font-size: 12.5px; padding: 3px 0; overflow-wrap: anywhere; display: flex; gap: 10px; }
 .card li .ttl { color: var(--muted); flex: 0 0 auto; min-width: 46px; }
+.sumcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-items: stretch; }
+.sumcard { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.sumcard p { margin: 0; }
+.sumcard .lab { color: var(--muted); font-size: 12px; }
+.sumcard .big { font-size: 22px; font-weight: 650; line-height: 1.2; margin: 4px 0 3px; overflow-wrap: anywhere; }
+.sumcard .big.small { font-size: 15px; }
+.sumcard .big.ok { color: var(--ok); } .sumcard .big.warn { color: var(--warn); } .sumcard .big.bad { color: var(--bad); }
+.sumcard .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.sumcard .mini { margin-left: 0; margin-bottom: 8px; }
+.sumcard .go { margin-top: auto; }
 .card .none { color: var(--muted); margin: 8px 0 0; font-size: 13px; }
 .link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12.5px; font-weight: 400; }
 .pill { display: inline-block; border-radius: 99px; padding: 1px 9px; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -423,7 +433,7 @@ function updateHint() {
   else if (state.tab === "watch") text = "Each watched name is sent to the resolver chosen for it every " + minutes(state.settings ? state.settings.settings.watch_interval_min : 15) + ", only while dnsview is running. A watched expiry date is read from the domain's registry, a third party, once a day. The name field above is not used.";
   else if (state.tab === "history") text = "History is kept on this Mac only. Opening a saved run sends nothing.";
   else if (state.tab === "settings" || state.tab === "log") text = "Nothing is sent from this tab.";
-  else if (state.tab === "overview") text = "Overview sends the name to the resolver chosen here, then runs the DNSSEC, Health and Email checks, which also send it to the root servers, the nameservers of its zone and the system resolver.";
+  else if (state.tab === "overview") text = "Overview sends the name to the resolver chosen here, then runs the hosting, email, health and DNSSEC checks, which also send it to the root servers, the nameservers of its zone and the system resolver. Nothing goes to another service unless you press a card's Check button.";
   else if (state.tab === "system") text = "Enter a name and press Run to see which of this Mac's resolvers it would use. Nothing is sent.";
   else if (p && p.operator) text = "The name you look up is sent to " + p.operator + ", a public resolver run by a third party.";
   else if ($("resolver").value === "CUSTOM") text = "The name you look up is sent to the address you enter. Use a scheme for other transports: tcp://, tls://, quic://, or a DNS over HTTPS address.";
@@ -548,7 +558,7 @@ async function run() {
     const pick = selectedTypes();
     return runFeature("lookup", "/api/lookup", { name, types: pick.types, all: pick.all, ...resolverChoice() });
   }
-  // Overview: the common lookups first, then the three checks side by side.
+  // Overview: the common lookups first, then the four checks side by side.
   state.summary = null;
   await runFeature("overview", "/api/lookup", { name, types: [], all: true, ...resolverChoice() });
   if (!state.overview) return;
@@ -559,6 +569,7 @@ async function run() {
       runCheck("dnssec", { name, type: "A" }),
       runCheck("health", { name }),
       runCheck("email", { name, selectors: [] }),
+      runCheck("edge", { name, owner: false, subnets: [] }),
     ]);
   } finally {
     setRunning(false);
@@ -669,24 +680,90 @@ function counts(findings) {
 
 // renderSummary is the Overview's health summary: one line per check, with
 // the finding that matters most and a link to the check's own tab.
-function renderSummary() {
-  const box = h("div", { class: "query" });
-  const tbody = h("tbody", {});
-  for (const [tab, title] of [["dnssec", "DNSSEC"], ["health", "Zone health"], ["email", "Email"]]) {
-    const st = state.summary[tab], res = state[tab];
-    let pill, text, open = null;
-    if (!st || st.pending) { pill = h("span", { class: "pill idle" }, "Checking…"); text = ""; }
-    else if (st.error) { pill = h("span", { class: "pill idle" }, "Not run"); text = st.error; }
-    else {
-      const worst = [...res.findings].sort((a, b) => SEV[a.severity] - SEV[b.severity])[0];
-      pill = h("span", { class: "pill " + SEV_CLS[worst.severity] }, SEV_LABEL[worst.severity]);
-      text = [h("span", { class: "rec" }, worst.title), h("span", { class: "rec" }, counts(res.findings))];
-      open = h("button", { class: "mini", type: "button", onclick: () => switchTab(tab) }, "Open " + title);
-    }
-    tbody.append(h("tr", {}, h("td", { class: "plain" }, h("b", {}, title)), h("td", {}, pill), h("td", { class: "plain data" }, text), h("td", { class: "act" }, open)));
+// The cards at the top of Overview: one headline answer for each area,
+// with a way into the full section. Cards that would contact a third
+// party wait for their Check button.
+const SUMMARY_CARDS = [
+  { tab: "edge", label: "Hosting", open: "CDN & Hosting" },
+  { tab: "email", label: "Email", open: "Email" },
+  { tab: "health", label: "DNS provider", open: "Health" },
+  { tab: "dnssec", label: "Security", open: "DNSSEC" },
+  { tab: "registration", label: "Registration", open: "Registration", ask: "Asks the domain's registry, a third party." },
+  { tab: "subdomains", label: "Subdomains", open: "Subdomains", ask: "Asks crt.sh, a third party." },
+];
+function runCard(tab, extra) {
+  const name = state.overview && state.overview.target;
+  if (!name || state.running) return;
+  setRunning(true);
+  // Subdomains are searched under the registered domain, which the email
+  // check has already worked out, so www.example.com searches example.com.
+  const ev = state.email && state.email.findings && state.email.findings[0] && state.email.findings[0].evidence;
+  const domain = (ev && ev.registered_domain) || name;
+  const body = { edge: { name, owner: false, subnets: [] }, registration: { name }, subdomains: { name: domain } }[tab];
+  runCheck(tab, { ...body, ...extra }).finally(() => setRunning(false));
+}
+// tally says in words how many findings there are of each kind.
+function tally(fs) {
+  const n = k => fs.filter(f => f.severity === k).length, parts = [];
+  const add = (k, one, many) => { if (n(k)) parts.push(n(k) + " " + (n(k) === 1 ? one : many)); };
+  add("error", "problem", "problems"); add("warn", "warning", "warnings"); add("ok", "check passed", "checks passed"); add("info", "note", "notes");
+  return parts.join(", ");
+}
+// headline turns one finished check into the few words its card shows:
+// [large text, smaller text, extra button or null, colour class].
+function headline(tab, res) {
+  const fs = res.findings, worst = [...fs].sort((a, b) => SEV[a.severity] - SEV[b.severity])[0];
+  const cls = SEV_CLS[worst.severity];
+  if (tab === "edge") {
+    const who = fs.find(f => f.evidence && "identified" in f.evidence);
+    if (!who) return [worst.title, worst.explanation, null, cls];
+    if (who.evidence.identified) return [who.evidence.service, who.title + ".", null, "ok"];
+    const more = who.evidence.owner_lookup ? null
+      : h("button", { class: "mini", type: "button", onclick: () => runCard("edge", { owner: true }) }, "Check network owner");
+    return ["Not identified", who.evidence.owner_lookup ? who.explanation : "Its aliases do not name a CDN or host. The network-owner check sends each address to Team Cymru, a third party.", more, ""];
   }
-  box.append(h("table", {}, tbody));
-  return h("div", {}, h("h2", {}, "Health summary"), box, h("h2", {}, "Records"));
+  if (tab === "health") {
+    const ns = fs.find(f => f.evidence && f.evidence.dns_providers);
+    if (!ns) return [worst.title, worst.explanation, null, cls];
+    const names = ns.evidence.dns_providers;
+    const big = !names.length ? "Not recognised" : names.join(" and ") + (ns.evidence.dns_unrecognised ? " and others" : "");
+    return [big, ns.title + ". Health check: " + tally(fs) + ".", null, ""];
+  }
+  if (tab === "dnssec") {
+    const t = fs[0].title;
+    const big = /is signed and validates/.test(t) ? "Signed and valid" : /is not signed/.test(t) ? "Not signed" : /validation fails/.test(t) ? "Broken" : SEV_LABEL[worst.severity];
+    return [big, (SEV[worst.severity] < SEV.info ? worst.title : t) + ".", null, big === "Signed and valid" ? "ok" : cls === "ok" ? "" : cls];
+  }
+  if (tab === "email") {
+    const bad = fs.filter(f => f.severity === "error").length, warn = fs.filter(f => f.severity === "warn").length;
+    const big = bad ? (bad === 1 ? "1 problem" : bad + " problems") : warn ? (warn === 1 ? "1 warning" : warn + " warnings") : "No problems found";
+    const of = fs[0].evidence && fs[0].evidence.checked ? "For " + fs[0].evidence.checked + ": " : "";
+    return [big, of + (bad || warn ? worst.title : tally(fs)) + ".", null, bad ? "bad" : warn ? "warn" : "ok"];
+  }
+  return [fs[0].title, tally(fs) + ".", null, cls === "ok" ? "" : cls];
+}
+function renderSummary() {
+  const grid = h("div", { class: "sumcards" });
+  for (const c of SUMMARY_CARDS) {
+    const st = state.summary[c.tab], res = state[c.tab];
+    const card = h("div", { class: "sumcard" }, h("p", { class: "lab" }, c.label));
+    if (!st && c.ask) {
+      card.append(h("p", { class: "sub" }, c.ask), h("button", { class: "mini", type: "button", onclick: () => runCard(c.tab) }, "Check"));
+    } else if (!st || st.pending) {
+      card.append(h("p", { class: "sub" }, "Checking…"));
+    } else if (st.error || !res || !res.findings || !res.findings.length) {
+      card.append(h("p", { class: "big small" }, "Could not check"), h("p", { class: "sub" }, st.error || "The check gave no result."));
+    } else {
+      const [big, sub, more, cls] = headline(c.tab, res);
+      card.append(h("p", { class: "big " + cls + (big.length > 28 ? " small" : "") }, big), h("p", { class: "sub" }, sub));
+      if (more) card.append(more);
+      card.append(h("button", { class: "link go", type: "button", onclick: () => switchTab(c.tab) }, "Open " + c.open + " →"));
+    }
+    grid.append(card);
+  }
+  return h("div", {}, grid,
+    h("p", { class: "hint" }, "Each card is the headline from its own section; open the section for the detail. Registration and Subdomains contact another service, so they wait for you to press Check."),
+    h("h2", {}, "Records"));
 }
 
 function rrLine(r) { return [r.name, r.ttl, r.class, r.type, r.data].join("\t"); }
@@ -2283,7 +2360,7 @@ function renderRegional(root) {
 
 // What each tab is for, in plain words, shown at the top of the tab.
 const ABOUT = {
-  overview: ["Everything DNS says about a name, at a glance.", "DNS is the internet's address book: it turns a name such as example.com into the addresses of the servers behind it. This looks up all the common records for a name at once: where its website is, who handles its email and which nameservers answer for it."],
+  overview: ["Everything DNS says about a name, at a glance.", "DNS is the internet's address book: it turns a name such as example.com into the addresses of the servers behind it. Enter a name and press Run. The cards give the headline for each area, such as who hosts it and whether its email is set up properly, and every common record for the name is listed underneath."],
   lookup: ["Ask one question and see the full answer.", "Choose a record type and a resolver (the server that looks names up for you) and this shows everything that comes back, including how long the answer may be kept. Use it when you need the detail behind one record."],
   compare: ["See whether DNS servers agree.", "This asks several well-known public resolvers and the domain's own nameservers the same question and puts the answers side by side. If they differ, a change may still be spreading or one server may be out of date."],
   trace: ["Follow a name from the top of DNS down.", "A lookup starts at the root servers, which point to the servers for the ending (such as .com), which point to the domain's own nameservers. This walks that path one step at a time and shows where it breaks if it does."],

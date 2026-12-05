@@ -127,6 +127,7 @@ The regional view is a sample, not a census: each probe reports what one network
 - Reverse DNS and network owner for each address, looked up on request through a DNS-based ASN service
 - Names the CDN, website platform or cloud host behind the name, from a built-in list matched against the aliases and the network owners; nothing is fetched for this. In the page the owner lookup is ticked by default and can be unticked; on the command line it stays off unless `--owner` is given
 - Every tab opens with a short description, in plain words, of what it is for
+- Overview opens with a card for each area giving its headline: hosting (from the aliases only), email, DNS provider (named from the nameservers with a built-in list) and DNSSEC run with the lookup; registration, subdomains and the network-owner check wait for a button on their card, because they contact a third party
 - EDNS Client Subnet testing: send a chosen source subnet to see how answers change by region
 
 ### 9. Bulk
