@@ -14,6 +14,7 @@ In scope:
 - Zone health, email-record and edge/CDN analysis
 - On-demand resolver performance benchmarks
 - Registration data (WHOIS/RDAP) and subdomain discovery from certificate transparency logs
+- A website's response headers and certificate, read on request by connecting to the site, and a comparison of a new host with the current one
 - A read-only comparison against zones held at a DNS provider, starting with Porkbun
 - A watch list with change history and notifications
 - A native Mac app with a window and menu bar icon, plus a full command-line mode
@@ -98,6 +99,7 @@ By region:
 - Worst-case completion time, calculated from the old record's TTL
 - Default of 20 probes every 5 minutes, sized to stay inside Globalping's free allowance; the build must confirm how tests are counted. An optional Globalping token, held in the Keychain, raises the limits
 - The map is an SVG embedded in the app, so no map tiles are fetched
+- Cutover watch: in place of one exact value, a round can look for where the name should now lead: a CDN or hosting service picked from the built-in list (an answer counts once it passes through an alias that belongs to it), a hostname the name should be an alias of, or a network such as `203.0.113.0/24` the addresses should be in. It works for A, AAAA and CNAME records and cannot be combined with an exact value. Services dnsview knows only by their networks cannot be picked; the hostname or network is entered instead
 
 The regional view is a sample, not a census: each probe reports what one network's resolver has cached.
 
@@ -142,6 +144,9 @@ The regional view is a sample, not a census: each probe reports what one network
   - If the nameservers cannot be found the system resolver is asked instead; the result says so, and TTLs are then not compared
   - A comparison carries the new records, so it can be the starting point of the next one. Snapshots are removed with the rest of history
   - On the command line a snapshot is saved with `--json` and compared with `--compare FILE`, since the command line does not write to history
+- Web check: fetches one address over HTTPS (or HTTP, if that is what was entered) and follows up to 5 redirects, each of which is shown. Only the status, the response headers and the certificate are read; the body is not. It names the CDN, hosting platform, security products and server software the headers give away, from a built-in list, says when more than one layer answered, and reports the certificate's issuer, names and expiry, with a problem if a browser would refuse it or it has expired and a warning under 14 days. A cookie is recognised by its name; its value is never shown
+- Compare hosts: asks the host a site's DNS points at and another host, entered as an address or hostname, for the same address, 3 times each on fresh connections, connecting to the other host directly while naming the site. It compares the status, the redirect target, the headers that do not change with every request, who answered, the certificate the new host presents for the name, and the middle time to first byte. Redirects are reported, not followed. No DNS record is changed
+- Both of these connect to the website itself, which no other feature does. They run only when Run is pressed in their own section, or when the report's website box, which starts unticked, is ticked. Each request is sent with the User-Agent `dnsview/<version>` and nothing else about the user or the Mac, never through a proxy, and is written to the request log
 - Discovery report: runs the hosting, vendor, email, DNSSEC and health checks for a domain and gathers their headlines under sections, exportable as Markdown. The CDN map (crt.sh), registration (the registry) and network-owner lookup (Team Cymru) are each included only when ticked; all three are ticked by default in the page and off on the command line
 - Overview opens with a card for each area giving its headline: hosting (from the aliases only), email, DNS provider (named from the nameservers with a built-in list) and DNSSEC run with the lookup; registration, subdomains and the network-owner check wait for a button on their card, because they contact a third party
 - EDNS Client Subnet testing: send a chosen source subnet to see how answers change by region
@@ -240,6 +245,7 @@ dnsview contacts only the servers a feature needs, and only when you run that fe
 - A visible request log lists everything sent: time, destination, transport, question
 - Names you look up go to the resolvers you chose; the UI says so next to the public-resolver set
 - Five features call third parties and run on request only: regional propagation, network-owner lookup, certificate transparency search, RDAP/WHOIS and the provider view
+- Two features connect to the website being looked at, over HTTP or HTTPS, and run on request only: the web check and the host comparison. The web check may follow a redirect to a host that was not entered, up to 5 times; every host contacted is shown in the result and in the request log. The discovery report includes the web check only when its box is ticked, and the box starts unticked. Overview and the other sections never connect to a website
 - Provider API keys are stored in the Keychain and used read-only; dnsview never writes to a provider
 - Bulk and benchmark runs are rate-limited
 - Input is validated as a hostname or IP before any query is built
@@ -333,7 +339,7 @@ UI and menu bar to engine:
 
 - Every request carries `Authorization: Bearer <token>`; the shell injects the token into the web view at load, and the menu bar code uses it directly
 - `GET /api/health` returns version and uptime
-- `POST /api/<feature>` starts a run for each feature: `lookup`, `compare`, `trace`, `propagation`, `dnssec`, `health`, `email`, `edge`, `bulk`, `bench`, `subdomains`, `registration`, `provider`, `cutover`, `snapshot`
+- `POST /api/<feature>` starts a run for each feature: `lookup`, `compare`, `trace`, `propagation`, `dnssec`, `health`, `email`, `edge`, `bulk`, `bench`, `subdomains`, `registration`, `provider`, `cutover`, `snapshot`, `web`, `hosts`
 - `GET /api/services` returns the built-in list of CDNs and hosting services, for the provider picker; it looks nothing up
 - Long runs return a run ID at once and stream results from `GET /api/runs/<id>/events` as server-sent events
 - `GET` and `POST` on `/api/profiles`, `/api/watch`, `/api/history` and `/api/settings` manage stored data
@@ -388,6 +394,7 @@ Starting values, all editable in Settings, and every outside service the app may
 | WHOIS servers | Registration data fallback | Port 43 at the registry's WHOIS host |
 | Team Cymru IP-to-ASN | Network owner | DNS queries under `origin.asn.cymru.com` |
 | Porkbun API | Provider view | `api.porkbun.com` |
+| The website entered, and any it redirects to | Web check, Compare hosts, the report's website box | Port 443 or 80 of that host, or of the new host entered in Compare hosts |
 | GitHub | Check for Updates, on request only | `api.github.com` for the latest release, then `github.com` for the download |
 
 The build must confirm each address and API path against the service's current documentation before use. Not every public resolver offers DNS over QUIC, so that transport is tested against one that does.

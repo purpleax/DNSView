@@ -23,11 +23,15 @@ type ReportRequest struct {
 	// Owner places hosts by their network as well as their aliases, which
 	// asks Team Cymru, a third party.
 	Owner bool `json:"owner"`
+	// Web includes the response headers and certificate of the domain and
+	// its www name, which connects to the website itself.
+	Web bool `json:"web"`
 }
 
 // The sections of a report, in the order they are shown.
 const (
 	SecHosting  = "Hosting"
+	SecWeb      = "Website"
 	SecEstate   = "CDN map"
 	SecVendors  = "Vendors"
 	SecEmail    = "Email"
@@ -36,7 +40,7 @@ const (
 )
 
 // ReportSections lists the sections in order.
-var ReportSections = []string{SecHosting, SecEstate, SecVendors, SecEmail, SecDNS, SecRegistry}
+var ReportSections = []string{SecHosting, SecWeb, SecEstate, SecVendors, SecEmail, SecDNS, SecRegistry}
 
 // ValidateReport checks the input; nothing is sent until it passes.
 func ValidateReport(req ReportRequest) error {
@@ -113,6 +117,15 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			keep: func(f engine.Finding, i int) bool { return i == 0 || problems(f, i) }})
 	}
 
+	if req.Web {
+		web := func(name string) func() (*engine.Result, error) {
+			return func() (*engine.Result, error) { return Web(ctx, ext, WebRequest{Name: name}, emit) }
+		}
+		parts = append(parts, &part{section: SecWeb, run: web(domain), keep: func(engine.Finding, int) bool { return true }},
+			// A domain with no www site is not a problem worth a line.
+			&part{section: SecWeb, run: web(www), keep: func(f engine.Finding, i int) bool { return i > 0 || f.Severity != SevError }})
+	}
+
 	var wg sync.WaitGroup
 	for _, p := range parts {
 		wg.Add(1)
@@ -166,9 +179,12 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 	if !req.Registration {
 		skipped = append(skipped, "registration (the registry)")
 	}
+	if !req.Web {
+		skipped = append(skipped, "the website's headers and certificate (the site itself)")
+	}
 	if len(skipped) > 0 {
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: "Left out of this report: " + strings.Join(skipped, " and "),
-			Explanation: "These contact another service and were not ticked.", Evidence: map[string]any{"section": "About this report",
+		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: "Left out of this report: " + strings.Join(skipped, ", "),
+			Explanation: "These contact another service, or the website itself, and were not ticked.", Evidence: map[string]any{"section": "About this report",
 				EvSources: []engine.Source{srcNote("", "Nothing was asked", "dnsview", "No request was sent to "+strings.Join(skipped, " or ")+".")}}})
 	}
 	res.DurationMS = time.Since(start).Milliseconds()

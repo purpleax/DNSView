@@ -98,6 +98,34 @@ func (s *Server) handleCutover(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleWeb(w http.ResponseWriter, r *http.Request) {
+	var req checks.WebRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := checks.ValidateWeb(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Web(ctx, s.ext, req, emit)
+	})
+}
+
+func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
+	var req checks.HostsRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := checks.ValidateHosts(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Hosts(ctx, s.ext, req, emit)
+	})
+}
+
 // snapshotBody is the JSON accepted by /api/snapshot.
 type snapshotBody struct {
 	Name string `json:"name"`
@@ -241,14 +269,19 @@ func (j *regionalJob) view() map[string]any {
 	// With no value typed in, show the one the last round read from the
 	// zone's nameservers.
 	expected, fromNS := j.req.Expected, false
-	if strings.TrimSpace(expected) == "" {
+	if strings.TrimSpace(j.req.MovedTo) != "" {
+		// A cutover watch: the rounds say in words where the name should lead.
+		if n := len(rounds); n > 0 {
+			expected = rounds[n-1].Expected
+		}
+	} else if strings.TrimSpace(expected) == "" {
 		fromNS = true
 		if n := len(rounds); n > 0 {
 			expected = rounds[n-1].Expected
 		}
 	}
 	return map[string]any{
-		"name": j.req.Name, "type": j.req.Type, "expected": expected, "from_nameservers": fromNS,
+		"name": j.req.Name, "type": j.req.Type, "expected": expected, "from_nameservers": fromNS, "moved_to": j.req.MovedTo,
 		"started": j.started.UTC(), "status": j.status, "active": j.active(), "message": j.message,
 		"rounds": rounds, "latest": j.latest, "next_at": stampOrNil(j.nextAt),
 		"completed_at": stampOrNil(j.completedAt), "notified": j.notified,
@@ -268,6 +301,9 @@ type propagationBody struct {
 	// Regional starts regional propagation; Expected is the new value.
 	Regional bool   `json:"regional"`
 	Expected string `json:"expected"`
+	// MovedTo starts a cutover watch: a provider, hostname or network the
+	// name should now lead to, in place of an exact value.
+	MovedTo string `json:"moved_to"`
 	// Action is "stop" or "notified", for the regional run.
 	Action string `json:"action"`
 }
@@ -329,7 +365,7 @@ func (s *Server) regionalAction(w http.ResponseWriter, action string) {
 // startRegional begins a regional run. The first round streams like any
 // other run; later rounds are read from GET /api/propagation.
 func (s *Server) startRegional(w http.ResponseWriter, body propagationBody) {
-	req := checks.RegionalRequest{Name: body.Name, Type: body.Type, Expected: body.Expected}
+	req := checks.RegionalRequest{Name: body.Name, Type: body.Type, Expected: body.Expected, MovedTo: body.MovedTo}
 	if err := checks.ValidateRegional(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

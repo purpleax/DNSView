@@ -244,6 +244,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
     <div class="grp" role="presentation">Discover a domain</div>
     <button role="tab" data-tab="report" aria-selected="false">Discovery report</button>
     <button role="tab" data-tab="edge" aria-selected="false">CDN &amp; Hosting</button>
+    <button role="tab" data-tab="web" aria-selected="false">Web check</button>
     <button role="tab" data-tab="email" aria-selected="false">Email</button>
     <button role="tab" data-tab="subdomains" aria-selected="false">Subdomains &amp; CDN map</button>
     <button role="tab" data-tab="vendors" aria-selected="false">Vendors</button>
@@ -256,6 +257,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
     <div class="grp" role="presentation">Change and cutover</div>
     <button role="tab" data-tab="cutover" aria-selected="false">Cutover readiness</button>
     <button role="tab" data-tab="snapshot" aria-selected="false">Before and after</button>
+    <button role="tab" data-tab="hosts" aria-selected="false">Compare hosts</button>
     <button role="tab" data-tab="propagation" aria-selected="false">Propagation</button>
     <div class="grp" role="presentation">Monitor</div>
     <button role="tab" data-tab="watch" aria-selected="false">Watch<span id="watchbadge" class="badge hidden"></span></button>
@@ -300,6 +302,8 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
   <section id="vendors" class="hidden"></section>
   <section id="cutover" class="hidden"></section>
   <section id="snapshot" class="hidden"></section>
+  <section id="web" class="hidden"></section>
+  <section id="hosts" class="hidden"></section>
   <section id="report" class="hidden"></section>
   <section id="watch" class="hidden"></section>
   <section id="history" class="hidden"></section>
@@ -347,9 +351,9 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "watch", "history", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "web", "hosts", "watch", "history", "system", "settings", "log"];
 // Tabs whose section shows one result, which can be exported.
-const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot"];
+const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "web", "hosts"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
@@ -363,9 +367,9 @@ const state = {
   watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
   hist: { items: [], total: 0, q: "", feature: "", more: false, confirm: false, loaded: false },
   benchRuns: null,
-  registration: null, subdomains: null, vendors: null, report: null, cutover: null, snapshot: null, snaps: null, snapsFor: 0, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true }, subOwner: true, subFilter: "",
+  registration: null, subdomains: null, vendors: null, report: null, cutover: null, web: null, hosts: null, hostsNew: "", snapshot: null, snaps: null, snapsFor: 0, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true, web: false }, subOwner: true, subFilter: "",
   provider: null, providerZones: null, providerInfo: { configured: false },
-  regional: null, regionalLive: null, regionalOpened: null, regionalForm: { expected: "" }, world: null,
+  regional: null, regionalLive: null, regionalOpened: null, regionalForm: { expected: "", movedProvider: "", movedTo: "" }, world: null,
 };
 
 async function api(path, opts = {}) {
@@ -443,9 +447,11 @@ function updateHint() {
   else if (state.tab === "trace") text = "Trace asks the system resolver for the root servers, then sends the name to one nameserver of each zone on the way down, and to every nameserver of the last zone.";
   else if (state.tab === "propagation") text = "Run sends the name to every nameserver of its zone, and, to check the rest of the world, to Globalping (api.globalping.io) and to Google, Quad9 and OpenDNS. Those four are third parties.";
   else if (state.tab === "cutover") text = "Cutover readiness asks the system resolver and the name's own nameservers about the name, its CAA records, its _acme-challenge record and the new target, if one is entered. Nothing goes to another service, and nothing is changed.";
+  else if (state.tab === "web") text = "Web check connects to the website itself: one request for the address you enter, and one more for each redirect it follows, up to 5. Only the response headers and the certificate are read. Nothing goes to any other service.";
+  else if (state.tab === "hosts") text = "Compare hosts connects to the website itself: 3 requests to the host its DNS points at and 3 to the new host you enter, asking for the same address. Only the response headers and the certificate are read, and no redirect is followed.";
   else if (state.tab === "snapshot") text = "A snapshot asks the name's own nameservers for each common record type, so no cache is in between. It is saved on this Mac with the rest of your history. Nothing goes to another service.";
   else if (state.tab === "vendors") text = "Vendors looks up the domain's NS, MX and TXT records through the system resolver, and nothing else. The companies are recognised from a list built into dnsview.";
-  else if (state.tab === "report") text = "The report runs the hosting, vendor, email, DNSSEC and health checks through the system resolver and the domain's nameservers. The three boxes ticked below add crt.sh, the domain's registry and Team Cymru, which are third parties.";
+  else if (state.tab === "report") text = "The report runs the hosting, vendor, email, DNSSEC and health checks through the system resolver and the domain's nameservers. The website box, if ticked, connects to the site itself. The three boxes ticked below add crt.sh, the domain's registry and Team Cymru, which are third parties.";
   else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
   else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run, and up to three more times if crt.sh answers that it is busy. Each name found is then looked up through the system resolver, and one address from each network is sent to Team Cymru, a third party, unless you untick the box. Nothing is sent until you press Run.";
   else if (state.tab === "provider") text = "Provider reads your domains and records from Porkbun (api.porkbun.com), a third party, with the key from the Keychain, then asks each zone's own nameservers. It only reads. The name field above is not used.";
@@ -564,6 +570,8 @@ async function run() {
   if (state.tab === "health") return runFeature("health", "/api/health", { name });
   if (state.tab === "registration") return runFeature("registration", "/api/registration", { name });
   if (state.tab === "vendors") return runFeature("vendors", "/api/vendors", { name });
+  if (state.tab === "web") return runFeature("web", "/api/web", { name });
+  if (state.tab === "hosts") return runFeature("hosts", "/api/hosts", { name, "new": state.hostsNew.trim() });
   if (state.tab === "snapshot") return runFeature("snapshot", "/api/snapshot", { name });
   if (state.tab === "cutover") return runFeature("cutover", "/api/cutover", { name, provider: state.cutoverTo, target: state.cutoverTarget.trim() });
   if (state.tab === "report") return runFeature("report", "/api/report", { name, ...state.reportParts });
@@ -1746,7 +1754,7 @@ function renderWatch() {
   root.append(h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => { state.watchNew.clear(); act({ action: "clear_changes" }); } }, "Clear change log")));
 }
 
-const FEATURE_NAMES = { lookup: "Single lookup", compare: "Compare servers", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", vendors: "Vendors", report: "Discovery report", cutover: "Cutover readiness", snapshot: "Snapshot", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
+const FEATURE_NAMES = { lookup: "Single lookup", compare: "Compare servers", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", vendors: "Vendors", report: "Discovery report", cutover: "Cutover readiness", snapshot: "Snapshot", web: "Web check", hosts: "Compare hosts", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
 
 async function loadHistory(append) {
   const hist = state.hist;
@@ -2150,7 +2158,7 @@ async function loadServices() {
   if (state.services) return;
   state.services = [];
   try { state.services = (await apiJSON("/api/services")).services || []; } catch (e) { state.services = null; return; }
-  if (state.tab === "cutover") render();
+  if (state.tab === "cutover" || state.tab === "propagation") render();
 }
 
 function renderCutover() {
@@ -2192,6 +2200,69 @@ function renderCutover() {
   if (res.queries.length) root.append(allQueries(res));
 }
 
+function ms0(v) { return v ? Math.round(v) + " ms" : "–"; }
+
+function renderWeb() {
+  const root = $("web");
+  root.replaceChildren();
+  const res = state.web;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a hostname or a web address, such as www.example.com, and press Run. dnsview will connect to that site."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  const head = res.findings[0], ev = (head && head.evidence) || {};
+  const hero = h("div", { class: "hero " + ({ ok: "ok", warn: "warn", error: "bad" }[head.severity] || "") },
+    h("div", { class: "big" }, h("span", { class: "what" }, head.title)), h("p", {}, head.explanation));
+  root.append(hero);
+  if (ev.hops && ev.hops.length) {
+    const tbody = h("tbody", {}, ev.hops.map((hop, i) => h("tr", { class: hop.error ? "failed" : "" },
+      h("td", { class: "plain" }, String(i + 1)), h("td", {}, hop.url),
+      h("td", { class: "plain" }, hop.error ? "No response: " + hop.error : hop.status_text + (hop.location ? " → " + hop.location : "")),
+      h("td", {}, hop.addr || "–"), h("td", { class: "plain" }, hop.proto || "–"), h("td", { class: "plain" }, ms0(hop.first_byte_ms)))));
+    root.append(h("h2", {}, ev.hops.length === 1 ? "The request" : "The requests"), tableBox(["", "Address", "Answer", "Connected to", "Protocol", "First byte"], tbody));
+  }
+  renderFindings(res.findings.slice(1), root, ["cert", "seen", "hops", "requests"]);
+  const based = sourcesBox(ev.sources || []);
+  if (based) { based.open = false; based.querySelector("summary").textContent = "Every header received (" + (ev.hops || []).length + ((ev.hops || []).length === 1 ? " response)" : " responses)"); root.append(based); }
+}
+
+function renderHosts() {
+  const root = $("hosts");
+  root.replaceChildren();
+  const input = h("input", { type: "text", placeholder: "such as 203.0.113.10 or example.map.fastly.net", spellcheck: "false", autocapitalize: "off",
+    oninput: () => { state.hostsNew = input.value; }, onkeydown: e => { if (e.key === "Enter") run(); } });
+  input.value = state.hostsNew;
+  root.append(h("div", { class: "set" }, h("div", { class: "formrow tight" }, h("label", {}, "New host"), input),
+    h("p", { class: "hint" }, "The address or hostname of the new CDN or host. dnsview connects to it directly and asks for the site by name, as a visitor's browser will after the cutover.")));
+  const res = state.hosts;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter the site's hostname or address above, the new host here, and press Run. dnsview will connect to both."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  const head = res.findings[0], ev = (head && head.evidence) || {};
+  root.append(h("div", { class: "hero " + ({ ok: "ok", warn: "warn", error: "bad" }[head.severity] || "") },
+    h("div", { class: "big" }, h("span", { class: "what" }, head.title)), h("p", {}, head.explanation)));
+  const a = ev.current_side, b = ev.new_side;
+  if (a && b) {
+    const through = s => { const v = (s.seen || []).filter(x => x.kind === "cdn" || x.kind === "platform").map(x => x.name); return v.length ? v.join(", ") : "Not recognised"; };
+    const cert = s => s.hop.cert ? "Until " + fmtDay(s.hop.cert.not_after) + (s.hop.cert_problem ? " · browsers would refuse it" : "") : "–";
+    const row = (label, f) => h("tr", { class: f(a) === f(b) || label === "First byte (middle of 3)" || label === "Connected to" ? "" : "differs" }, h("th", {}, label), h("td", { class: "plain" }, f(a)), h("td", { class: "plain" }, f(b)));
+    const tbody = h("tbody", {},
+      row("Answer", s => s.hop.error ? "No response" : s.hop.status_text),
+      row("Connected to", s => s.hop.addr || "–"),
+      row("Answers through", through),
+      row("Certificate", cert),
+      row("Protocol", s => s.hop.proto || "–"),
+      row("First byte (middle of 3)", s => ms0(s.median_ms)));
+    root.append(tableBox(["", "Current host", "New host: " + ev["new"]], tbody));
+  }
+  renderFindings(res.findings.slice(1), root, ["cert", "header_diffs", "current_ms", "new_ms"]);
+}
+
 function renderReport() {
   const root = $("report");
   root.replaceChildren();
@@ -2205,6 +2276,7 @@ function renderReport() {
     tick("subdomains", "Include the CDN map of its subdomains. This sends the domain to crt.sh, a third party."),
     tick("registration", "Include its registrar and expiry date. This asks the domain's registry, a third party."),
     tick("owner", "Place hosts by their network as well as their aliases. This sends addresses to Team Cymru, a third party."),
+    tick("web", "Include the response headers and certificate of the domain and its www name. This connects to the website itself."),
     h("p", { class: "hint" }, "Untick a box to leave that part out and send nothing to that service. With the CDN map, a report can take a minute.")));
   const res = state.report;
   if (!res) {
@@ -2506,7 +2578,7 @@ async function startRegional() {
   try {
     // One run goes at a time: pressing Run again replaces the one still going.
     if (state.regional && state.regional.job && state.regional.job.active) await apiJSON("/api/propagation", { method: "POST", body: JSON.stringify({ action: "stop" }) });
-    const { run_id } = await apiJSON("/api/propagation", { method: "POST", body: JSON.stringify({ name, type: pick.all ? "A" : pick.types[0], expected: state.regionalForm.expected, regional: true }) });
+    const { run_id } = await apiJSON("/api/propagation", { method: "POST", body: JSON.stringify({ name, type: pick.all ? "A" : pick.types[0], expected: state.regionalForm.expected, moved_to: state.regionalForm.movedTo.trim() || state.regionalForm.movedProvider, regional: true }) });
     await streamRun(run_id, (ev, data) => {
       if (ev === "query") live.queries.push(data);
       else if (ev === "error") throw new Error(data.error);
@@ -2536,10 +2608,23 @@ function renderRegional(root) {
   const exp = h("input", { type: "text", placeholder: "Optional: the new value you expect, such as 203.0.113.10", "aria-label": "Expected new value (optional)", spellcheck: "false", autocapitalize: "off",
     oninput: () => { form.expected = exp.value; }, onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
   exp.value = form.expected;
+  // Cutover watch: where the name should lead, in place of one exact value.
+  loadServices();
+  const prov = h("select", { "aria-label": "Provider the name is moving to", onchange: () => { form.movedProvider = prov.value; } }, h("option", { value: "" }, "Not chosen"));
+  for (const [kind, label] of [["cdn", "CDNs"], ["platform", "Website and app platforms"], ["cloud", "Cloud hosting"]]) {
+    const got = (state.services || []).filter(v => v.kind === kind);
+    if (got.length) prov.append(h("optgroup", { label }, got.map(v => h("option", { value: v.name }, v.name))));
+  }
+  prov.value = form.movedProvider;
+  const moved = h("input", { type: "text", placeholder: "or a hostname or network, such as shop.map.fastly.net or 203.0.113.0/24", "aria-label": "Hostname or network the name is moving to", spellcheck: "false", autocapitalize: "off",
+    oninput: () => { form.movedTo = moved.value; }, onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
+  moved.value = form.movedTo;
   const perRound = view ? view.probes.reduce((n, p) => n + p.limit, 0) : 20;
   const every = view ? Math.max(1, Math.round(view.interval_s / 60)) : 5;
   root.append(h("div", { class: "set" },
     h("div", { class: "formrow tight" }, exp),
+    h("div", { class: "formrow tight" }, h("label", {}, "Cutover watch: now points at"), prov, moved),
+    h("p", { class: "hint" }, "For a move to a new CDN or host, use the cutover watch and leave the box above empty: a place counts as moved once its answer leads to that provider, hostname or network, whatever the exact addresses are."),
     h("p", { class: "hint" }, "Enter a name above, choose one record type and press Run to see how far a change has spread. Leave this box empty to look for what the zone's own nameservers return now, or enter a value to look for that. " +
       "A round asks " + perRound + " Globalping probes around the world, each using the resolver of its own network, and Google, Quad9 and OpenDNS. It is repeated every " + minutes(every) + " until every place returns the new value, for at most 24 hours, and only while dnsview is open. " +
       (view && view.token ? "A Globalping token is set, which raises its hourly limit." : "Without a token Globalping allows 250 probe tests an hour, which this pace stays inside; one run goes at a time."))));
@@ -2581,7 +2666,7 @@ function renderRegional(root) {
     total ? h("div", { class: "bar", role: "img", "aria-label": fresh + " new, " + old + " older, " + errors + " with no answer" },
       seg("new", fresh), seg("old", old), seg("err", errors)) : null,
     h("p", {}, h("b", {}, ev.name + " " + ev.type), " · looking for ", h("b", {}, ev.expected || "the value entered"),
-      ev.from_nameservers ? ", which is what the zone's own nameservers return now." : ", the value you entered."),
+      ev.from_nameservers ? ", which is what the zone's own nameservers return now." : ev.moved_to ? ", where you said the name is moving." : ", the value you entered."),
     answered ? h("p", { class: "note0" }, fresh + " return the new value" + (old ? ", " + old + " still " + (old === 1 ? "returns" : "return") + " an older answer" : "") +
       (errors ? ", " + errors + " gave an error or no answer" : "") + ". " + (old ? "Each place keeps its older answer until its cached copy runs out." : "")) : h("p", { class: "note0" }, head.explanation || ""));
   if (job && !opened) {
@@ -2649,6 +2734,8 @@ const ABOUT = {
   bench: ["Find the fastest DNS resolver for you.", "Every website visit starts with a DNS lookup, so a slow resolver slows everything. This times this Mac's resolver against well-known public ones, and any of your own, from where you are now."],
   bulk: ["Look up many names at once.", "Paste a list of names and choose the record types, and you get one table of answers that can be exported."],
   subdomains: ["Find a domain's subdomains and see where each one is hosted.", "Every certificate issued for a website is recorded in public logs. This searches those logs for names under a domain, such as shop.example.com, checks which still resolve, and names the CDN or host behind each, so you can see the whole estate at once."],
+  web: ["See what the website itself says about who serves it.", "DNS shows where a name points; the site's own answer shows more. This fetches the address once and reads the headers that CDNs, hosting platforms and security products add to a response, which confirms the CDN and often reveals a second layer or a firewall behind it. It also reads the certificate: who issued it, which names it covers and when it expires. Unlike the DNS sections, this connects to the website."],
+  hosts: ["Test a new CDN or host before pointing the site at it.", "Enter the site's address above and the new host below: an address, or the hostname the new provider gave you. dnsview asks both the current host and the new one for the same page and compares the status, the headers, the certificate and how quickly each starts to answer. Nothing in DNS is changed, so visitors are unaffected."],
   snapshot: ["See exactly what a DNS change did.", "Take a snapshot of a hostname's records before a change. Afterwards, press Compare with now beside it: dnsview reads the records again and lists what was added, what was removed and which TTLs moved. Both readings come straight from the zone's own nameservers, so the comparison shows what is published and not what a resolver still remembers. Snapshots are kept on this Mac until you clear your history."],
   cutover: ["Check a hostname is ready to move to a new CDN or host.", "Before a site's DNS record is pointed somewhere new, four things decide whether the move goes smoothly: how long resolvers keep the old answer, whether the name is allowed to be an alias, whether the new provider is allowed to get a certificate for it, and whether that certificate can be ready beforehand. This checks each one and changes nothing. Choosing the provider, or entering the hostname it gave you, makes the certificate checks specific."],
   vendors: ["See which companies a domain relies on.", "A domain's public records give away who runs its DNS, who handles its email, which services may send mail in its name, and which products it has signed up to and proved its ownership for. This reads those records and names the companies."],
@@ -2662,7 +2749,7 @@ const ABOUT = {
 };
 
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, vendors: renderVendors, report: renderReport, cutover: renderCutover, snapshot: renderSnapshot, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, vendors: renderVendors, report: renderReport, cutover: renderCutover, snapshot: renderSnapshot, web: renderWeb, hosts: renderHosts, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
   const about = ABOUT[state.tab];
   if (about) $(state.tab).prepend(h("p", { class: "about" }, h("strong", {}, about[0] + " "), about[1]));
   // Every finished result can be exported. Bulk and Performance place
@@ -2684,7 +2771,7 @@ function switchTab(tab) {
   // The type picker applies to Lookup, Compare, Trace and Propagation;
   // Overview always runs the common set. The resolver picker applies to
   // Overview and Lookup.
-  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", ...NO_RUN].includes(tab);
+  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "web", "hosts", ...NO_RUN].includes(tab);
   $("name").disabled = !token || tab === "bulk" || tab === "bench" || tab === "provider" || NO_RUN.includes(tab);
   const typed = ["lookup", "compare", "trace", "propagation", "dnssec"].includes(tab);
   $("type").disabled = !typed;

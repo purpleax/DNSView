@@ -93,3 +93,36 @@ func TestVendorRules(t *testing.T) {
 		t.Errorf("look-alike mail host matched %q", got)
 	}
 }
+
+// A cutover watch counts a place as moved when its answer leads to the
+// destination: through an alias of the provider, to the hostname given, or
+// to an address in the network given.
+func TestCutoverWatchJudgesByDestination(t *testing.T) {
+	point := func(aliases []string, answer ...string) *RegionalPoint {
+		return &RegionalPoint{answered: true, aliases: aliases, Answer: answer}
+	}
+	for _, c := range []struct {
+		to   string
+		p    *RegionalPoint
+		want string
+	}{
+		{"Fastly", point([]string{"shop.map.fastly.net"}, "192.0.2.80"), PointNew},
+		{"Fastly", point([]string{"shop.example.cdn.cloudflare.net"}, "192.0.2.80"), PointOld},
+		{"Fastly", point(nil, "CNAME shop.map.fastly.net."), PointNew},
+		{"Fastly", point(nil, "192.0.2.80"), PointOld},
+		{"shop.map.fastly.net.", point([]string{"shop.map.fastly.net"}, "192.0.2.80"), PointNew},
+		{"shop.map.fastly.net", point([]string{"other.map.fastly.net"}, "192.0.2.80"), PointOld},
+		{"192.0.2.0/24", point(nil, "192.0.2.80"), PointNew},
+		{"192.0.2.0/24", point(nil, "198.51.100.1"), PointOld},
+		{"192.0.2.80", point(nil, "192.0.2.80"), PointNew},
+	} {
+		ref, err := movedReference(c.to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		judge(c.p, "A", ref)
+		if c.p.State != c.want {
+			t.Errorf("moved to %s, answer %v via %v: %s, want %s", c.to, c.p.Answer, c.p.aliases, c.p.State, c.want)
+		}
+	}
+}

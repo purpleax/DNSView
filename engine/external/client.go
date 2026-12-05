@@ -8,6 +8,7 @@ package external
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,12 @@ type Options struct {
 	WhoisAddr func(host string) string
 	// CertPause replaces the wait between tries when crt.sh is busy. Tests only.
 	CertPause time.Duration
+	// WebAddr, if set, maps the address a web check connects to. Tests use
+	// it to reach stand-in web servers on loopback.
+	WebAddr func(addr string) string
+	// WebRootCAs replaces the certificate authorities a web check trusts.
+	// Nil means the system's. Tests only.
+	WebRootCAs *x509.CertPool
 	// Transport replaces the HTTP transport. Tests only.
 	Transport http.RoundTripper
 }

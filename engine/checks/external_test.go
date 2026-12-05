@@ -877,6 +877,25 @@ func TestRegionalDoneAndNotPublished(t *testing.T) {
 		}
 	}
 
+	// A cutover watch looks for a destination, not one value: here a
+	// network the addresses should be in.
+	res, round, err = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test", MovedTo: "192.0.2.0/24"}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !round.Done || round.Expected != "an address in 192.0.2.0/24" || round.FromNameservers {
+		t.Errorf("moved-to round: %+v", round)
+	}
+	res, round, _ = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test", MovedTo: "198.51.100.0/24"}, "", nil)
+	if round.Done || round.New != 0 || round.Old != 8 {
+		t.Errorf("moved-to round, wrong network: %+v", round)
+	}
+	// The same for a provider: nothing here is an alias into Fastly.
+	_, round, _ = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test", MovedTo: "Fastly"}, "", nil)
+	if round.Done || round.New != 0 || round.Expected != "an alias that belongs to Fastly" {
+		t.Errorf("moved-to round, provider: %+v", round)
+	}
+
 	// A value the zone does not serve: nothing can propagate.
 	res, round, _ = checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test", Expected: "192.0.2.99"}, "", nil)
 	if round.Done || round.New != 0 {
@@ -985,9 +1004,20 @@ func TestRegionalValidation(t *testing.T) {
 		{Name: "example.test", Type: "CAA", Expected: "0 issue x"},
 		{Name: "bad name", Expected: "192.0.2.1"},
 		{Name: "example.test", Type: "TXT", Expected: "a\nb"},
+		// A cutover watch takes a destination in place of a value.
+		{Name: "example.test", Type: "A", Expected: "192.0.2.1", MovedTo: "Fastly"},
+		{Name: "example.test", Type: "TXT", MovedTo: "Fastly"},
+		{Name: "example.test", Type: "A", MovedTo: "Hetzner"},
+		{Name: "example.test", Type: "A", MovedTo: "nonsense"},
+		{Name: "example.test", Type: "A", MovedTo: "192.0.2.0/99"},
 	} {
 		if err := checks.ValidateRegional(bad); err == nil {
 			t.Errorf("%+v was accepted", bad)
+		}
+	}
+	for _, to := range []string{"fastly", "shop.map.fastly.net.", "192.0.2.0/24", "2001:db8::/32"} {
+		if err := checks.ValidateRegional(checks.RegionalRequest{Name: "example.test", Type: "A", MovedTo: to}); err != nil {
+			t.Errorf("moved to %q: %v", to, err)
 		}
 	}
 	// No expected value is allowed: the nameservers supply it.

@@ -291,11 +291,11 @@ func TestReport(t *testing.T) {
 			t.Errorf("no %q section in %s", want, order)
 		}
 	}
-	if seen[checks.SecEstate] || seen[checks.SecRegistry] {
+	if seen[checks.SecEstate] || seen[checks.SecRegistry] || seen[checks.SecWeb] {
 		t.Errorf("a part that was not ticked is in the report: %s", order)
 	}
 	last := res.Findings[len(res.Findings)-1]
-	if !strings.Contains(last.Title, "Left out of this report: the CDN map (crt.sh) and registration (the registry)") {
+	if !strings.Contains(last.Title, "Left out of this report: the CDN map (crt.sh), registration (the registry), the website's headers and certificate (the site itself)") {
 		t.Errorf("last finding: %q", last.Title)
 	}
 	if sawCymru(h.Resolver) != 0 {

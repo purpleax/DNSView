@@ -15,6 +15,8 @@ It is a native Mac app with a window and a menu bar icon, and the same program i
 - Builds a one-page discovery report for a domain, exportable as Markdown
 - Checks whether a hostname is ready to move to a new CDN or host: TTL, alias rules, CAA and certificate challenge
 - Takes a snapshot of a hostname's records before a change and shows exactly what differs afterwards
+- Reads a website's response headers and certificate to confirm its CDN, spot a second layer or firewall, and check expiry
+- Tests a new CDN or host against the current one before any DNS change, and watches a cutover spread around the world
 - Benchmarks resolvers on request
 - Shows registration data (RDAP, with WHOIS as fallback) and subdomains seen in certificate transparency logs
 - Compares zones held at Porkbun against live answers, read-only

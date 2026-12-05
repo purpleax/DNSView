@@ -63,6 +63,11 @@ type RegionalRequest struct {
 	// Expected is the new value, written as it is in the zone. When it is
 	// empty the new value is whatever the zone's own nameservers return.
 	Expected string `json:"expected"`
+	// MovedTo is the cutover watch: in place of one exact value, where the
+	// name should now lead. It is a CDN or hosting service on the built-in
+	// list, a hostname the name should be an alias of, or a network such
+	// as 203.0.113.0/24 its addresses should be in. Not with Expected.
+	MovedTo string `json:"moved_to"`
 	// Since is when the re-checks began; zero for a single round.
 	Since time.Time `json:"-"`
 	// OldTTL is the longest TTL seen on an old answer in earlier rounds.
@@ -159,6 +164,18 @@ func parseRegional(req RegionalRequest) (engine.Target, uint16, string, error) {
 		return target, 0, "", fmt.Errorf("regional propagation can check %s records; %s is not one of them", strings.Join(external.GPTypes, ", "), tname)
 	}
 	exp := strings.TrimSpace(req.Expected)
+	if strings.TrimSpace(req.MovedTo) != "" {
+		if exp != "" {
+			return target, 0, "", fmt.Errorf("enter either the exact new value or where the name is moving to, not both")
+		}
+		if tname != "A" && tname != "AAAA" && tname != "CNAME" {
+			return target, 0, "", fmt.Errorf("watching for a move to a new host works with A, AAAA and CNAME records, not %s", tname)
+		}
+		if _, err := movedReference(req.MovedTo); err != nil {
+			return target, 0, "", err
+		}
+		return target, qtype, "", nil
+	}
 	switch {
 	case exp == "":
 		// The zone's nameservers supply the new value.
@@ -191,8 +208,42 @@ type reference struct {
 	aliases map[string]bool
 	// empty means the new state is that the record is gone.
 	empty bool
+	// service, when set, is a CDN or hosting service: an answer that
+	// passes through an alias belonging to it counts as new.
+	service string
+	// prefix, when valid, is a network: an address inside it counts as new.
+	prefix netip.Prefix
 	// text is the new value as shown to the user.
 	text string
+}
+
+// movedReference reads the destination of a cutover watch: a service on
+// the built-in list, a network, or a hostname to be aliased to.
+func movedReference(in string) (reference, error) {
+	in = strings.TrimSpace(in)
+	if svc := serviceNamed(in); svc != nil {
+		if len(svc.Suffixes) == 0 {
+			return reference{}, fmt.Errorf("dnsview knows %s by its networks only, not by a hostname its customers alias to; enter the hostname or network it gave you instead", svc.Name)
+		}
+		return reference{service: svc.Name, text: "an alias that belongs to " + svc.Name}, nil
+	}
+	if strings.Contains(in, "/") {
+		p, err := netip.ParsePrefix(in)
+		if err != nil || p.Bits() == 0 {
+			return reference{}, fmt.Errorf("%q is not a network such as 203.0.113.0/24", in)
+		}
+		p = p.Masked()
+		return reference{prefix: p, text: "an address in " + p.String()}, nil
+	}
+	if ip, err := netip.ParseAddr(in); err == nil {
+		return reference{values: map[string]bool{ip.String(): true}, text: ip.String()}, nil
+	}
+	t, err := engine.ParseTarget(in)
+	if err != nil || !strings.Contains(strings.TrimSuffix(t.Name, "."), ".") {
+		return reference{}, fmt.Errorf("%q is not a service dnsview knows, a hostname or a network; pick a provider or enter the hostname it gave you", in)
+	}
+	host := hostValue(t.Name)
+	return reference{aliases: map[string]bool{host: true}, values: map[string]bool{host: true}, text: "an alias of " + host}, nil
 }
 
 // typedReference is the new value the user entered.
@@ -267,6 +318,22 @@ func judge(p *RegionalPoint, tname string, ref reference) {
 	}
 	for _, a := range p.aliases {
 		if ref.aliases[a] {
+			p.State = PointNew
+		}
+		if svc := serviceByAlias(a); ref.service != "" && svc != nil && svc.Name == ref.service {
+			p.State = PointNew
+		}
+	}
+	// An answer that is only an alias is written "CNAME target".
+	for _, v := range p.Answer {
+		host := hostValue(strings.TrimPrefix(v, "CNAME "))
+		if ref.aliases[host] {
+			p.State = PointNew
+		}
+		if svc := serviceByAlias(host); ref.service != "" && svc != nil && svc.Name == ref.service && (tname == "CNAME" || strings.HasPrefix(v, "CNAME ")) {
+			p.State = PointNew
+		}
+		if ip, err := netip.ParseAddr(v); err == nil && ref.prefix.IsValid() && ref.prefix.Contains(ip) {
 			p.State = PointNew
 		}
 	}
@@ -465,6 +532,10 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	// The new value: what was typed in, or what the nameservers return.
 	ref := typedReference(expected, strings.TrimSpace(req.Expected))
 	fromNS := expected == ""
+	if strings.TrimSpace(req.MovedTo) != "" {
+		ref, _ = movedReference(req.MovedTo)
+		fromNS = false
+	}
 	if fromNS {
 		var ok bool
 		if ref, ok = nameserverReference(auth, tname); !ok {
@@ -639,10 +710,10 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	if fromNS {
 		headSources = append(headSources, pointSources(auth, nil)...)
 	} else {
-		headSources = append(headSources, srcNote("The expected value", "The new value to look for", "typed into dnsview", ref.text))
+		headSources = append(headSources, srcNote("The expected value", "What to look for", "entered in dnsview", ref.text))
 	}
 	head := engine.Finding{Evidence: map[string]any{
-		"name": name, "type": tname, "expected": ref.text, "from_nameservers": fromNS, "points": points, "reference": auth, "regions": table,
+		"name": name, "type": tname, "expected": ref.text, "from_nameservers": fromNS, "moved_to": strings.TrimSpace(req.MovedTo), "points": points, "reference": auth, "regions": table,
 		"round": round, "requests": sent, EvSources: headSources,
 	}}
 	switch {

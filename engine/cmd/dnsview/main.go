@@ -35,6 +35,8 @@ Usage:
   dnsview vendors <domain>              companies its DNS, mail and TXT records point to
   dnsview report <domain> [flags]       discovery report: hosting, vendors, email, DNS
   dnsview cutover <name> [flags]        is a hostname ready to move to a new CDN or host
+  dnsview web <name-or-url>             a site's response headers and certificate; connects to the site
+  dnsview hosts <name-or-url> --new H   the same request to the current host and to another, compared
   dnsview snapshot <name> [flags]       the records at a name now; compare with an earlier snapshot
   dnsview provider [domain]             your zones at Porkbun; records against live answers
   dnsview watch [command]               the watch list: list, add, remove, check, log
@@ -94,6 +96,7 @@ Snapshot flags:
 
 Report flags:
       --subdomains    add the CDN map; asks crt.sh, a third party
+      --web           add the response headers and certificate; connects to the website itself
       --registration  add registrar and expiry; asks the domain's registry
       --owner         place hosts by network too; asks Team Cymru
       --all           all three
@@ -115,6 +118,10 @@ Regional propagation (asks Globalping; one round of 20 probes):
   dnsview propagation <name> --regional [--expect VALUE] [-t TYPE]
                       which regions already return the new value. Without
                       --expect, that is what the zone's nameservers return
+  dnsview propagation <name> --regional --moved-to WHERE
+                      cutover watch: which regions already lead to WHERE, a
+                      provider on the built-in list, a hostname the name
+                      should alias to, or a network such as 203.0.113.0/24
 
 Registration, subdomains, provider and --regional call third parties, and
 only when you run them: the registry's RDAP or WHOIS server, crt.sh,
@@ -194,6 +201,10 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return vendors(args[1:], stdout, stderr, engine.Options{})
 	case "cutover":
 		return cutover(args[1:], stdout, stderr, engine.Options{})
+	case "web":
+		return web(args[1:], stdout, stderr, engine.Options{})
+	case "hosts":
+		return hosts(args[1:], stdout, stderr, engine.Options{})
 	case "snapshot":
 		return snapshot(args[1:], stdout, stderr, engine.Options{})
 	case "report":

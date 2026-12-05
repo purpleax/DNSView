@@ -154,7 +154,7 @@ func serialOf(q engine.Query) string {
 func propagation(in []string, stdin *os.File, stdout, stderr io.Writer, opts engine.Options) int {
 	for _, arg := range in {
 		if arg == "--regional" {
-			a, err := parseArgs(in, map[string]string{"-t": "type", "--type": "type", "--expect": "expect"}, "--json", "--regional")
+			a, err := parseArgs(in, map[string]string{"-t": "type", "--type": "type", "--expect": "expect", "--moved-to": "moved"}, "--json", "--regional")
 			if err != nil {
 				return usageError(stderr, err)
 			}

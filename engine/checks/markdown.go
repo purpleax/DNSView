@@ -18,7 +18,7 @@ var featureLabels = map[string]string{
 	"propagation": "Propagation check", "dnssec": "DNSSEC validation", "health": "Zone health",
 	"email": "Email records", "edge": "Edge and CDN view", "bulk": "Bulk lookup", "bench": "Resolver benchmark",
 	"subdomains": "Subdomain discovery", "registration": "Registration data", "provider": "Provider view", "regional": "Regional propagation",
-	"vendors": "Vendor footprint", "report": "Discovery report", "cutover": "Cutover readiness", "snapshot": "Snapshot",
+	"vendors": "Vendor footprint", "report": "Discovery report", "cutover": "Cutover readiness", "snapshot": "Snapshot", "web": "Web check", "hosts": "Host comparison",
 }
 
 var severityLabels = map[string]string{SevOK: "OK", SevInfo: "Note", SevWarn: "Warning", SevError: "Problem"}

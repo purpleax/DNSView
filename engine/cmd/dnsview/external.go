@@ -166,6 +166,57 @@ func cutover(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 	return worst(res)
 }
 
+// web prints what a site's response headers and certificate show.
+func web(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+	name, asJSON, err := oneName(in, "hostname or web address")
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if err := checks.ValidateWeb(checks.WebRequest{Name: name}); err != nil {
+		return usageError(stderr, err)
+	}
+	e := engine.New(opts)
+	res, err := checks.Web(context.Background(), newExternal(e.Log()), checks.WebRequest{Name: name}, nil)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if asJSON {
+		printJSON(stdout, res)
+		return worst(res)
+	}
+	printFindings(stdout, res.Findings)
+	return worst(res)
+}
+
+// hosts compares a site as its current host and another host serve it.
+func hosts(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+	a, err := parseArgs(in, map[string]string{"--new": "new"}, "--json")
+	if err == nil && len(a.names) != 1 {
+		err = fmt.Errorf("give exactly one hostname or web address")
+	}
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	req := checks.HostsRequest{Name: a.names[0]}
+	if v := a.values["new"]; len(v) > 0 {
+		req.New = v[len(v)-1]
+	}
+	if err := checks.ValidateHosts(req); err != nil {
+		return usageError(stderr, err)
+	}
+	e := engine.New(opts)
+	res, err := checks.Hosts(context.Background(), newExternal(e.Log()), req, nil)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if a.bools["--json"] {
+		printJSON(stdout, res)
+		return worst(res)
+	}
+	printFindings(stdout, res.Findings)
+	return worst(res)
+}
+
 // snapshot prints the records published at a name. With --compare it
 // reads an earlier snapshot saved with --json and prints what differs.
 func snapshot(in []string, stdout, stderr io.Writer, opts engine.Options) int {
@@ -215,7 +266,7 @@ func snapshot(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 // report prints a discovery report. The parts that contact a third party
 // are left out unless asked for.
 func report(in []string, stdout, stderr io.Writer, opts engine.Options) int {
-	a, err := parseArgs(in, nil, "--json", "--subdomains", "--registration", "--owner", "--all")
+	a, err := parseArgs(in, nil, "--json", "--subdomains", "--registration", "--owner", "--all", "--web")
 	if err == nil && len(a.names) != 1 {
 		err = fmt.Errorf("give exactly one domain name")
 	}
@@ -225,7 +276,7 @@ func report(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 	all := a.bools["--all"]
 	e := engine.New(opts)
 	res, err := checks.Report(context.Background(), e, newExternal(e.Log()), checks.ReportRequest{Name: a.names[0],
-		Subdomains: all || a.bools["--subdomains"], Registration: all || a.bools["--registration"], Owner: all || a.bools["--owner"]}, nil)
+		Subdomains: all || a.bools["--subdomains"], Registration: all || a.bools["--registration"], Owner: all || a.bools["--owner"], Web: a.bools["--web"]}, nil)
 	if err != nil {
 		return usageError(stderr, err)
 	}
@@ -331,6 +382,9 @@ func regional(a args, stdin *os.File, stdout, stderr io.Writer, opts engine.Opti
 	req := checks.RegionalRequest{Name: a.names[0]}
 	if v := a.values["expect"]; len(v) == 1 {
 		req.Expected = v[0]
+	}
+	if v := a.values["moved"]; len(v) > 0 {
+		req.MovedTo = v[len(v)-1]
 	}
 	if t := a.values["type"]; len(t) == 1 {
 		req.Type = t[0]
