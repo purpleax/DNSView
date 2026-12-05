@@ -21,14 +21,14 @@ type Result struct {
 // Finding is one conclusion of a check: a severity, a plain-language
 // explanation and the raw evidence behind it.
 type Finding struct {
-	Severity    string         `json:"severity"`
-	Title       string         `json:"title"`
-	Explanation string         `json:"explanation"`
+	Severity    string `json:"severity"`
+	Title       string `json:"title"`
+	Explanation string `json:"explanation"`
 	// Plain says the same thing for someone who does not work with DNS:
 	// what it means and whether anything needs doing, with no record
 	// types or protocol terms. The discovery report leads with it.
-	Plain string `json:"plain,omitempty"`
-	Evidence    map[string]any `json:"evidence"`
+	Plain    string         `json:"plain,omitempty"`
+	Evidence map[string]any `json:"evidence"`
 }
 
 // Source is one thing a finding rests on: a question, who it was put to and
