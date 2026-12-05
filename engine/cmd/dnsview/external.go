@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -154,6 +155,52 @@ func cutover(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 		return usageError(stderr, err)
 	}
 	res, err := checks.Cutover(context.Background(), engine.New(opts), req, nil)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if a.bools["--json"] {
+		printJSON(stdout, res)
+		return worst(res)
+	}
+	printFindings(stdout, res.Findings)
+	return worst(res)
+}
+
+// snapshot prints the records published at a name. With --compare it
+// reads an earlier snapshot saved with --json and prints what differs.
+func snapshot(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+	a, err := parseArgs(in, map[string]string{"--compare": "compare"}, "--json")
+	if err == nil && len(a.names) > 1 {
+		err = fmt.Errorf("give one hostname")
+	}
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	req := checks.SnapshotRequest{}
+	if len(a.names) == 1 {
+		req.Name = a.names[0]
+	}
+	if files := a.values["compare"]; len(files) > 0 {
+		data, err := os.ReadFile(files[len(files)-1])
+		if err != nil {
+			return usageError(stderr, fmt.Errorf("cannot read the earlier snapshot: %v", err))
+		}
+		var old engine.Result
+		if err := json.Unmarshal(data, &old); err != nil {
+			return usageError(stderr, fmt.Errorf("%s is not a snapshot saved with --json: %v", files[len(files)-1], err))
+		}
+		req.Before = &old
+		if req.Name == "" {
+			req.Name = old.Target
+		}
+	}
+	if req.Name == "" {
+		return usageError(stderr, fmt.Errorf("give the hostname to take a snapshot of"))
+	}
+	if err := checks.ValidateSnapshot(req); err != nil {
+		return usageError(stderr, err)
+	}
+	res, err := checks.Snapshot(context.Background(), engine.New(opts), req, nil)
 	if err != nil {
 		return usageError(stderr, err)
 	}

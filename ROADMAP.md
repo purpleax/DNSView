@@ -2,15 +2,11 @@
 
 Ideas for future versions of dnsview. Nothing below is built yet, and nothing is promised or dated. The list was written on 5 December 2026 for anyone finding out how a domain's sites are set up, or moving a hostname from one CDN or host to another. No feature is tied to one provider: each works from the built-in list of CDNs and hosting services, or from a target the user enters.
 
-The suggested next item is the before and after snapshot.
+The suggested next item is the cutover watch.
 
-Built since this list was written: all four customer discovery items. The whole-estate CDN map is in Subdomains & CDN map, the vendor footprint is in Vendors, multi-CDN and steering detection is in CDN & Hosting, and the discovery report is its own section. The report exports as Markdown; a PDF export is not built. The cutover readiness check is built too, as its own section under Change and cutover.
+Built since this list was written: all four customer discovery items. The whole-estate CDN map is in Subdomains & CDN map, the vendor footprint is in Vendors, multi-CDN and steering detection is in CDN & Hosting, and the discovery report is its own section. The report exports as Markdown; a PDF export is not built. The cutover readiness check and the before and after snapshot are built too, each as its own section under Change and cutover.
 
 ## Proof of concept and cutover (DNS only)
-
-### Before and after snapshot
-
-Save a hostname's answers before a change and show what differs afterwards. History keeps every run, but cannot yet compare two of them.
 
 ### Cutover watch
 

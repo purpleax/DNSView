@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"dnsview/engine"
 	"dnsview/external"
 	"dnsview/static"
+	"dnsview/store"
 )
 
 // SetExternal replaces the client for third-party services. Tests point it
@@ -93,6 +95,43 @@ func (s *Server) handleCutover(w http.ResponseWriter, r *http.Request) {
 	}
 	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
 		return checks.Cutover(ctx, s.eng, req, emit)
+	})
+}
+
+// snapshotBody is the JSON accepted by /api/snapshot.
+type snapshotBody struct {
+	Name string `json:"name"`
+	// Before is the history ID of an earlier snapshot to compare with.
+	Before int64 `json:"before"`
+}
+
+func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
+	var body snapshotBody
+	if !readJSON(w, r, &body) {
+		return
+	}
+	req := checks.SnapshotRequest{Name: body.Name}
+	if body.Before != 0 {
+		old, err := s.store.HistoryResult(body.Before)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "that snapshot is no longer saved; history may have been cleared")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "cannot read the saved snapshot: "+err.Error())
+			return
+		}
+		req.Before = old
+		if req.Name == "" {
+			req.Name = old.Target
+		}
+	}
+	if err := checks.ValidateSnapshot(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.start(w, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Snapshot(ctx, s.eng, req, emit)
 	})
 }
 

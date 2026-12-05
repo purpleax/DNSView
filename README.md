@@ -14,6 +14,7 @@ It is a native Mac app with a window and a menu bar icon, and the same program i
 - Lists the companies a domain relies on, from its DNS, mail and TXT records
 - Builds a one-page discovery report for a domain, exportable as Markdown
 - Checks whether a hostname is ready to move to a new CDN or host: TTL, alias rules, CAA and certificate challenge
+- Takes a snapshot of a hostname's records before a change and shows exactly what differs afterwards
 - Benchmarks resolvers on request
 - Shows registration data (RDAP, with WHOIS as fallback) and subdomains seen in certificate transparency logs
 - Compares zones held at Porkbun against live answers, read-only

@@ -136,6 +136,12 @@ The regional view is a sample, not a census: each probe reports what one network
   - Certificate ahead of time: whether an `_acme-challenge` record exists and which provider it hands the proof to
   - The new provider is optional: it is picked from the built-in list of CDNs and hosting services, or worked out from the target hostname the provider gave, which is also checked to lead to an address. No provider is treated specially
   - The built-in lists of certificate authorities and of DNS hosts' apex features are written from public documentation and can fall behind; findings that rest on them say so
+- Before and after snapshot: reads the records at a hostname (A, AAAA, CNAME, MX, TXT, NS, CAA, HTTPS and SOA) from the zone's own nameservers, so no cache is in between, and saves the result in history like any other run. Nothing goes to another service
+  - Compare with now: against a saved snapshot of the same name, the records are read again and each is marked added, removed, TTL changed or the same, with a finding for each record type that differs showing the earlier and the current answer
+  - An SOA record that differs only in its serial is reported as the zone having been edited, not as a change at the name. A changed CNAME says which provider it moved from and to, when the built-in list knows them
+  - If the nameservers cannot be found the system resolver is asked instead; the result says so, and TTLs are then not compared
+  - A comparison carries the new records, so it can be the starting point of the next one. Snapshots are removed with the rest of history
+  - On the command line a snapshot is saved with `--json` and compared with `--compare FILE`, since the command line does not write to history
 - Discovery report: runs the hosting, vendor, email, DNSSEC and health checks for a domain and gathers their headlines under sections, exportable as Markdown. The CDN map (crt.sh), registration (the registry) and network-owner lookup (Team Cymru) are each included only when ticked; all three are ticked by default in the page and off on the command line
 - Overview opens with a card for each area giving its headline: hosting (from the aliases only), email, DNS provider (named from the nameservers with a built-in list) and DNSSEC run with the lookup; registration, subdomains and the network-owner check wait for a button on their card, because they contact a third party
 - EDNS Client Subnet testing: send a chosen source subnet to see how answers change by region
@@ -327,7 +333,7 @@ UI and menu bar to engine:
 
 - Every request carries `Authorization: Bearer <token>`; the shell injects the token into the web view at load, and the menu bar code uses it directly
 - `GET /api/health` returns version and uptime
-- `POST /api/<feature>` starts a run for each feature: `lookup`, `compare`, `trace`, `propagation`, `dnssec`, `health`, `email`, `edge`, `bulk`, `bench`, `subdomains`, `registration`, `provider`, `cutover`
+- `POST /api/<feature>` starts a run for each feature: `lookup`, `compare`, `trace`, `propagation`, `dnssec`, `health`, `email`, `edge`, `bulk`, `bench`, `subdomains`, `registration`, `provider`, `cutover`, `snapshot`
 - `GET /api/services` returns the built-in list of CDNs and hosting services, for the provider picker; it looks nothing up
 - Long runs return a run ID at once and stream results from `GET /api/runs/<id>/events` as server-sent events
 - `GET` and `POST` on `/api/profiles`, `/api/watch`, `/api/history` and `/api/settings` manage stored data

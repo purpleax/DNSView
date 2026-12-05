@@ -35,6 +35,7 @@ Usage:
   dnsview vendors <domain>              companies its DNS, mail and TXT records point to
   dnsview report <domain> [flags]       discovery report: hosting, vendors, email, DNS
   dnsview cutover <name> [flags]        is a hostname ready to move to a new CDN or host
+  dnsview snapshot <name> [flags]       the records at a name now; compare with an earlier snapshot
   dnsview provider [domain]             your zones at Porkbun; records against live answers
   dnsview watch [command]               the watch list: list, add, remove, check, log
   dnsview history [text]                runs saved by the app; show <id>, clear
@@ -86,6 +87,10 @@ Cutover flags:
       --target HOST   the hostname the new provider says to point it at
       --json          print the same JSON the API returns
   Both are optional. With neither, the certificate checks report what is published.
+
+Snapshot flags:
+      --json          print the snapshot as JSON; save it to a file to compare with later
+      --compare FILE  an earlier snapshot saved with --json; prints what has changed since
 
 Report flags:
       --subdomains    add the CDN map; asks crt.sh, a third party
@@ -189,6 +194,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return vendors(args[1:], stdout, stderr, engine.Options{})
 	case "cutover":
 		return cutover(args[1:], stdout, stderr, engine.Options{})
+	case "snapshot":
+		return snapshot(args[1:], stdout, stderr, engine.Options{})
 	case "report":
 		return report(args[1:], stdout, stderr, engine.Options{})
 	case "provider":

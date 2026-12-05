@@ -135,7 +135,7 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
 .hero .bar.estate span.s0 { background: var(--s0); } .hero .bar.estate span.s1 { background: var(--s1); } .hero .bar.estate span.s2 { background: var(--s2); } .hero .bar.estate span.s3 { background: var(--s3); }
 .hero .bar.estate span.s4 { background: var(--s4); } .hero .bar.estate span.s5 { background: var(--s5); } .hero .bar.estate span.s6 { background: var(--s6); }
 .pill.vendor { margin: 0 6px 4px 0; font-weight: 500; cursor: default; }
-.proof { margin: 8px 0; } .proof td { vertical-align: top; } .proof td .rec { overflow-wrap: anywhere; } .proof td.plain { font-family: inherit; }
+.proof { margin: 8px 0; } .proof td { vertical-align: top; } .proof td .rec { overflow-wrap: anywhere; } .proof td.plain { font-family: inherit; } .proof td:first-child { min-width: 72px; }
 table.kv.checklist td { padding-right: 12px; vertical-align: top; } table.kv.checklist th { vertical-align: top; white-space: nowrap; }
 table.kv.vendors { margin: 8px 0 4px; } table.kv.vendors th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 12px 4px 0; border: 0; } table.kv.vendors td { border: 0; padding: 4px 0; }
 .estatekey { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -255,6 +255,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
     <button role="tab" data-tab="health" aria-selected="false">Health</button>
     <div class="grp" role="presentation">Change and cutover</div>
     <button role="tab" data-tab="cutover" aria-selected="false">Cutover readiness</button>
+    <button role="tab" data-tab="snapshot" aria-selected="false">Before and after</button>
     <button role="tab" data-tab="propagation" aria-selected="false">Propagation</button>
     <div class="grp" role="presentation">Monitor</div>
     <button role="tab" data-tab="watch" aria-selected="false">Watch<span id="watchbadge" class="badge hidden"></span></button>
@@ -298,6 +299,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
   <section id="provider" class="hidden"></section>
   <section id="vendors" class="hidden"></section>
   <section id="cutover" class="hidden"></section>
+  <section id="snapshot" class="hidden"></section>
   <section id="report" class="hidden"></section>
   <section id="watch" class="hidden"></section>
   <section id="history" class="hidden"></section>
@@ -345,9 +347,9 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "subdomains", "registration", "provider", "vendors", "report", "cutover", "watch", "history", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "watch", "history", "system", "settings", "log"];
 // Tabs whose section shows one result, which can be exported.
-const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover"];
+const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
@@ -361,7 +363,7 @@ const state = {
   watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
   hist: { items: [], total: 0, q: "", feature: "", more: false, confirm: false, loaded: false },
   benchRuns: null,
-  registration: null, subdomains: null, vendors: null, report: null, cutover: null, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true }, subOwner: true, subFilter: "",
+  registration: null, subdomains: null, vendors: null, report: null, cutover: null, snapshot: null, snaps: null, snapsFor: 0, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true }, subOwner: true, subFilter: "",
   provider: null, providerZones: null, providerInfo: { configured: false },
   regional: null, regionalLive: null, regionalOpened: null, regionalForm: { expected: "" }, world: null,
 };
@@ -441,6 +443,7 @@ function updateHint() {
   else if (state.tab === "trace") text = "Trace asks the system resolver for the root servers, then sends the name to one nameserver of each zone on the way down, and to every nameserver of the last zone.";
   else if (state.tab === "propagation") text = "Run sends the name to every nameserver of its zone, and, to check the rest of the world, to Globalping (api.globalping.io) and to Google, Quad9 and OpenDNS. Those four are third parties.";
   else if (state.tab === "cutover") text = "Cutover readiness asks the system resolver and the name's own nameservers about the name, its CAA records, its _acme-challenge record and the new target, if one is entered. Nothing goes to another service, and nothing is changed.";
+  else if (state.tab === "snapshot") text = "A snapshot asks the name's own nameservers for each common record type, so no cache is in between. It is saved on this Mac with the rest of your history. Nothing goes to another service.";
   else if (state.tab === "vendors") text = "Vendors looks up the domain's NS, MX and TXT records through the system resolver, and nothing else. The companies are recognised from a list built into dnsview.";
   else if (state.tab === "report") text = "The report runs the hosting, vendor, email, DNSSEC and health checks through the system resolver and the domain's nameservers. The three boxes ticked below add crt.sh, the domain's registry and Team Cymru, which are third parties.";
   else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
@@ -561,6 +564,7 @@ async function run() {
   if (state.tab === "health") return runFeature("health", "/api/health", { name });
   if (state.tab === "registration") return runFeature("registration", "/api/registration", { name });
   if (state.tab === "vendors") return runFeature("vendors", "/api/vendors", { name });
+  if (state.tab === "snapshot") return runFeature("snapshot", "/api/snapshot", { name });
   if (state.tab === "cutover") return runFeature("cutover", "/api/cutover", { name, provider: state.cutoverTo, target: state.cutoverTarget.trim() });
   if (state.tab === "report") return runFeature("report", "/api/report", { name, ...state.reportParts });
   if (state.tab === "subdomains") { state.subFilter = ""; return runFeature("subdomains", "/api/subdomains", { name, owner: state.subOwner }); }
@@ -1742,7 +1746,7 @@ function renderWatch() {
   root.append(h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => { state.watchNew.clear(); act({ action: "clear_changes" }); } }, "Clear change log")));
 }
 
-const FEATURE_NAMES = { lookup: "Single lookup", compare: "Compare servers", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", vendors: "Vendors", report: "Discovery report", cutover: "Cutover readiness", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
+const FEATURE_NAMES = { lookup: "Single lookup", compare: "Compare servers", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", vendors: "Vendors", report: "Discovery report", cutover: "Cutover readiness", snapshot: "Snapshot", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
 
 async function loadHistory(append) {
   const hist = state.hist;
@@ -2071,6 +2075,73 @@ function renderVendors() {
   }
   renderFindings(res.findings, root, ["vendors"]);
   if (res.queries.length) root.append(allQueries(res));
+}
+
+// loadSnaps fetches the saved snapshots, newest first. It runs again after
+// each new one is saved.
+async function loadSnaps() {
+  const latest = (state.snapshot && state.snapshot.history_id) || 0;
+  if (state.snaps && state.snapsFor === latest) return;
+  if (state.snapsLoading) return;
+  state.snapsLoading = true;
+  try { state.snaps = (await apiJSON("/api/history?feature=snapshot&limit=100")).items || []; } catch (e) { state.snaps = []; }
+  state.snapsFor = latest;
+  state.snapsLoading = false;
+  if (state.tab === "snapshot") render();
+}
+
+const DIFF_PILL = { added: ["ok", "Added"], removed: ["bad", "Removed"], ttl: ["warn", "TTL changed"], same: ["idle", "Same"] };
+
+function renderSnapshot() {
+  const root = $("snapshot");
+  root.replaceChildren();
+  loadSnaps();
+  const res = state.snapshot;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter the hostname you are about to change, such as www.example.com, and press Run to take a snapshot of its records."));
+  } else {
+    root.append(summaryLine(res));
+    if (!res.pending) {
+      const head = res.findings[0], ev = (head && head.evidence) || {};
+      const tbody = h("tbody", {});
+      if (ev.diff) {
+        for (const d of ev.diff) {
+          const [cls, label] = DIFF_PILL[d.state] || ["idle", d.state];
+          const ttl = d.state === "ttl" ? d.ttl_before + " → " + d.ttl_after : d.state === "removed" ? String(d.ttl_before) : String(d.ttl_after);
+          tbody.append(h("tr", { class: d.state === "same" ? "" : "differs" }, h("td", { class: "plain" }, h("span", { class: "pill " + cls }, label)), h("td", {}, d.type), h("td", {}, d.data), h("td", {}, ttl)));
+        }
+      } else {
+        for (const r of ev.records || []) tbody.append(h("tr", {}, h("td", {}, r.type), h("td", {}, r.data), h("td", {}, String(r.ttl))));
+      }
+      const hero = h("div", { class: "hero " + ({ ok: "ok", warn: "warn", error: "bad" }[head.severity] || "") },
+        h("div", { class: "big" }, h("span", { class: "what" }, head.title)), h("p", {}, head.explanation));
+      root.append(hero);
+      if (tbody.children.length) root.append(tableBox(ev.diff ? ["Change", "Type", "Record", "TTL (s)"] : ["Type", "Record", "TTL (s)"], tbody));
+      renderFindings(res.findings.slice(1), root);
+      const based = sourcesBox((head.evidence && head.evidence.sources) || []);
+      if (based) { based.open = false; root.append(based); }
+      if (res.queries.length) root.append(allQueries(res));
+    }
+  }
+  root.append(h("h2", {}, "Saved snapshots"));
+  const typed = $("name").value.trim().toLowerCase().replace(/\.$/, "");
+  const all = state.snaps || [];
+  const mine = typed ? all.filter(it => it.target.toLowerCase() === typed) : all;
+  const list = mine.length ? mine : all;
+  if (!state.snaps) root.append(h("p", { class: "note" }, "Loading…"));
+  else if (!all.length) root.append(h("p", { class: "note" }, "None yet. Take one before you make a change."));
+  else {
+    if (typed && !mine.length) root.append(h("p", { class: "note" }, "None for " + typed + " yet. These are of other names."));
+    const tbody = h("tbody", {}, list.map(it => h("tr", {},
+      h("td", {}, it.target), h("td", { class: "plain" }, fmtTime(it.started)), h("td", { class: "plain" }, it.summary),
+      h("td", { class: "plain" }, h("button", { class: "mini", type: "button", onclick: () => {
+        if (state.running) return;
+        $("name").value = it.target;
+        runFeature("snapshot", "/api/snapshot", { name: it.target, before: it.id });
+      } }, "Compare with now")))));
+    root.append(tableBox(["Name", "Taken", "What it held", ""], tbody));
+    root.append(h("p", { class: "hint" }, "A comparison is saved as a snapshot too, so it can be the starting point for the next one. Remove snapshots in History."));
+  }
 }
 
 // loadServices fetches the built-in list of CDNs and hosting services once,
@@ -2578,6 +2649,7 @@ const ABOUT = {
   bench: ["Find the fastest DNS resolver for you.", "Every website visit starts with a DNS lookup, so a slow resolver slows everything. This times this Mac's resolver against well-known public ones, and any of your own, from where you are now."],
   bulk: ["Look up many names at once.", "Paste a list of names and choose the record types, and you get one table of answers that can be exported."],
   subdomains: ["Find a domain's subdomains and see where each one is hosted.", "Every certificate issued for a website is recorded in public logs. This searches those logs for names under a domain, such as shop.example.com, checks which still resolve, and names the CDN or host behind each, so you can see the whole estate at once."],
+  snapshot: ["See exactly what a DNS change did.", "Take a snapshot of a hostname's records before a change. Afterwards, press Compare with now beside it: dnsview reads the records again and lists what was added, what was removed and which TTLs moved. Both readings come straight from the zone's own nameservers, so the comparison shows what is published and not what a resolver still remembers. Snapshots are kept on this Mac until you clear your history."],
   cutover: ["Check a hostname is ready to move to a new CDN or host.", "Before a site's DNS record is pointed somewhere new, four things decide whether the move goes smoothly: how long resolvers keep the old answer, whether the name is allowed to be an alias, whether the new provider is allowed to get a certificate for it, and whether that certificate can be ready beforehand. This checks each one and changes nothing. Choosing the provider, or entering the hostname it gave you, makes the certificate checks specific."],
   vendors: ["See which companies a domain relies on.", "A domain's public records give away who runs its DNS, who handles its email, which services may send mail in its name, and which products it has signed up to and proved its ownership for. This reads those records and names the companies."],
   report: ["One page about a domain, ready to share.", "This runs the discovery checks together and gathers their headlines: where the site is hosted, the CDN map of its subdomains, the companies it relies on, its email setup, its DNS security and its registration. Download it as Markdown to paste into your notes."],
@@ -2590,7 +2662,7 @@ const ABOUT = {
 };
 
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, vendors: renderVendors, report: renderReport, cutover: renderCutover, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, vendors: renderVendors, report: renderReport, cutover: renderCutover, snapshot: renderSnapshot, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
   const about = ABOUT[state.tab];
   if (about) $(state.tab).prepend(h("p", { class: "about" }, h("strong", {}, about[0] + " "), about[1]));
   // Every finished result can be exported. Bulk and Performance place
@@ -2612,7 +2684,7 @@ function switchTab(tab) {
   // The type picker applies to Lookup, Compare, Trace and Propagation;
   // Overview always runs the common set. The resolver picker applies to
   // Overview and Lookup.
-  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", ...NO_RUN].includes(tab);
+  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", ...NO_RUN].includes(tab);
   $("name").disabled = !token || tab === "bulk" || tab === "bench" || tab === "provider" || NO_RUN.includes(tab);
   const typed = ["lookup", "compare", "trace", "propagation", "dnssec"].includes(tab);
   $("type").disabled = !typed;

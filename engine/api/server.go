@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/vendors", s.handleVendors)
 	mux.HandleFunc("POST /api/cutover", s.handleCutover)
 	mux.HandleFunc("GET /api/services", s.handleServices)
+	mux.HandleFunc("POST /api/snapshot", s.handleSnapshot)
 	mux.HandleFunc("POST /api/report", s.handleReport)
 	mux.HandleFunc("GET /api/provider", s.handleProviderGet)
 	mux.HandleFunc("POST /api/provider", s.handleProvider)
