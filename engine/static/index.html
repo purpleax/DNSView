@@ -25,9 +25,8 @@
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
 button, input, select { font: inherit; color: inherit; }
-header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 20px 0; position: sticky; top: 0; z-index: 2; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 20px 10px; position: sticky; top: 0; z-index: 2; }
 .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.bar .brand { font-weight: 650; font-size: 16px; margin-right: 6px; }
 input[type=text], select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; height: 32px; }
 input[type=text]:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #name { flex: 1 1 260px; min-width: 180px; font-family: var(--mono); }
@@ -37,10 +36,22 @@ input[type=text]:focus, select:focus, button:focus-visible { outline: 2px solid 
 .primary { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 7px; height: 32px; padding: 0 18px; font-weight: 600; cursor: pointer; }
 .primary:disabled, select:disabled, input:disabled { opacity: .5; cursor: default; }
 .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
-nav { display: flex; gap: 2px; margin-top: 10px; align-items: flex-end; flex-wrap: wrap; }
-nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 7px 12px; cursor: pointer; color: var(--muted); }
-nav button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
-nav .spacer { flex: 1; }
+body { display: grid; grid-template-columns: 196px minmax(0, 1fr); min-height: 100vh; }
+#side { background: var(--panel); border-right: 1px solid var(--line); padding: 12px 8px 20px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+#side .brand { font-weight: 650; font-size: 16px; padding: 2px 8px 0; }
+nav { display: flex; flex-direction: column; gap: 1px; }
+nav .grp { color: var(--muted); font-size: 11px; margin: 14px 8px 3px; }
+nav .rule { border-top: 1px solid var(--line); margin: 12px 0 6px; }
+nav button { background: none; border: 0; border-radius: 6px; padding: 5px 8px; cursor: pointer; color: var(--text); text-align: left; }
+nav button:hover { background: var(--row); }
+nav button[aria-selected=true] { background: var(--idle-bg); font-weight: 600; }
+/* In a narrow window the sections go across the top instead. */
+@media (max-width: 720px) {
+  body { display: block; }
+  #side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  nav { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  nav .grp { margin: 0 2px 0 10px; } nav .rule { display: none; }
+}
 main { padding: 18px 20px 60px; max-width: 1180px; margin: 0 auto; }
 .hidden { display: none !important; }
 .empty { color: var(--muted); padding: 40px 0; text-align: center; }
@@ -200,9 +211,40 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
 </style>
 </head>
 <body>
+<aside id="side">
+  <div class="brand">dnsview</div>
+  <nav role="tablist" aria-orientation="vertical" aria-label="Sections">
+    <div class="grp" role="presentation">Look up</div>
+    <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+    <button role="tab" data-tab="lookup" aria-selected="false">Single lookup</button>
+    <button role="tab" data-tab="bulk" aria-selected="false">Bulk</button>
+    <div class="grp" role="presentation">Discover a domain</div>
+    <button role="tab" data-tab="edge" aria-selected="false">CDN &amp; Hosting</button>
+    <button role="tab" data-tab="email" aria-selected="false">Email</button>
+    <button role="tab" data-tab="subdomains" aria-selected="false">Subdomains</button>
+    <button role="tab" data-tab="registration" aria-selected="false">Registration</button>
+    <div class="grp" role="presentation">Troubleshoot</div>
+    <button role="tab" data-tab="compare" aria-selected="false">Compare servers</button>
+    <button role="tab" data-tab="trace" aria-selected="false">Trace</button>
+    <button role="tab" data-tab="dnssec" aria-selected="false">DNSSEC</button>
+    <button role="tab" data-tab="health" aria-selected="false">Health</button>
+    <div class="grp" role="presentation">Change and cutover</div>
+    <button role="tab" data-tab="propagation" aria-selected="false">Propagation</button>
+    <div class="grp" role="presentation">Monitor</div>
+    <button role="tab" data-tab="watch" aria-selected="false">Watch<span id="watchbadge" class="badge hidden"></span></button>
+    <button role="tab" data-tab="history" aria-selected="false">History</button>
+    <div class="grp" role="presentation">This Mac</div>
+    <button role="tab" data-tab="system" aria-selected="false">Resolvers</button>
+    <button role="tab" data-tab="bench" aria-selected="false">Performance</button>
+    <button role="tab" data-tab="provider" id="providertab" class="hidden" aria-selected="false">Provider</button>
+    <div class="rule" role="presentation"></div>
+    <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+    <button role="tab" data-tab="log" aria-selected="false">Request log</button>
+  </nav>
+</aside>
+<div id="content">
 <header>
   <form class="bar" id="form" autocomplete="off">
-    <span class="brand">dnsview</span>
     <input type="text" id="name" placeholder="Name or IP address, such as example.com" aria-label="Name or IP address" spellcheck="false" autocapitalize="off" autofocus>
     <select id="type" aria-label="Record type"></select>
     <input type="text" id="typenum" class="hidden" placeholder="Type no." aria-label="Record type number" inputmode="numeric">
@@ -211,28 +253,6 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
     <button class="primary" id="run" type="submit">Run</button>
   </form>
   <p class="hint" id="hint"></p>
-  <nav role="tablist">
-    <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
-    <button role="tab" data-tab="lookup" aria-selected="false">Lookup</button>
-    <button role="tab" data-tab="compare" aria-selected="false">Compare</button>
-    <button role="tab" data-tab="trace" aria-selected="false">Trace</button>
-    <button role="tab" data-tab="propagation" aria-selected="false">Propagation</button>
-    <button role="tab" data-tab="dnssec" aria-selected="false">DNSSEC</button>
-    <button role="tab" data-tab="health" aria-selected="false">Health</button>
-    <button role="tab" data-tab="email" aria-selected="false">Email</button>
-    <button role="tab" data-tab="edge" aria-selected="false">CDN &amp; Hosting</button>
-    <button role="tab" data-tab="bench" aria-selected="false">Performance</button>
-    <button role="tab" data-tab="bulk" aria-selected="false">Bulk</button>
-    <button role="tab" data-tab="subdomains" aria-selected="false">Subdomains</button>
-    <button role="tab" data-tab="registration" aria-selected="false">Registration</button>
-    <button role="tab" data-tab="provider" id="providertab" class="hidden" aria-selected="false">Provider</button>
-    <button role="tab" data-tab="watch" aria-selected="false">Watch<span id="watchbadge" class="badge hidden"></span></button>
-    <button role="tab" data-tab="history" aria-selected="false">History</button>
-    <button role="tab" data-tab="system" aria-selected="false">This Mac</button>
-    <span class="spacer"></span>
-    <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
-    <button role="tab" data-tab="log" aria-selected="false">Request log</button>
-  </nav>
 </header>
 <main>
   <div id="banner" class="banner hidden" role="alert"></div>
@@ -257,6 +277,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
   <section id="log" class="hidden"></section>
   <svg id="svgns" class="hidden" aria-hidden="true"></svg>
 </main>
+</div>
 
 <script nonce="__NONCE__">
 "use strict";
@@ -1591,7 +1612,7 @@ function renderWatch() {
   root.append(h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => { state.watchNew.clear(); act({ action: "clear_changes" }); } }, "Clear change log")));
 }
 
-const FEATURE_NAMES = { lookup: "Lookup", compare: "Compare", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
+const FEATURE_NAMES = { lookup: "Single lookup", compare: "Compare servers", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
 
 async function loadHistory(append) {
   const hist = state.hist;

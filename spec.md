@@ -203,7 +203,7 @@ Rules that keep it maintainable:
 An app window with one input bar and a tab per feature area, plus a menu bar icon for quick checks.
 
 - Input bar: name or IP, record type picker, resolver set picker, Run
-- Tabs: Overview, Compare, Trace, Propagation, DNSSEC, Health, Email, CDN & Hosting (the edge and CDN view), Performance, Subdomains, Registration, Provider, Bulk, Watch, History, This Mac, Settings
+- Tabs: Overview, Compare, Trace, Propagation, DNSSEC, Health, Email, CDN & Hosting (the edge and CDN view), Performance, Subdomains, Registration, Provider, Bulk, Watch, History, This Mac, Settings. They are listed in a sidebar, grouped by purpose: Look up, Discover a domain, Troubleshoot, Change and cutover, Monitor and This Mac
 - Overview runs the common lookups and a short health summary, with links into the detailed tabs
 - Menu bar: a quick lookup field, the last few results, watch-list status and a button to open the window
 - Every result row has a copy button and a "show raw" toggle
