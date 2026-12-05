@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +37,9 @@ const (
 // certificate transparency logs.
 type SubdomainsRequest struct {
 	Name string `json:"name"`
+	// Owner also asks Team Cymru, a third party, which network the
+	// addresses are in, to name the host of names whose aliases do not.
+	Owner bool `json:"owner"`
 }
 
 // SubdomainRow is one found name and what it resolves to now.
@@ -51,6 +56,202 @@ type SubdomainRow struct {
 	FirstSeen  *time.Time `json:"first_seen"`
 	LastExpiry *time.Time `json:"last_expiry"`
 	Error      string     `json:"error,omitempty"`
+	// Service is the CDN or host the name is served from, when dnsview
+	// recognises it; Kind is "cdn", "platform" or "cloud", and By says
+	// whether the alias or the network gave it away.
+	Service string `json:"service"`
+	Kind    string `json:"kind"`
+	By      string `json:"by"`
+	// Network is the operator of the network the first address is in, when
+	// the owner lookup ran and the operator is not a service dnsview knows.
+	Network string `json:"network"`
+}
+
+// EstateGroup is one line of the CDN map: a service and how many of the
+// domain's names it serves.
+type EstateGroup struct {
+	Service string `json:"service"`
+	Kind    string `json:"kind"`
+	Names   int    `json:"names"`
+}
+
+// maxEstateNetworks bounds the Team Cymru questions of one run.
+const maxEstateNetworks = 64
+
+// mapEstate names the CDN or host of every row that resolves: from its
+// aliases, and, when owner is set, from the network its first address is
+// in. Team Cymru is asked once for each /24 or /64, as in the edge check.
+func mapEstate(ctx context.Context, e *engine.Engine, c *collector, system []engine.Upstream, rows []SubdomainRow, owner bool) {
+	rank := map[string]int{"cdn": 3, "platform": 2, "cloud": 1}
+	type netw struct {
+		asns []string
+		rows []int
+	}
+	nets := map[netip.Prefix]*netw{}
+	var order []netip.Prefix
+	for i := range rows {
+		row := &rows[i]
+		if row.State != SubResolves {
+			continue
+		}
+		var best *service
+		for _, a := range row.Alias {
+			if m := serviceByAlias(a); m != nil && (best == nil || rank[m.Kind] >= rank[best.Kind]) {
+				best = m
+			}
+		}
+		if best != nil {
+			row.Service, row.Kind, row.By = best.Name, best.Kind, "alias"
+		}
+		// A CDN named by the alias is the answer; anything less may have a
+		// CDN in front of it that only the network shows.
+		if !owner || (best != nil && best.Kind == "cdn") || len(row.Addresses) == 0 {
+			continue
+		}
+		ip, err := netip.ParseAddr(row.Addresses[0])
+		if err != nil {
+			continue
+		}
+		bits := 24
+		if ip.Is6() {
+			bits = 64
+		}
+		b, _ := ip.Unmap().Prefix(bits)
+		if nets[b] == nil {
+			if len(order) == maxEstateNetworks {
+				continue
+			}
+			nets[b] = &netw{}
+			order = append(order, b)
+		}
+		nets[b].rows = append(nets[b].rows, i)
+	}
+	if len(order) == 0 {
+		return
+	}
+	r := &edgeRun{ctx: ctx, e: e, c: c, system: system}
+	var wg sync.WaitGroup
+	tick := time.NewTicker(bulkInterval)
+	defer tick.Stop()
+	for i, b := range order {
+		if i > 0 {
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q := r.owner(cymruName(b.Addr()))
+			if f := fields(txt(q)); q.OK() && q.Rcode == "NOERROR" && len(f) >= 5 {
+				nets[b].asns = strings.Fields(f[0])
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Networks no known service runs are named after their operator.
+	names := map[string]string{}
+	var mu sync.Mutex
+	for _, b := range order {
+		known := false
+		for _, a := range nets[b].asns {
+			known = known || serviceByASN(a) != nil
+		}
+		if known || len(nets[b].asns) == 0 {
+			continue
+		}
+		a := nets[b].asns[0]
+		if _, seen := names[a]; seen || ctx.Err() != nil {
+			continue
+		}
+		names[a] = ""
+		if _, err := fmt.Sscanf(a, "%d", new(uint32)); err != nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if f := fields(txt(r.owner("AS" + a + "." + CymruASN))); len(f) >= 5 {
+				mu.Lock()
+				names[a] = f[4]
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	for _, b := range order {
+		n := nets[b]
+		var best *service
+		for _, a := range n.asns {
+			if m := serviceByASN(a); m != nil && (best == nil || rank[m.Kind] > rank[best.Kind]) {
+				best = m
+			}
+		}
+		for _, i := range n.rows {
+			row := &rows[i]
+			switch {
+			case best != nil && rank[best.Kind] > rank[row.Kind]:
+				row.Service, row.Kind, row.By = best.Name, best.Kind, "network"
+			case best == nil && row.Service == "" && len(n.asns) > 0:
+				row.Network = strings.TrimSpace("AS" + n.asns[0] + " " + names[n.asns[0]])
+			}
+		}
+	}
+}
+
+// estateFinding sums the rows up as the CDN map.
+func estateFinding(domain string, rows []SubdomainRow, owner bool) (engine.Finding, bool) {
+	count := map[string]*EstateGroup{}
+	var groups []*EstateGroup
+	live, unknown := 0, 0
+	for _, r := range rows {
+		if r.State != SubResolves {
+			continue
+		}
+		live++
+		if r.Service == "" {
+			unknown++
+			continue
+		}
+		g := count[r.Service]
+		if g == nil {
+			g = &EstateGroup{Service: r.Service, Kind: r.Kind}
+			count[r.Service] = g
+			groups = append(groups, g)
+		}
+		g.Names++
+	}
+	if live == 0 {
+		return engine.Finding{}, false
+	}
+	sort.SliceStable(groups, func(i, j int) bool { return groups[i].Names > groups[j].Names })
+	out := make([]EstateGroup, len(groups))
+	var parts []string
+	for i, g := range groups {
+		out[i] = *g
+		parts = append(parts, fmt.Sprintf("%d on %s", g.Names, g.Service))
+	}
+	if unknown > 0 {
+		parts = append(parts, fmt.Sprintf("%d not recognised", unknown))
+	}
+	ev := map[string]any{"estate": out, "live": live, "unidentified": unknown, "owner_lookup": owner}
+	title := fmt.Sprintf("%s under %s: %s", capital(plural(live, "live name", "live names")), domain, strings.Join(parts, ", "))
+	expl := "Each name that resolves was matched against dnsview's built-in list of CDNs, website platforms and cloud hosts, by its aliases"
+	if owner {
+		expl += " and by the network its address is in (looked up at Team Cymru, a third party)."
+	} else {
+		expl += " only. Tick the network-owner box and run again to place the names whose aliases give nothing away."
+	}
+	if unknown > 0 && owner {
+		expl += " Names not recognised are on a network that is none of those; the table names its operator."
+	}
+	return engine.Finding{Severity: SevInfo, Title: title, Explanation: expl, Evidence: ev}, true
 }
 
 func subdomainTarget(name string) (string, error) {
@@ -153,6 +354,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			}()
 		}
 		wg.Wait()
+		mapEstate(ctx, e, c, system, rows, req.Owner)
 	}
 	res.Queries = c.qs
 	if res.Queries == nil {
@@ -200,6 +402,9 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		Explanation: expl,
 		Evidence:    map[string]any{"rows": rows, "counts": counts, "entries": found.Entries, "wildcards": wild, "requests": rec.Sent()},
 	})
+	if f, ok := estateFinding(domain, rows, req.Owner); ok {
+		res.Findings = append(res.Findings, f)
+	}
 	if len(dangling) > 0 {
 		res.Findings = append(res.Findings, engine.Finding{
 			Severity:    SevWarn,

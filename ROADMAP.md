@@ -2,21 +2,19 @@
 
 Ideas for future versions of dnsview. Nothing here is built yet, and nothing is promised or dated. The list was written on 5 December 2026 with a Fastly sales engineer in mind: someone finding out how a customer's sites are set up, or running a proof of concept that moves a hostname to Fastly.
 
-The suggested order is the whole-estate CDN map first, then the cutover readiness check.
+The suggested next item is the cutover readiness check.
+
+Built since this list was written: the whole-estate CDN map (in Subdomains & CDN map), and the DNS provider part of the vendor footprint (on the Overview card).
 
 ## Customer discovery (DNS only)
 
 These use only the lookups dnsview already makes.
 
-### Whole-estate CDN map
-
-Run the subdomain search, then name the CDN or host for every hostname found, in one table. It shows at a glance which properties are on a competitor, which have no CDN in front of them and how big the estate is. It mostly combines two existing features: Subdomains, and the CDN naming in CDN & Hosting.
-
 ### Vendor footprint from DNS
 
 Name the companies a domain depends on, from records it already publishes:
 
-- the DNS provider, from the nameservers
+- the DNS provider, from the nameservers (built)
 - the email provider, from the MX records
 - other services, from TXT verification records and SPF includes
 

@@ -128,10 +128,19 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
 .hero .pct { font-size: 40px; font-weight: 700; line-height: 1; }
 .hero.ok .pct { color: var(--ok); } .hero.warn .pct { color: var(--warn); } .hero.bad .pct { color: var(--bad); }
 .hero .what { font-size: 18px; font-weight: 600; }
-.hero .bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--line); margin: 12px 0 8px; }
+.hero .bar { display: flex; flex-wrap: nowrap; gap: 0; align-items: stretch; height: 12px; border-radius: 6px; overflow: hidden; background: var(--line); margin: 12px 0 8px; }
 .hero .bar span { display: block; height: 100%; } /* places with no answer are left grey: they are not part of the percentage */
 .hero .bar .new { background: var(--ok); } .hero .bar .old { background: var(--warn); }
 .hero p { margin: 4px 0 0; }
+.hero .bar.estate span.s0 { background: var(--s0); } .hero .bar.estate span.s1 { background: var(--s1); } .hero .bar.estate span.s2 { background: var(--s2); } .hero .bar.estate span.s3 { background: var(--s3); }
+.hero .bar.estate span.s4 { background: var(--s4); } .hero .bar.estate span.s5 { background: var(--s5); } .hero .bar.estate span.s6 { background: var(--s6); }
+.estatekey { display: flex; flex-wrap: wrap; gap: 6px; }
+.estatekey .chip { background: none; border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.estatekey .chip.on { background: var(--idle-bg); border-color: var(--idle); }
+.estatekey .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.estatekey .dot.s0 { background: var(--s0); } .estatekey .dot.s1 { background: var(--s1); } .estatekey .dot.s2 { background: var(--s2); } .estatekey .dot.s3 { background: var(--s3); }
+.estatekey .dot.s4 { background: var(--s4); } .estatekey .dot.s5 { background: var(--s5); } .estatekey .dot.s6 { background: var(--s6); }
+.estatekey .kind { color: var(--muted); font-size: 12px; }
 .hero .formrow { margin-top: 10px; }
 tr.differs td { background: var(--warn-bg); }
 tr.failed td { background: var(--bad-bg); }
@@ -231,7 +240,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
     <div class="grp" role="presentation">Discover a domain</div>
     <button role="tab" data-tab="edge" aria-selected="false">CDN &amp; Hosting</button>
     <button role="tab" data-tab="email" aria-selected="false">Email</button>
-    <button role="tab" data-tab="subdomains" aria-selected="false">Subdomains</button>
+    <button role="tab" data-tab="subdomains" aria-selected="false">Subdomains &amp; CDN map</button>
     <button role="tab" data-tab="registration" aria-selected="false">Registration</button>
     <div class="grp" role="presentation">Troubleshoot</div>
     <button role="tab" data-tab="compare" aria-selected="false">Compare servers</button>
@@ -342,7 +351,7 @@ const state = {
   watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
   hist: { items: [], total: 0, q: "", feature: "", more: false, confirm: false, loaded: false },
   benchRuns: null,
-  registration: null, subdomains: null,
+  registration: null, subdomains: null, subOwner: true, subFilter: "",
   provider: null, providerZones: null, providerInfo: { configured: false },
   regional: null, regionalLive: null, regionalOpened: null, regionalForm: { expected: "" }, world: null,
 };
@@ -422,7 +431,7 @@ function updateHint() {
   else if (state.tab === "trace") text = "Trace asks the system resolver for the root servers, then sends the name to one nameserver of each zone on the way down, and to every nameserver of the last zone.";
   else if (state.tab === "propagation") text = "Run sends the name to every nameserver of its zone, and, to check the rest of the world, to Globalping (api.globalping.io) and to Google, Quad9 and OpenDNS. Those four are third parties.";
   else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
-  else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run, and up to three more times if crt.sh answers that it is busy. Each name found is then looked up through the system resolver. Nothing is sent until you press Run.";
+  else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run, and up to three more times if crt.sh answers that it is busy. Each name found is then looked up through the system resolver, and one address from each network is sent to Team Cymru, a third party, unless you untick the box. Nothing is sent until you press Run.";
   else if (state.tab === "provider") text = "Provider reads your domains and records from Porkbun (api.porkbun.com), a third party, with the key from the Keychain, then asks each zone's own nameservers. It only reads. The name field above is not used.";
   else if (state.tab === "dnssec") text = "DNSSEC follows the delegations as Trace does and asks the nameservers of each zone on the way for its keys and signatures.";
   else if (state.tab === "health") text = "Health sends the name to the nameservers of its zone, and looks up the hosts its records point at through the system resolver.";
@@ -537,7 +546,8 @@ async function run() {
     return runFeature("dnssec", "/api/dnssec", { name, type: pick.all ? "A" : pick.types[0] });
   }
   if (state.tab === "health") return runFeature("health", "/api/health", { name });
-  if (state.tab === "registration" || state.tab === "subdomains") return runFeature(state.tab, "/api/" + state.tab, { name });
+  if (state.tab === "registration") return runFeature("registration", "/api/registration", { name });
+  if (state.tab === "subdomains") { state.subFilter = ""; return runFeature("subdomains", "/api/subdomains", { name, owner: state.subOwner }); }
   if (state.tab === "provider") return runFeature("provider", "/api/provider", { zone: "" }, "your domains");
   if (state.tab === "edge") return runFeature("edge", "/api/edge", { name, owner: state.edgeOwner, subnets: state.edgeSubnets.split(/[\s,]+/).filter(Boolean) });
   if (state.tab === "bulk") {
@@ -1997,28 +2007,60 @@ const SUB_STATE = { "resolves": ["ok", "Resolves"], "no-address": ["idle", "No a
 function renderSubdomains() {
   const root = $("subdomains");
   root.replaceChildren();
+  const box = h("input", { type: "checkbox", onchange: () => { state.subOwner = box.checked; } });
+  box.checked = state.subOwner;
+  root.append(h("div", { class: "set" }, h("div", { class: "formrow tight" }, h("label", {}, box,
+    "Also place each name by the network its address is in. This names the host when the aliases do not, and sends one address from each network to Team Cymru, a third party. Untick to send nothing there."))));
   const res = state.subdomains;
   if (!res) {
-    root.append(h("p", { class: "empty" }, "Enter a domain and press Run to list the hostnames that appear in public certificate logs for it."));
+    root.append(h("p", { class: "empty" }, "Enter a domain, such as example.com, and press Run to list its subdomains and see which CDN or host each one is on."));
     return;
   }
   root.append(summaryLine(res));
   if (res.pending) return;
-  renderFindings(res.findings, root, ["rows", "requests"]);
   const rows = ((res.findings[0] || {}).evidence || {}).rows || [];
+  // The CDN map: one bar for the whole estate, and a key that filters the table.
+  const map = res.findings.find(f => f.evidence && f.evidence.estate);
+  const KINDS = { cdn: "CDN", platform: "Website platform", cloud: "Cloud hosting" };
+  if (map) {
+    const ev = map.evidence, groups = ev.estate.map((g, i) => ({ ...g, cls: "s" + Math.min(i, 5) }));
+    if (ev.unidentified) groups.push({ service: "", names: ev.unidentified, cls: "s6" });
+    const bar = h("div", { class: "bar estate", role: "img", "aria-label": map.title });
+    const key = h("div", { class: "estatekey" });
+    const pick = name => { state.subFilter = state.subFilter === name ? "" : name; renderSubdomains(); };
+    for (const g of groups) {
+      const id = g.service || "?";
+      const part = h("span", { class: g.cls, title: (g.service || "Not recognised") + ": " + g.names });
+      part.style.width = (100 * g.names / ev.live) + "%";
+      bar.append(part);
+      key.append(h("button", { type: "button", class: "chip" + (state.subFilter === id ? " on" : ""), "aria-pressed": String(state.subFilter === id), onclick: () => pick(id) },
+        h("span", { class: "dot " + g.cls }), h("b", {}, g.service || "Not recognised"), " " + g.names,
+        g.kind ? h("span", { class: "kind" }, KINDS[g.kind] || "") : null));
+    }
+    root.append(h("div", { class: "hero" }, h("div", { class: "big" }, h("span", { class: "what" },
+        "Where the " + (ev.live === 1 ? "live name" : ev.live + " live names") + " of " + res.target + " are hosted")),
+      bar, key, h("p", {}, map.explanation + " Press a name in the key to show only its rows.")));
+  }
+  renderFindings(res.findings.filter(f => f !== map), root, ["rows", "requests"]);
   if (rows.length) {
+    const shown = rows.filter(r => !state.subFilter || (r.state === "resolves" && (r.service || "?") === state.subFilter));
     const tbody = h("tbody", {});
-    for (const r of rows) {
+    for (const r of shown) {
       const st = SUB_STATE[r.state] || ["idle", r.state];
+      const host = r.service ? [h("b", {}, r.service), h("span", { class: "rec note0" }, (KINDS[r.kind] || "") + ", by its " + r.by)]
+        : r.network ? h("span", { class: "rec note0" }, r.network) : "–";
       tbody.append(h("tr", { class: r.state === "dangling" ? "differs" : r.state === "failed" ? "failed" : "" },
         h("td", {}, r.name), h("td", { class: "plain" }, h("span", { class: "pill " + st[0] }, st[1])),
+        h("td", { class: "plain" }, host),
         h("td", { class: "data" }, r.error ? r.error : null,
           (r.alias || []).length ? h("span", { class: "rec note0" }, "alias of " + r.alias.join(" → ")) : null,
           (r.addresses || []).map(a => h("span", { class: "rec" }, a)),
           !r.error && !(r.alias || []).length && !(r.addresses || []).length ? "–" : null),
         h("td", { class: "plain nowrap" }, r.certs), h("td", { class: "plain nowrap" }, fmtDay(r.last_expiry))));
     }
-    root.append(tableBox(["Name", "Now", "Points to", "Certificates", "Latest certificate ends"], tbody));
+    if (state.subFilter) root.append(h("p", { class: "note" }, "Showing " + shown.length + " of " + rows.length + " names: " + (state.subFilter === "?" ? "not recognised" : "on " + state.subFilter) + ". ",
+      h("button", { class: "link", type: "button", onclick: () => { state.subFilter = ""; renderSubdomains(); } }, "Show all")));
+    root.append(tableBox(["Name", "Now", "Hosted by", "Points to", "Certificates", "Latest certificate ends"], tbody));
   }
   const sent = thirdParty(res);
   if (sent) root.append(sent);
@@ -2371,7 +2413,7 @@ const ABOUT = {
   edge: ["Find out where a name is hosted.", "This follows the name through its aliases to the addresses it ends at and names the CDN or hosting company behind it, such as Fastly, Cloudflare or AWS. It can also show whether visitors in different regions are sent to different places."],
   bench: ["Find the fastest DNS resolver for you.", "Every website visit starts with a DNS lookup, so a slow resolver slows everything. This times this Mac's resolver against well-known public ones, and any of your own, from where you are now."],
   bulk: ["Look up many names at once.", "Paste a list of names and choose the record types, and you get one table of answers that can be exported."],
-  subdomains: ["Find the subdomains of a domain.", "Every certificate issued for a website is recorded in public logs. This searches those logs for names under a domain, such as shop.example.com, and checks which of them still resolve."],
+  subdomains: ["Find a domain's subdomains and see where each one is hosted.", "Every certificate issued for a website is recorded in public logs. This searches those logs for names under a domain, such as shop.example.com, checks which still resolve, and names the CDN or host behind each, so you can see the whole estate at once."],
   registration: ["See who a domain is registered with and when it expires.", "This reads the public registration record: the registrar, the important dates and the nameservers the registry has on file."],
   provider: ["Compare what your DNS provider holds with what the world sees.", "This reads your zones from your provider account and checks each record against the live answers. It only reads; it never changes anything at the provider."],
   watch: ["Be told when a record changes.", "Add names to keep an eye on. While dnsview is running it checks them regularly and sends a notification when an answer changes."],

@@ -348,6 +348,72 @@ func TestSubdomains(t *testing.T) {
 	}
 }
 
+// The CDN map: each live name is placed by its alias, and by its network
+// when the owner lookup is asked for.
+func TestSubdomainsMapTheEstate(t *testing.T) {
+	defer checks.PaceForTest(nil, 0, time.Millisecond)()
+	srv := testdns.Start(t)
+	srv.Set("shop.example.test.", "shop.example.test. 300 IN CNAME shop.map.fastly.net.")
+	srv.Set("shop.map.fastly.net.", "shop.map.fastly.net. 60 IN A 192.0.2.80")
+	srv.Set("app.example.test.", "app.example.test. 300 IN A 198.51.100.7")
+	srv.Set("api.example.test.", "api.example.test. 300 IN A 198.51.100.9")
+	srv.Set("own.example.test.", "own.example.test. 300 IN A 203.0.113.5")
+	srv.Set("0.100.51.198.origin.asn.cymru.com.", `0.100.51.198.origin.asn.cymru.com. 300 IN TXT "14061 | 198.51.100.0/24 | US | arin | 2020-01-02"`)
+	srv.Set("0.113.0.203.origin.asn.cymru.com.", `0.113.0.203.origin.asn.cymru.com. 300 IN TXT "64500 | 203.0.113.0/24 | ZZ | arin | 2020-01-02"`)
+	srv.Set("AS64500.asn.cymru.com.", `AS64500.asn.cymru.com. 300 IN TXT "64500 | ZZ | arin | 2020-01-02 | EXAMPLE-NET - Example Networks, ZZ"`)
+	e := engine.New(engine.Options{SystemServers: []string{srv.Addr}, Timeout: 300 * time.Millisecond, Retries: -1})
+	ext, _ := crtServer(t, e.Log(), "shop.example.test", "app.example.test", "api.example.test", "own.example.test")
+	cymru := func() int {
+		n := 0
+		for _, q := range srv.Seen() {
+			if strings.Contains(q, "cymru.com") {
+				n++
+			}
+		}
+		return n
+	}
+	place := func(owner bool) (string, engine.Finding) {
+		res, err := checks.Subdomains(context.Background(), e, ext, checks.SubdomainsRequest{Name: "example.test", Owner: owner}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []checks.SubdomainRow
+		viaJSON(t, titled(t, res, "4 names found in certificate logs for example.test").Evidence["rows"], &rows)
+		got := ""
+		for _, r := range rows {
+			got += fmt.Sprintf("%s=%s/%s/%s/%s ", strings.TrimSuffix(r.Name, ".example.test"), r.Service, r.Kind, r.By, r.Network)
+		}
+		for _, f := range res.Findings {
+			if _, ok := f.Evidence["estate"]; ok {
+				return got, f
+			}
+		}
+		t.Fatalf("no CDN map finding: %+v", res.Findings)
+		return "", engine.Finding{}
+	}
+
+	got, f := place(false)
+	if want := "api=/// app=/// own=/// shop=Fastly/cdn/alias/ "; got != want {
+		t.Errorf("by alias only:\n got %s\nwant %s", got, want)
+	}
+	if f.Title != "4 live names under example.test: 1 on Fastly, 3 not recognised" || cymru() != 0 {
+		t.Errorf("by alias only: %q, %d questions to Team Cymru", f.Title, cymru())
+	}
+
+	got, f = place(true)
+	if want := "api=DigitalOcean/cloud/network/ app=DigitalOcean/cloud/network/ own=///AS64500 EXAMPLE-NET - Example Networks, ZZ shop=Fastly/cdn/alias/ "; got != want {
+		t.Errorf("with the owner lookup:\n got %s\nwant %s", got, want)
+	}
+	if f.Title != "4 live names under example.test: 2 on DigitalOcean, 1 on Fastly, 1 not recognised" {
+		t.Errorf("with the owner lookup: %q", f.Title)
+	}
+	// One question for each network, one for the unknown operator's name,
+	// and none for the name its alias already placed at a CDN.
+	if cymru() != 3 {
+		t.Errorf("%d questions went to Team Cymru, want 3", cymru())
+	}
+}
+
 func TestSubdomainsWhenCrtShIsDown(t *testing.T) {
 	srv := testdns.Start(t)
 	e := engine.New(engine.Options{SystemServers: []string{srv.Addr}})

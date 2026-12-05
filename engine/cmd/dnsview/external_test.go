@@ -145,7 +145,7 @@ func TestSubdomainsCommand(t *testing.T) {
 	if code := subdomains([]string{"example.test"}, &out, &errb, opts); code != 0 || errb.Len() != 0 {
 		t.Fatalf("code %d stderr %q", code, errb.String())
 	}
-	for _, want := range []string{"lost.example.test  GONE", "www.example.test   resolves  192.0.2.10", "2026-04-01", "2 names found in certificate logs for example.test", "1 name no longer resolves"} {
+	for _, want := range []string{"lost.example.test  GONE", "www.example.test   resolves  -          192.0.2.10", "2026-04-01", "2 names found in certificate logs for example.test", "1 name no longer resolves"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}

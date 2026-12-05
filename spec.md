@@ -159,6 +159,7 @@ The regional view is a sample, not a census: each probe reports what one network
 ### 13. Subdomain discovery
 
 - Lists names seen for a domain in public certificate transparency logs, run on request only
+- Names the CDN, website platform or cloud host of each name found, and sums them up as a CDN map of the domain. Names are placed by their aliases and, when the owner lookup is ticked (the default in the page; off on the command line), by the network of their first address, asked of Team Cymru once for each /24 or /64 and for at most 64 networks a run
 - Resolves each found name and flags those that no longer resolve or point at a dangling target
 - Passive only: no brute-forcing and no queries against the target beyond normal lookups
 

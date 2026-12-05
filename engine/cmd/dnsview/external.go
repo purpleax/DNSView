@@ -95,7 +95,7 @@ func subdomains(in []string, stdout, stderr io.Writer, opts engine.Options) int 
 		states := map[string]string{checks.SubResolves: "resolves", checks.SubNoAddr: "no address", checks.SubGone: "GONE",
 			checks.SubDangling: "DANGLING", checks.SubFailed: "FAILED", checks.SubSkipped: "not looked up"}
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "  \tNAME\tNOW\tPOINTS TO\tLAST CERTIFICATE ENDS")
+		fmt.Fprintln(tw, "  \tNAME\tNOW\tHOSTED BY\tPOINTS TO\tLAST CERTIFICATE ENDS")
 		for _, r := range rows {
 			mark := " "
 			if r.State == checks.SubDangling || r.State == checks.SubFailed {
@@ -108,7 +108,7 @@ func subdomains(in []string, stdout, stderr io.Writer, opts engine.Options) int 
 			if r.Error != "" {
 				to = r.Error
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mark, clean(r.Name, false), states[r.State], orDash(clean(to, false)), day(r.LastExpiry))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", mark, clean(r.Name, false), states[r.State], orDash(r.Service), orDash(clean(to, false)), day(r.LastExpiry))
 		}
 		tw.Flush()
 	}
