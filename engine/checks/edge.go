@@ -191,6 +191,8 @@ func Edge(ctx context.Context, e *engine.Engine, req EdgeRequest, emit func(engi
 	add := func(f ...engine.Finding) { res.Findings = append(res.Findings, f...) }
 
 	var addrs []netip.Addr
+	var steps []AliasStep
+	host := target.Input
 	if target.IsIP {
 		ip, _ := netip.ParseAddr(target.Input)
 		addrs = []netip.Addr{ip.Unmap()}
@@ -198,9 +200,25 @@ func Edge(ctx context.Context, e *engine.Engine, req EdgeRequest, emit func(engi
 		var f engine.Finding
 		f, addrs = r.chain(target.Name)
 		add(f)
+		steps, _ = f.Evidence["chain"].([]AliasStep)
+		host = bare(target.Name)
 	}
+	var asns, ownerNames []string
 	if req.Owner && len(addrs) > 0 {
-		add(r.owners(addrs))
+		f := r.owners(addrs)
+		add(f)
+		ownerNames, _ = f.Evidence["owners"].([]string)
+		if rows, ok := f.Evidence["addresses"].([]map[string]any); ok {
+			for _, row := range rows {
+				if a, ok := row["asn"].(string); ok {
+					asns = append(asns, strings.Fields(a)...)
+				}
+			}
+		}
+	}
+	if len(addrs) > 0 {
+		// The answer most people came for goes first.
+		res.Findings = append([]engine.Finding{whoServes(host, steps, req.Owner, asns, ownerNames)}, res.Findings...)
 	}
 	if len(subnets) > 0 {
 		add(r.subnets(target.Name, subnets))

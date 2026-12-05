@@ -20,6 +20,14 @@ func edge(t *testing.T, e *engine.Engine, req checks.EdgeRequest) *engine.Result
 	if res.Feature != "edge" || len(res.Findings) == 0 {
 		t.Fatalf("unexpected result: %+v", res)
 	}
+	// The finding that names the CDN or host comes first when the name has
+	// addresses. It has its own tests in cdn_test.go; these tests are about
+	// the rest, so it is checked for and set aside here.
+	if _, ok := res.Findings[0].Evidence["identified"]; ok {
+		res.Findings = res.Findings[1:]
+	} else if res.Findings[0].Severity == checks.SevOK {
+		t.Errorf("no finding names the service behind %s: %+v", req.Name, res.Findings[0])
+	}
 	return res
 }
 

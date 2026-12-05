@@ -798,10 +798,11 @@ func TestEdgeEndpoint(t *testing.T) {
 	tree.Resolver.Set("10.2.0.192.origin.asn.cymru.com", `10.2.0.192.origin.asn.cymru.com. 300 IN TXT "64500 | 192.0.2.0/24 | ZZ | arin | 2020-01-02"`)
 	tree.NS1.SetForSubnet("198.51.100.0/24", "example.test. 60 IN A 192.0.2.77")
 	res := h.result(t, "/api/edge", `{"name":"example.test","owner":true,"subnets":["198.51.100.0/24"]}`)
-	if res.Feature != "edge" || len(res.Findings) != 3 {
+	if res.Feature != "edge" || len(res.Findings) != 4 {
 		t.Fatalf("%+v", res.Findings)
 	}
 	for i, want := range []string{
+		"example.test does not use a CDN dnsview recognises",
 		"example.test points straight at 1 address",
 		"Every address is in a network run by AS64500",
 		"The answer for example.test changes with the client's network",

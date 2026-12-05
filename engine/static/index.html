@@ -99,7 +99,8 @@ pre.raw { margin: 0; padding: 12px 14px; font: 12.5px/1.5 var(--mono); backgroun
 .set .chips { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .set label { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .set .hint { margin: 8px 0 0; }
-.set .about { margin: 0 0 10px; }
+.about { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 0 0 12px; }
+.hero .label { color: var(--muted); font-size: 13px; margin: 0 0 4px; }
 .hero { background: var(--panel); border: 1px solid var(--line); border-left: 6px solid var(--idle); border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; }
 .hero.ok { border-left-color: var(--ok); } .hero.warn { border-left-color: var(--warn); } .hero.bad { border-left-color: var(--bad); }
 .hero .big { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
@@ -302,7 +303,7 @@ const state = {
   tab: "overview", view: "table", running: false,
   overview: null, lookup: null, compare: null, trace: null, propagation: null, dnssec: null, health: null, email: null, system: null,
   summary: null, selector: "",
-  edge: null, edgeOwner: false, edgeSubnets: "",
+  edge: null, edgeOwner: true, edgeSubnets: "",
   bulk: null, bulkNames: "", bulkTypes: "A",
   bench: null, benchSet: null, benchNames: "", benchCustom: "",
   profiles: [], compareSet: null, draft: null, saved: false,
@@ -395,7 +396,7 @@ function updateHint() {
   else if (state.tab === "dnssec") text = "DNSSEC follows the delegations as Trace does and asks the nameservers of each zone on the way for its keys and signatures.";
   else if (state.tab === "health") text = "Health sends the name to the nameservers of its zone, and looks up the hosts its records point at through the system resolver.";
   else if (state.tab === "email") text = "Email looks up the domain's mail records through the system resolver, including the domains its SPF record includes.";
-  else if (state.tab === "edge") text = "CDN & Hosting looks the name up through the system resolver. Network owners are looked up at Team Cymru, a third party, only when you tick the box; client subnets are sent to the name's own nameservers.";
+  else if (state.tab === "edge") text = "CDN & Hosting looks the name up through the system resolver. Each address is then sent to Team Cymru, a third party, to find its network owner, unless you untick the box; client subnets are sent to the name's own nameservers.";
   else if (state.tab === "bulk") text = "Bulk sends every name in the list below to the resolver chosen here, at most 20 questions a second. The name field above is not used.";
   else if (state.tab === "bench") text = "Performance sends about " + benchQuestions() + " questions to each resolver ticked below, one at a time. The name field above is not used.";
   else if (state.tab === "watch") text = "Each watched name is sent to the resolver chosen for it every " + minutes(state.settings ? state.settings.settings.watch_interval_min : 15) + ", only while dnsview is running. A watched expiry date is read from the domain's registry, a third party, once a day. The name field above is not used.";
@@ -1048,9 +1049,7 @@ function renderEdge() {
     onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); run(); } } });
   subnets.value = state.edgeSubnets;
   root.append(h("div", { class: "set" },
-    h("p", { class: "about" }, h("strong", {}, "Find out where a name is hosted. "),
-      "This follows the name through its aliases to the addresses it ends at, which shows the CDN or hosting company behind it, such as Fastly, Cloudflare or AWS. It can also name the network that owns each address, and show whether visitors in different regions are sent to different places."),
-    h("div", { class: "formrow tight" }, h("label", {}, box, "Also look up each address's reverse name and network owner. The owner lookup asks Team Cymru, a third party, for the network each address is in.")),
+    h("div", { class: "formrow tight" }, h("label", {}, box, "Look up each address's reverse name and network owner. This names the CDN or host when the aliases do not, and sends each address to Team Cymru, a third party. Untick to send nothing there.")),
     h("div", { class: "formrow tight" }, h("label", {}, "Client subnets"), subnets),
     h("p", { class: "hint" }, "To see how the answer changes by region, enter networks in different places, separated by commas. Each is sent to the name's own nameservers as the network the question comes from. Leave empty to skip.")));
   const res = state.edge;
@@ -1060,7 +1059,21 @@ function renderEdge() {
   }
   root.append(summaryLine(res));
   if (res.pending) return;
-  renderFindings(res.findings, root);
+  // The finding that names the CDN or host is shown large, above the rest.
+  const who = res.findings.find(f => f.evidence && "identified" in f.evidence);
+  if (who) {
+    const ev = who.evidence;
+    const kinds = { cdn: "CDN", platform: "Website platform", cloud: "Cloud hosting" };
+    if (ev.identified) {
+      const lead = who.title.slice(0, who.title.lastIndexOf(ev.service)).trim();
+      root.append(h("div", { class: "hero ok" }, h("p", { class: "label" }, lead),
+        h("div", { class: "big" }, h("span", { class: "pct" }, ev.service), h("span", { class: "pill ok" }, kinds[ev.kind] || "Hosting")),
+        h("p", {}, who.explanation)));
+    } else {
+      root.append(h("div", { class: "hero" }, h("div", { class: "big" }, h("span", { class: "what" }, who.title)), h("p", {}, who.explanation)));
+    }
+  }
+  renderFindings(res.findings.filter(f => f !== who), root);
 
   const chain = (res.findings.find(f => f.evidence && f.evidence.chain) || {}).evidence;
   const owned = (res.findings.find(f => f.evidence && f.evidence.owners) || {}).evidence;
@@ -2247,8 +2260,32 @@ function renderRegional(root) {
   if (res.queries.length) root.append(allQueries(res));
 }
 
+// What each tab is for, in plain words, shown at the top of the tab.
+const ABOUT = {
+  overview: ["Everything DNS says about a name, at a glance.", "DNS is the internet's address book: it turns a name such as example.com into the addresses of the servers behind it. This looks up all the common records for a name at once: where its website is, who handles its email and which nameservers answer for it."],
+  lookup: ["Ask one question and see the full answer.", "Choose a record type and a resolver (the server that looks names up for you) and this shows everything that comes back, including how long the answer may be kept. Use it when you need the detail behind one record."],
+  compare: ["See whether DNS servers agree.", "This asks several well-known public resolvers and the domain's own nameservers the same question and puts the answers side by side. If they differ, a change may still be spreading or one server may be out of date."],
+  trace: ["Follow a name from the top of DNS down.", "A lookup starts at the root servers, which point to the servers for the ending (such as .com), which point to the domain's own nameservers. This walks that path one step at a time and shows where it breaks if it does."],
+  propagation: ["Check whether a DNS change has reached the rest of the world.", "After a record is changed, resolvers around the world keep the old answer for a while. This asks from many countries and shows how many places already see the new value."],
+  dnssec: ["Check a domain's DNS signatures.", "DNSSEC signs DNS answers so that nobody can forge them on the way to you. This checks every link of the chain from the root down to the name. A broken chain can make a domain unreachable for many people."],
+  health: ["A check-up for a domain's DNS setup.", "This inspects the domain's nameservers and core settings and points out mistakes that are known to cause slow, unreliable or failed lookups."],
+  email: ["Check a domain's email setup.", "It reads the records that say which servers receive mail for the domain and which are allowed to send as it (SPF, DKIM and DMARC), and flags what would let others forge its mail or send real mail to spam."],
+  edge: ["Find out where a name is hosted.", "This follows the name through its aliases to the addresses it ends at and names the CDN or hosting company behind it, such as Fastly, Cloudflare or AWS. It can also show whether visitors in different regions are sent to different places."],
+  bench: ["Find the fastest DNS resolver for you.", "Every website visit starts with a DNS lookup, so a slow resolver slows everything. This times this Mac's resolver against well-known public ones, and any of your own, from where you are now."],
+  bulk: ["Look up many names at once.", "Paste a list of names and choose the record types, and you get one table of answers that can be exported."],
+  subdomains: ["Find the subdomains of a domain.", "Every certificate issued for a website is recorded in public logs. This searches those logs for names under a domain, such as shop.example.com, and checks which of them still resolve."],
+  registration: ["See who a domain is registered with and when it expires.", "This reads the public registration record: the registrar, the important dates and the nameservers the registry has on file."],
+  provider: ["Compare what your DNS provider holds with what the world sees.", "This reads your zones from your provider account and checks each record against the live answers. It only reads; it never changes anything at the provider."],
+  watch: ["Be told when a record changes.", "Add names to keep an eye on. While dnsview is running it checks them regularly and sends a notification when an answer changes."],
+  history: ["Every check you have run.", "Results are saved on this Mac only. Search them by name, answer or finding, and open any one again without sending anything."],
+  system: ["How this Mac looks names up.", "This shows the resolvers this Mac is set to use, including any that a VPN or a network profile has added, and which one would answer for the name you enter."],
+  log: ["Everything dnsview has sent.", "Every question the app sends to a DNS server or an outside service is listed here, so you can see exactly what left this Mac and where it went."],
+};
+
 function render() {
   ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  const about = ABOUT[state.tab];
+  if (about) $(state.tab).prepend(h("p", { class: "about" }, h("strong", {}, about[0] + " "), about[1]));
   // Every finished result can be exported. Bulk and Performance place
   // their own buttons beside their tables.
   const res = RESULT_TABS.includes(state.tab) ? state[state.tab] : null;
