@@ -48,7 +48,7 @@ make app-test   # Swift tests
 
 `make sign` produces the signed, notarised disk image. It needs your own Developer ID certificate and a `notarytool` keychain profile; see [scripts/sign-and-notarise.sh](scripts/sign-and-notarise.sh).
 
-The engine is Go, in `engine/`. The Mac shell is Swift, in `app/`. [spec.md](spec.md) is the specification the project was built from.
+The engine is Go, in `engine/`. The Mac shell is Swift, in `app/`. [spec.md](spec.md) is the specification the project was built from. [ROADMAP.md](ROADMAP.md) lists ideas for future versions.
 
 ## Licence
 
