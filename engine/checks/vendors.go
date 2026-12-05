@@ -38,10 +38,16 @@ type vendorRule struct {
 	Marks []string
 }
 
-// mailHosts maps the domains mail providers run their MX hosts under.
+// mailHosts maps the domains mail providers run their MX hosts under. This
+// list, senders and verifiers were checked against the vendors'
+// documentation on 5 December 2026. Many vendors show their TXT value only
+// inside their own console, so most of verifiers could not be confirmed
+// that way; nothing found contradicted an entry that was kept. Mailchimp,
+// Help Scout and Shopify no longer ask for an SPF include, and stay in
+// senders because old records still carry one.
 var mailHosts = []vendorRule{
 	{"Google Workspace", []string{"google.com", "googlemail.com"}},
-	{"Microsoft 365", []string{"protection.outlook.com", "outlook.com"}},
+	{"Microsoft 365", []string{"outlook.com", "mx.microsoft"}},
 	{"Proofpoint", []string{"pphosted.com", "ppe-hosted.com"}},
 	{"Mimecast", []string{"mimecast.com"}},
 	{"Barracuda", []string{"barracudanetworks.com"}},
@@ -61,7 +67,7 @@ var mailHosts = []vendorRule{
 	{"Rackspace Email", []string{"emailsrvr.com"}},
 	{"Yandex Mail", []string{"yandex.net", "yandex.ru"}},
 	{"IONOS", []string{"ionos.com", "kundenserver.de"}},
-	{"OVHcloud", []string{"ovh.net"}},
+	{"OVHcloud", []string{"ovh.net", "ovh.ca"}},
 	{"Gandi", []string{"gandi.net"}},
 	{"Migadu", []string{"migadu.com"}},
 }
@@ -82,14 +88,14 @@ var senders = []vendorRule{
 	{"Marketo", []string{"mktomail.com"}},
 	{"HubSpot", []string{"hubspotemail.net", "hubspot.com"}},
 	{"Zendesk", []string{"zendesk.com"}},
-	{"Freshdesk", []string{"freshdesk.com"}},
+	{"Freshdesk", []string{"freshdesk.com", "freshemail.io"}},
 	{"Help Scout", []string{"helpscoutemail.com"}},
 	{"Postmark", []string{"mtasv.net"}},
 	{"SparkPost", []string{"sparkpostmail.com"}},
 	{"Mailjet", []string{"mailjet.com"}},
 	{"Brevo", []string{"sendinblue.com", "brevo.com"}},
-	{"Zoho Mail", []string{"zoho.com", "zoho.eu"}},
-	{"Proofpoint", []string{"pphosted.com"}},
+	{"Zoho Mail", []string{"zoho.com", "zoho.eu", "zohomail.com"}},
+	{"Proofpoint", []string{"pphosted.com", "ppe-hosted.com"}},
 	{"Mimecast", []string{"mimecast.com"}},
 	{"Atlassian", []string{"atlassian.net"}},
 	{"Shopify", []string{"shopify.com"}},
@@ -102,6 +108,12 @@ var senders = []vendorRule{
 	{"GoDaddy", []string{"secureserver.net"}},
 	{"Rackspace Email", []string{"emailsrvr.com"}},
 	{"Migadu", []string{"migadu.com"}},
+	{"Cloudflare Email Routing", []string{"_spf.mx.cloudflare.net"}},
+	{"Namecheap", []string{"privateemail.com"}},
+	{"Porkbun", []string{"_spf.porkbun.com"}},
+	{"IONOS", []string{"ionos.com"}},
+	{"Gandi", []string{"_mailcust.gandi.net"}},
+	{"Barracuda", []string{"barracudanetworks.com"}},
 }
 
 // verifiers maps the start of a TXT record to the service a domain proves
@@ -111,7 +123,7 @@ var verifiers = []vendorRule{
 	{"Microsoft 365", []string{"ms="}},
 	{"Meta", []string{"facebook-domain-verification="}},
 	{"Apple", []string{"apple-domain-verification="}},
-	{"Atlassian", []string{"atlassian-domain-verification="}},
+	{"Atlassian", []string{"atlassian-domain-verification=", "atlassian-sending-domain-verification="}},
 	{"Atlassian Statuspage", []string{"status-page-domain-verification="}},
 	{"Adobe", []string{"adobe-idp-site-verification="}},
 	{"DocuSign", []string{"docusign="}},
@@ -128,13 +140,11 @@ var verifiers = []vendorRule{
 	{"Cisco Webex", []string{"cisco-ci-domain-verification=", "webexdomainverification."}},
 	{"Have I Been Pwned", []string{"have-i-been-pwned-verification="}},
 	{"GlobalSign", []string{"globalsign-domain-verification=", "_globalsign-domain-verification="}},
-	{"Amazon SES", []string{"amazonses:"}},
 	{"Yandex", []string{"yandex-verification:"}},
 	{"MongoDB", []string{"mongodb-site-verification="}},
 	{"TeamViewer", []string{"teamviewer-sso-verification="}},
 	{"Canva", []string{"canva-site-verification="}},
 	{"Pinterest", []string{"pinterest-site-verification="}},
-	{"Twilio", []string{"twilio-domain-verification="}},
 	{"KnowBe4", []string{"knowbe4-site-verification="}},
 	{"Citrix", []string{"citrix-verification-code="}},
 	{"Fastly", []string{"fastly-domain-delegation"}},
@@ -148,6 +158,20 @@ var verifiers = []vendorRule{
 	{"Jamf", []string{"jamf-site-verification="}},
 	{"Duo", []string{"duo_sso_verification="}},
 	{"Mail.ru", []string{"mailru-domain:"}},
+	{"Proton", []string{"protonmail-verification="}},
+	{"Brevo", []string{"brevo-code:"}},
+	{"Mailchimp Transactional", []string{"mandrill_verify."}},
+}
+
+// mailHost names the provider an MX host belongs to. Amazon SES receives
+// mail at inbound-smtp.<region>.amazonaws.com; any other name under
+// amazonaws.com is a customer's own server, not SES.
+func mailHost(host string) string {
+	name := ruleBySuffix(mailHosts, host)
+	if name == "Amazon SES" && !strings.HasPrefix(strings.ToLower(bare(host)), "inbound-smtp.") {
+		return ""
+	}
+	return name
 }
 
 func ruleBySuffix(rules []vendorRule, host string) string {
@@ -250,7 +274,7 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 			continue // a null MX: the domain takes no mail
 		}
 		mxHosts = append(mxHosts, host)
-		add(ruleBySuffix(mailHosts, host), "mail", domain+" MX "+strings.TrimSuffix(rec.Data, "."), mx, "", recordText(rec))
+		add(mailHost(host), "mail", domain+" MX "+strings.TrimSuffix(rec.Data, "."), mx, "", recordText(rec))
 	}
 	tx := r.sys(fqdn, dns.TypeTXT, TagVendor)
 	var includes, unknownTXT, unknownFull []string

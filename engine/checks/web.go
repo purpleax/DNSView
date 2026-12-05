@@ -45,18 +45,22 @@ type webRule struct {
 }
 
 // webRules is built in, like the lists DNS answers are matched against.
-// Cookies are matched through set-cookie, whose value starts with the name.
+// Cookies are matched through set-cookie: Has must start the cookie's name.
+// The rules were checked against the vendors' documentation on 5 December
+// 2026. Marks no vendor documents are kept where the header name is the
+// vendor's own; headers a vendor only sends to the origin, or only when
+// asked with a debug header, were removed.
 var webRules = []webRule{
-	{"Fastly", "cdn", []webMark{{"x-fastly-request-id", ""}, {"fastly-debug-digest", ""}, {"x-served-by", "cache-"}, {"fastly-restarts", ""}}},
+	{"Fastly", "cdn", []webMark{{"x-served-by", "cache-"}, {"x-timer", ",vs"}, {"x-fastly-request-id", ""}, {"fastly-restarts", ""}}},
 	{"Cloudflare", "cdn", []webMark{{"cf-ray", ""}, {"server", "cloudflare"}, {"cf-cache-status", ""}}},
 	{"Akamai", "cdn", []webMark{{"server", "akamaighost"}, {"server", "akamainetstorage"}, {"x-akamai-transformed", ""}, {"akamai-grn", ""}, {"x-akamai-request-id", ""}, {"x-cache", "akamai"}, {"server-timing", "ak_p"}}},
 	{"Amazon CloudFront", "cdn", []webMark{{"x-amz-cf-id", ""}, {"x-amz-cf-pop", ""}, {"via", "cloudfront"}}},
-	{"Azure Front Door", "cdn", []webMark{{"x-azure-ref", ""}, {"x-fd-healthprobe", ""}}},
-	{"Google Cloud", "cdn", []webMark{{"via", "1.1 google"}, {"server", "google frontend"}, {"server", "gws"}, {"server", "gse"}}},
+	{"Azure Front Door or CDN", "cdn", []webMark{{"x-azure-ref", ""}}},
+	{"Google Cloud", "platform", []webMark{{"via", "1.1 google"}, {"server", "google frontend"}}},
 	{"Bunny", "cdn", []webMark{{"cdn-pullzone", ""}, {"server", "bunnycdn"}, {"cdn-requestid", ""}}},
 	{"KeyCDN", "cdn", []webMark{{"server", "keycdn"}}},
-	{"CDN77", "cdn", []webMark{{"x-77-pop", ""}, {"server", "cdn77"}}},
-	{"Gcore", "cdn", []webMark{{"x-id-fe", ""}, {"server", "gcore"}}},
+	{"CDN77", "cdn", []webMark{{"x-77-", ""}, {"server", "cdn77"}}},
+	{"Gcore", "cdn", []webMark{{"server", "gcore"}}},
 	{"Imperva", "cdn", []webMark{{"x-iinfo", ""}, {"x-cdn", "imperva"}, {"x-cdn", "incapsula"}, {"set-cookie", "incap_ses"}, {"set-cookie", "visid_incap"}}},
 	{"Sucuri", "cdn", []webMark{{"x-sucuri-id", ""}, {"server", "sucuri"}, {"x-sucuri-cache", ""}}},
 
@@ -74,10 +78,9 @@ var webRules = []webRule{
 	{"Fly.io", "platform", []webMark{{"fly-request-id", ""}, {"server", "fly/"}}},
 	{"Firebase", "platform", []webMark{{"x-served-by", "firebase"}, {"server", "firebase"}}},
 
-	{"Fastly Next-Gen WAF (Signal Sciences)", "security", []webMark{{"x-sigsci-requestid", ""}, {"x-sigsci-tags", ""}}},
 	{"AWS WAF", "security", []webMark{{"x-amzn-waf-action", ""}, {"set-cookie", "aws-waf-token"}}},
 	{"Akamai Bot Manager", "security", []webMark{{"set-cookie", "ak_bmsc"}, {"set-cookie", "_abck"}, {"set-cookie", "bm_sz"}}},
-	{"Cloudflare Bot Management", "security", []webMark{{"set-cookie", "__cf_bm"}}},
+	{"Cloudflare Bot Management or Bot Fight Mode", "security", []webMark{{"set-cookie", "__cf_bm"}}},
 	{"DataDome", "security", []webMark{{"x-datadome", ""}, {"set-cookie", "datadome"}, {"x-dd-b", ""}}},
 	{"HUMAN (PerimeterX)", "security", []webMark{{"set-cookie", "_px"}, {"x-px-", ""}}},
 	{"F5 BIG-IP", "security", []webMark{{"set-cookie", "bigipserver"}, {"set-cookie", "ts01"}, {"server", "bigip"}}},
@@ -115,7 +118,11 @@ func fingerprint(h external.WebHop) []WebSeen {
 					continue
 				}
 				for _, v := range values {
-					if m.Has == "" || strings.Contains(strings.ToLower(v), m.Has) {
+					hit := m.Has == "" || strings.Contains(strings.ToLower(v), m.Has)
+					if name == "set-cookie" && m.Has != "" {
+						hit = strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), m.Has)
+					}
+					if hit {
 						line := name + ": " + v
 						if name == "set-cookie" {
 							// A cookie's name is enough; its value is the visitor's.
@@ -463,8 +470,10 @@ func hostsVia(in string) (string, error) {
 // whether two hosts serve a site the same way.
 var volatile = map[string]bool{"date": true, "age": true, "expires": true, "set-cookie": true, "x-request-id": true, "x-timer": true, "x-served-by": true,
 	"cf-ray": true, "x-amz-cf-id": true, "x-amz-cf-pop": true, "x-fastly-request-id": true, "x-vercel-id": true, "x-nf-request-id": true, "x-github-request-id": true,
-	"x-azure-ref": true, "x-cache-hits": true, "report-to": true, "nel": true, "server-timing": true, "x-runtime": true, "etag": false, "akamai-grn": true, "x-amz-request-id": true, "x-amz-id-2": true,
-	"content-security-policy": false, "x-cache": true, "cf-cache-status": true, "via": true, "x-varnish": true, "alt-svc": true, "x-iinfo": true, "x-akamai-request-id": true, "fly-request-id": true}
+	"x-azure-ref": true, "x-cache-hits": true, "report-to": true, "nel": true, "server-timing": true, "x-runtime": true, "akamai-grn": true, "x-amz-request-id": true, "x-amz-id-2": true,
+	"rndr-id": true, "cdn-requestid": true, "cdn-cache": true, "x-wix-request-id": true, "x-envoy-upstream-service-time": true, "x-77-pop": true, "x-77-cache": true,
+	"x-77-age": true, "x-77-nzt-ray": true, "x-vercel-cache": true, "x-sucuri-cache": true, "x-sucuri-id": true, "fly-cache-status": true, "x-edge-location": true,
+	"x-cache": true, "cf-cache-status": true, "via": true, "x-varnish": true, "alt-svc": true, "x-iinfo": true, "x-akamai-request-id": true, "fly-request-id": true}
 
 // HeaderDiff is one header as two hosts sent it.
 type HeaderDiff struct {

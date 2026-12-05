@@ -21,4 +21,4 @@ Everything on the list written on 5 December 2026 has been built. No feature is 
 
 - A PDF export of the discovery report. It exports as Markdown and JSON.
 - Comparing the content of a page between two hosts. Compare hosts reads the status, headers and certificate, not the body.
-- Checking the built-in lists (CDNs, DNS hosts, certificate authorities, header fingerprints) against the providers' current documentation. They were written from memory and can fall behind.
+- Re-checking the built-in lists from time to time. They were checked against the providers' documentation on 5 December 2026 and corrected. Entries a provider does not document publicly (many domain-verification records, and some response headers) could not be confirmed that way and are unchanged.

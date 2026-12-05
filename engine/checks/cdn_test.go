@@ -3,6 +3,8 @@ package checks
 import (
 	"strings"
 	"testing"
+
+	"dnsview/external"
 )
 
 func TestWhoServes(t *testing.T) {
@@ -88,6 +90,31 @@ func TestVendorRules(t *testing.T) {
 	}
 	if got := ruleBySuffix(mailHosts, "ASPMX.L.GOOGLE.COM."); got != "Google Workspace" {
 		t.Errorf("mail host: %q", got)
+	}
+	if got := mailHost("inbound-smtp.us-east-1.amazonaws.com."); got != "Amazon SES" {
+		t.Errorf("SES inbound host = %q", got)
+	}
+	if got := mailHost("ec2-203-0-113-9.compute-1.amazonaws.com."); got != "" {
+		t.Errorf("a server on EC2 was named %q", got)
+	}
+	if got := mailHost("example-com.o-v1.mx.microsoft."); got != "Microsoft 365" {
+		t.Errorf("mx.microsoft host = %q", got)
+	}
+	hop := external.WebHop{Headers: map[string][]string{"set-cookie": {"session=abc_pxts01; Path=/", "TS01abc=1"}, "x-fd-healthprobe": {"1"}}}
+	seen := fingerprint(hop)
+	if len(seen) != 1 || seen[0].Name != "F5 BIG-IP" || len(seen[0].Lines) != 1 {
+		t.Errorf("cookies are matched by name only: %+v", seen)
+	}
+	for host, want := range map[string]string{"cname.vercel-dns-0.com.": "Vercel", "d1d4.vercel-dns-017.com": "Vercel", "x.ng.impervadns.net": "Imperva", "a.tm-azurefd.net": "Azure Front Door or CDN"} {
+		if svc := serviceByAlias(host); svc == nil || svc.Name != want {
+			t.Errorf("serviceByAlias(%s) = %v, want %s", host, svc, want)
+		}
+	}
+	if svc := serviceByAlias("www.example.com.akadns.net"); svc != nil {
+		t.Errorf("a traffic manager's name was taken for the CDN %s", svc.Name)
+	}
+	if got := dnsHostOf("ns1.dnsimple-edge.com."); got != "DNSimple" {
+		t.Errorf("dnsHostOf = %q", got)
 	}
 	if got := ruleBySuffix(mailHosts, "notgoogle.com"); got != "" {
 		t.Errorf("look-alike mail host matched %q", got)

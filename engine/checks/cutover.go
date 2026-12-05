@@ -42,32 +42,34 @@ type CutoverCheck struct {
 
 // issuers lists the certificate authorities each service is known to get
 // its customers' certificates from, as the domain a CAA record names. It is
-// built in and written from the services' public documentation, so it can
-// fall behind; findings that use it say so.
+// built in and was checked against the services' public documentation on
+// 5 December 2026, so it can fall behind; findings that use it say so.
+// Akamai's DigiCert entry and the Wix and Webflow entries could not be
+// confirmed from a page that would load.
 var issuers = map[string][]string{
-	"Fastly":              {"letsencrypt.org", "globalsign.com", "certainly.com"},
-	"Cloudflare":          {"letsencrypt.org", "pki.goog", "ssl.com", "digicert.com", "sectigo.com"},
-	"Akamai":              {"letsencrypt.org", "digicert.com"},
-	"Amazon CloudFront":   {"amazon.com", "amazontrust.com", "awstrust.com", "amazonaws.com"},
-	"Amazon Web Services": {"amazon.com", "amazontrust.com", "awstrust.com", "amazonaws.com"},
-	"Azure Front Door":    {"digicert.com"},
-	"Bunny":               {"letsencrypt.org"},
-	"KeyCDN":              {"letsencrypt.org"},
-	"Vercel":              {"letsencrypt.org"},
-	"Netlify":             {"letsencrypt.org"},
-	"GitHub Pages":        {"letsencrypt.org"},
-	"Shopify":             {"letsencrypt.org", "pki.goog"},
-	"Squarespace":         {"letsencrypt.org"},
-	"Wix":                 {"letsencrypt.org"},
-	"Webflow":             {"letsencrypt.org", "pki.goog"},
-	"WordPress.com":       {"letsencrypt.org"},
-	"WP Engine":           {"letsencrypt.org"},
-	"Heroku":              {"letsencrypt.org"},
-	"Render":              {"letsencrypt.org", "pki.goog"},
-	"Fly.io":              {"letsencrypt.org"},
-	"Firebase":            {"pki.goog", "letsencrypt.org"},
-	"Google Cloud":        {"pki.goog", "letsencrypt.org"},
-	"DigitalOcean":        {"letsencrypt.org"},
+	"Fastly":                  {"letsencrypt.org", "globalsign.com", "certainly.com"},
+	"Cloudflare":              {"letsencrypt.org", "pki.goog", "ssl.com", "sectigo.com"},
+	"Akamai":                  {"letsencrypt.org", "digicert.com"},
+	"Amazon CloudFront":       {"amazon.com", "amazontrust.com", "awstrust.com", "amazonaws.com"},
+	"Amazon Web Services":     {"amazon.com", "amazontrust.com", "awstrust.com", "amazonaws.com"},
+	"Azure Front Door or CDN": {"digicert.com"},
+	"Bunny":                   {"letsencrypt.org"},
+	"KeyCDN":                  {"letsencrypt.org"},
+	"Vercel":                  {"letsencrypt.org"},
+	"Netlify":                 {"letsencrypt.org"},
+	"GitHub Pages":            {"letsencrypt.org"},
+	"Shopify":                 {"letsencrypt.org", "pki.goog", "ssl.com"},
+	"Squarespace":             {"letsencrypt.org"},
+	"Wix":                     {"letsencrypt.org"},
+	"Webflow":                 {"letsencrypt.org", "pki.goog"},
+	"WordPress.com":           {"letsencrypt.org", "pki.goog"},
+	"WP Engine":               {"letsencrypt.org", "pki.goog", "ssl.com"},
+	"Heroku":                  {"letsencrypt.org"},
+	"Render":                  {"letsencrypt.org", "pki.goog"},
+	"Fly.io":                  {"letsencrypt.org"},
+	"Firebase":                {"pki.goog", "letsencrypt.org"},
+	"Google Cloud":            {"pki.goog", "letsencrypt.org"},
+	"DigitalOcean":            {"letsencrypt.org", "pki.goog"},
 }
 
 // apexAlias says what each DNS host on the built-in list offers for the top
@@ -84,20 +86,19 @@ var apexAlias = map[string]struct {
 	"DNS Made Easy":      {true, "has ANAME records", nil},
 	"Constellix":         {true, "has ANAME records", nil},
 	"Namecheap":          {true, "has ALIAS records", nil},
-	"Porkbun":            {true, "has ALIAS records", nil},
+	"Porkbun":            {true, "has ALIAS records, which it also calls CNAME flattening", nil},
 	"Gandi":              {true, "has ALIAS records", nil},
 	"Name.com":           {true, "has ANAME records", nil},
 	"UltraDNS":           {true, "has apex alias records", nil},
-	"Oracle Dyn":         {true, "has ALIAS records", nil},
+	"Oracle Cloud DNS":   {true, "has ALIAS records", nil},
 	"easyDNS":            {true, "has ANAME records", nil},
 	"Bunny DNS":          {true, "flattens a CNAME placed at the top of a zone", nil},
 	"Vercel":             {true, "has ALIAS records", nil},
-	"Google Cloud DNS":   {true, "has ALIAS records", nil},
+	"Google Cloud DNS":   {true, "has ALIAS records, which it lists as a preview and which cannot be used in a zone signed with DNSSEC", nil},
 	"Hurricane Electric": {true, "has ALIAS records", nil},
 	"Amazon Route 53":    {true, "has alias records, but only to Amazon's own services", []string{"Amazon CloudFront", "Amazon Web Services"}},
-	"Azure DNS":          {true, "has alias records, but only to Azure's own services", []string{"Azure Front Door", "Microsoft Azure"}},
+	"Azure DNS":          {true, "has alias records, but only to Azure's own services", []string{"Azure Front Door or CDN", "Microsoft Azure"}},
 	"Akamai Edge DNS":    {true, "has an apex alias, but only to Akamai's own network", []string{"Akamai"}},
-	"Wix":                {true, "points the top of a zone at Wix only", []string{"Wix"}},
 	"GoDaddy":            {false, "has no ALIAS or ANAME record", nil},
 	"Network Solutions":  {false, "has no ALIAS or ANAME record", nil},
 	"IONOS":              {false, "has no ALIAS or ANAME record", nil},
@@ -113,6 +114,8 @@ var apexAlias = map[string]struct {
 var challengeHosts = []vendorRule{
 	{Name: "Fastly", Marks: []string{"fastly-validations.com"}},
 	{Name: "Akamai", Marks: []string{"validate-akdv.net"}},
+	{Name: "Fly.io", Marks: []string{"flydns.net"}},
+	{Name: "Google Cloud", Marks: []string{"authorize.certificatemanager.goog"}},
 }
 
 // challengeOwner names the service an _acme-challenge alias hands the

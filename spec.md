@@ -380,6 +380,7 @@ Starting values, all editable in Settings, and every outside service the app may
 | Concurrent queries | 50 |
 | Watch interval | 15 minutes |
 | Benchmark size | 30 names, 3 rounds, cached and uncached |
+| Evidence under each finding | Shown open; tables of more than 30 rows start closed |
 | Regional propagation | 20 probes, re-check every 5 minutes, stop after 24 hours |
 | History | Kept until cleared |
 

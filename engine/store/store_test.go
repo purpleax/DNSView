@@ -93,7 +93,7 @@ func TestSettingsDefaultsAndBounds(t *testing.T) {
 	if err != nil || got != store.DefaultSettings() {
 		t.Fatalf("fresh settings = %+v, %v", got, err)
 	}
-	want := store.Settings{TimeoutMS: 3000, Retries: 1, Concurrency: 50, WatchIntervalMin: 15, BenchNames: 30, BenchRounds: 3}
+	want := store.Settings{TimeoutMS: 3000, Retries: 1, Concurrency: 50, WatchIntervalMin: 15, BenchNames: 30, BenchRounds: 3, ExpandEvidence: 1}
 	if got != want {
 		t.Errorf("defaults = %+v, want the values in SPEC.md %+v", got, want)
 	}
@@ -104,6 +104,7 @@ func TestSettingsDefaultsAndBounds(t *testing.T) {
 		"Watch interval":     func(v *store.Settings) { v.WatchIntervalMin = 0 },
 		"Benchmark names":    func(v *store.Settings) { v.BenchNames = 31 },
 		"Benchmark rounds":   func(v *store.Settings) { v.BenchRounds = 6 },
+		"Expand evidence":    func(v *store.Settings) { v.ExpandEvidence = 2 },
 	} {
 		v := store.DefaultSettings()
 		change(&v)

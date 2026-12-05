@@ -924,6 +924,12 @@ function renderFindings(findings, root, skip) {
   }
 }
 
+// evidenceOpen is the Settings choice: whether the evidence under a finding
+// starts open.
+function evidenceOpen() {
+  return !state.settings || state.settings.settings.expand_evidence !== 0;
+}
+
 // sourcesBox shows what a finding rests on, the same way in every section:
 // each question, who it was put to and the answer in full. Sources with the
 // same question and answer share a row, so a record that shows several
@@ -944,7 +950,7 @@ function sourcesBox(sources) {
     h("td", {}, (r.s.answer || []).map(a => h("span", { class: "rec" }, a))))));
   const box = h("details", { class: "proof" }, h("summary", {}, "What this is based on (" + rows.length + (rows.length === 1 ? " answer)" : " answers)")),
     tableBox([...(labelled ? ["Shows"] : []), "Question asked", "Asked of", "Answer, in full"], tbody));
-  box.open = rows.length <= 30;
+  box.open = evidenceOpen() && rows.length <= 30;
   return box;
 }
 
@@ -1936,7 +1942,7 @@ function renderLimits(root) {
       h("td", { class: "plain" }, help + " From " + lim.min + " to " + lim.max + "; the default is " + view.defaults[key] + ".")));
   }
   const save = async () => {
-    const out = {};
+    const out = { ...view.settings };
     for (const [key, label] of SETTING_ROWS) {
       if (!/^\d+$/.test(draft[key].trim())) return showBanner(label + " must be a whole number.");
       out[key] = Number(draft[key].trim());
@@ -1960,6 +1966,21 @@ function renderLimits(root) {
       state.setSaved ? h("span", { class: "saved", role: "status" }, "Saved") : null,
       h("button", { class: "primary", type: "button", onclick: save }, "Save limits"))));
   root.append(h("p", { class: "note" }, "Bulk runs send at most 20 questions a second for up to 500 names, and a benchmark asks each resolver one question at a time. Those two limits are fixed."));
+
+  root.append(h("h2", {}, "Evidence"));
+  const expand = h("input", { type: "checkbox", onchange: async () => {
+    try {
+      state.settings = await apiJSON("/api/settings", { method: "POST", body: JSON.stringify({ settings: { ...state.settings.settings, expand_evidence: expand.checked ? 1 : 0 } }) });
+      showBanner("");
+    } catch (e) {
+      showBanner(e.message);
+    }
+    renderSettings();
+  } });
+  expand.checked = evidenceOpen();
+  root.append(h("div", { class: "set" },
+    h("label", {}, expand, " Show the evidence under each finding already open"),
+    h("p", { class: "hint" }, "The evidence is the table \"What this is based on\": each question asked, who answered and the answer in full. With this off, every table starts closed and opens when clicked. A table of more than 30 rows, and the full list of headers in Web check, always start closed. The change is saved at once.")));
 
   root.append(h("h2", {}, "Saved data"));
   root.append(h("div", { class: "set" },

@@ -23,6 +23,9 @@ type Settings struct {
 	// BenchNames and BenchRounds size a benchmark.
 	BenchNames  int `json:"bench_names"`
 	BenchRounds int `json:"bench_rounds"`
+	// ExpandEvidence is 1 when the page opens the evidence under each
+	// finding without being asked, and 0 when it starts closed.
+	ExpandEvidence int `json:"expand_evidence"`
 }
 
 // Limit is the allowed range of one setting.
@@ -40,6 +43,7 @@ func DefaultSettings() Settings {
 		WatchIntervalMin: 15,
 		BenchNames:       30,
 		BenchRounds:      3,
+		ExpandEvidence:   1,
 	}
 }
 
@@ -53,6 +57,7 @@ func SettingLimits() map[string]Limit {
 		"watch_interval_min": {1, 1440},
 		"bench_names":        {5, 30},
 		"bench_rounds":       {1, 5},
+		"expand_evidence":    {0, 1},
 	}
 }
 
@@ -60,6 +65,7 @@ func (s Settings) fields() map[string]int {
 	return map[string]int{
 		"timeout_ms": s.TimeoutMS, "retries": s.Retries, "concurrency": s.Concurrency,
 		"watch_interval_min": s.WatchIntervalMin, "bench_names": s.BenchNames, "bench_rounds": s.BenchRounds,
+		"expand_evidence": s.ExpandEvidence,
 	}
 }
 
@@ -77,12 +83,15 @@ func (s *Settings) set(key string, v int) {
 		s.BenchNames = v
 	case "bench_rounds":
 		s.BenchRounds = v
+	case "expand_evidence":
+		s.ExpandEvidence = v
 	}
 }
 
 var settingLabels = map[string]string{
 	"timeout_ms": "Query timeout", "retries": "Retries", "concurrency": "Concurrent queries",
 	"watch_interval_min": "Watch interval", "bench_names": "Benchmark names", "bench_rounds": "Benchmark rounds",
+	"expand_evidence": "Expand evidence",
 }
 
 // Validate reports the first setting outside its range.

@@ -12,6 +12,11 @@ import (
 // A service is a company that serves or hosts websites for others and can
 // be recognised from DNS: by the names its customers alias to, or by the
 // networks its addresses are in. The list is built in; nothing is fetched.
+// It was checked on 5 December 2026: the alias names against each
+// service's documentation, and the network numbers against the regional
+// registries' records. Some entries are wider than the product they name:
+// Google's and Microsoft's network numbers cover the whole company, and
+// googlehosted.com also serves Google Sites.
 type service struct {
 	Name string
 	// Kind is "cdn", "platform" (a website builder or app host) or "cloud"
@@ -25,32 +30,32 @@ type service struct {
 
 var services = []service{
 	{Name: "Fastly", Kind: "cdn", Suffixes: []string{"fastly.net", "fastlylb.net"}, ASNs: []string{"54113"}},
-	{Name: "Cloudflare", Kind: "cdn", Suffixes: []string{"cloudflare.net", "cloudflare.com", "pages.dev", "workers.dev"}, ASNs: []string{"13335", "209242"}},
-	{Name: "Akamai", Kind: "cdn", Suffixes: []string{"akamai.net", "akamaiedge.net", "edgekey.net", "edgesuite.net", "akamaized.net", "akamaihd.net", "akadns.net"}, ASNs: []string{"20940", "16625", "21342"}},
+	{Name: "Cloudflare", Kind: "cdn", Suffixes: []string{"cloudflare.net", "cloudflare.com", "pages.dev", "workers.dev", "cfargotunnel.com"}, ASNs: []string{"13335", "209242"}},
+	{Name: "Akamai", Kind: "cdn", Suffixes: []string{"akamai.net", "akamaiedge.net", "edgekey.net", "edgesuite.net", "akamaized.net", "akamaihd.net"}, ASNs: []string{"20940", "16625", "21342"}},
 	{Name: "Amazon CloudFront", Kind: "cdn", Suffixes: []string{"cloudfront.net"}},
-	{Name: "Azure Front Door", Kind: "cdn", Suffixes: []string{"azurefd.net", "azureedge.net", "t-msedge.net"}},
+	{Name: "Azure Front Door or CDN", Kind: "cdn", Suffixes: []string{"azurefd.net", "tm-azurefd.net", "azureedge.net", "t-msedge.net", "p-msedge.net"}},
 	{Name: "Bunny", Kind: "cdn", Suffixes: []string{"b-cdn.net"}},
 	{Name: "KeyCDN", Kind: "cdn", Suffixes: []string{"kxcdn.com"}},
 	{Name: "CDN77", Kind: "cdn", Suffixes: []string{"cdn77.org"}, ASNs: []string{"60068"}},
 	{Name: "Gcore", Kind: "cdn", Suffixes: []string{"gcdn.co"}, ASNs: []string{"199524"}},
-	{Name: "Imperva", Kind: "cdn", Suffixes: []string{"incapdns.net"}, ASNs: []string{"19551"}},
+	{Name: "Imperva", Kind: "cdn", Suffixes: []string{"incapdns.net", "impervadns.net"}, ASNs: []string{"19551"}},
 	{Name: "Sucuri", Kind: "cdn", Suffixes: []string{"sucuri.net"}, ASNs: []string{"30148"}},
 
 	{Name: "Vercel", Kind: "platform", Suffixes: []string{"vercel-dns.com", "vercel.app"}},
 	{Name: "Netlify", Kind: "platform", Suffixes: []string{"netlify.app", "netlify.com", "netlifyglobalcdn.com"}},
-	{Name: "GitHub Pages", Kind: "platform", Suffixes: []string{"github.io"}, ASNs: []string{"36459"}},
+	{Name: "GitHub Pages", Kind: "platform", Suffixes: []string{"github.io"}},
 	{Name: "Shopify", Kind: "platform", Suffixes: []string{"myshopify.com"}},
 	{Name: "Squarespace", Kind: "platform", Suffixes: []string{"squarespace.com"}, ASNs: []string{"53831"}},
-	{Name: "Wix", Kind: "platform", Suffixes: []string{"wixdns.net"}},
+	{Name: "Wix", Kind: "platform", Suffixes: []string{"wixdns.net"}, ASNs: []string{"58182"}},
 	{Name: "Webflow", Kind: "platform", Suffixes: []string{"webflow.com", "webflow.io"}},
 	{Name: "WordPress.com", Kind: "platform", Suffixes: []string{"wordpress.com"}, ASNs: []string{"2635"}},
-	{Name: "WP Engine", Kind: "platform", Suffixes: []string{"wpengine.com", "wpenginepowered.com"}},
+	{Name: "WP Engine", Kind: "platform", Suffixes: []string{"wpengine.com", "wpenginepowered.com", "wpewaf.com"}},
 	{Name: "Heroku", Kind: "platform", Suffixes: []string{"herokudns.com", "herokuapp.com"}},
-	{Name: "Render", Kind: "platform", Suffixes: []string{"onrender.com"}},
+	{Name: "Render", Kind: "platform", Suffixes: []string{"onrender.com"}, ASNs: []string{"397273"}},
 	{Name: "Fly.io", Kind: "platform", Suffixes: []string{"fly.dev"}, ASNs: []string{"40509"}},
 	{Name: "Firebase", Kind: "platform", Suffixes: []string{"web.app", "firebaseapp.com"}},
 
-	{Name: "Amazon Web Services", Kind: "cloud", Suffixes: []string{"amazonaws.com", "awsglobalaccelerator.com", "amplifyapp.com"}, ASNs: []string{"16509", "14618"}},
+	{Name: "Amazon Web Services", Kind: "cloud", Suffixes: []string{"amazonaws.com", "awsglobalaccelerator.com", "amplifyapp.com", "elasticbeanstalk.com", "awsapprunner.com"}, ASNs: []string{"16509", "14618"}},
 	{Name: "Google Cloud", Kind: "cloud", Suffixes: []string{"googlehosted.com", "googleusercontent.com", "appspot.com", "run.app"}, ASNs: []string{"15169", "396982"}},
 	{Name: "Microsoft Azure", Kind: "cloud", Suffixes: []string{"azurewebsites.net", "cloudapp.net", "cloudapp.azure.com", "trafficmanager.net", "windows.net"}, ASNs: []string{"8075"}},
 	{Name: "DigitalOcean", Kind: "cloud", Suffixes: []string{"ondigitalocean.app"}, ASNs: []string{"14061"}},
@@ -62,6 +67,11 @@ var services = []service{
 // serviceByAlias returns the service whose customers alias to host.
 func serviceByAlias(host string) *service {
 	host = strings.ToLower(bare(host))
+	// Vercel hands out numbered domains, such as cname.vercel-dns-0.com
+	// and x.vercel-dns-017.com, that no single suffix covers.
+	if labels := strings.Split(host, "."); len(labels) >= 2 && labels[len(labels)-1] == "com" && strings.HasPrefix(labels[len(labels)-2], "vercel-dns-") {
+		return serviceNamed("Vercel")
+	}
 	for i := range services {
 		for _, s := range services[i].Suffixes {
 			if host == s || strings.HasSuffix(host, "."+s) {
@@ -190,15 +200,15 @@ var dnsHosts = []struct {
 	Name     string
 	Suffixes []string
 }{
-	{"Cloudflare", []string{"ns.cloudflare.com"}},
+	{"Cloudflare", []string{"ns.cloudflare.com", "foundationdns.com", "foundationdns.net", "foundationdns.org"}},
 	{"Amazon Route 53", []string{"awsdns"}},
 	{"Google Cloud DNS", []string{"googledomains.com"}},
 	{"Azure DNS", []string{"azure-dns.com", "azure-dns.net", "azure-dns.org", "azure-dns.info"}},
 	{"NS1", []string{"nsone.net"}},
 	{"Akamai Edge DNS", []string{"akam.net"}},
-	{"UltraDNS", []string{"ultradns.com", "ultradns.net", "ultradns.org", "ultradns.biz"}},
-	{"Oracle Dyn", []string{"dynect.net"}},
-	{"DNSimple", []string{"dnsimple.com", "dnsimple-edge.net", "dnsimple-edge.org"}},
+	{"UltraDNS", []string{"ultradns.com", "ultradns.net", "ultradns.org", "ultradns.biz", "ultradns.info", "ultradns.co.uk", "ultradns2.com", "ultradns2.org"}},
+	{"Oracle Cloud DNS", []string{"dns.oraclecloud.net", "dynect.net"}},
+	{"DNSimple", []string{"dnsimple.com", "dnsimple-edge.com", "dnsimple-edge.net", "dnsimple-edge.org", "dnsimple-edge.io"}},
 	{"DNS Made Easy", []string{"dnsmadeeasy.com"}},
 	{"Constellix", []string{"constellix.com", "constellix.net"}},
 	{"GoDaddy", []string{"domaincontrol.com"}},
@@ -210,12 +220,12 @@ var dnsHosts = []struct {
 	{"IONOS", []string{"ui-dns.com", "ui-dns.de", "ui-dns.org", "ui-dns.biz"}},
 	{"DigitalOcean", []string{"digitalocean.com"}},
 	{"Linode (Akamai)", []string{"linode.com"}},
-	{"Hetzner", []string{"hetzner.com", "hetzner.de", "second-ns.com"}},
-	{"OVHcloud", []string{"ovh.net"}},
+	{"Hetzner", []string{"hetzner.com", "hetzner.de", "second-ns.com", "second-ns.de", "first-ns.de"}},
+	{"OVHcloud", []string{"ovh.net", "ovh.ca", "anycast.me"}},
 	{"Hurricane Electric", []string{"he.net"}},
 	{"Vercel", []string{"vercel-dns.com"}},
 	{"Wix", []string{"wixdns.net"}},
-	{"easyDNS", []string{"easydns.com", "easydns.net", "easydns.org"}},
+	{"easyDNS", []string{"easydns.com", "easydns.net", "easydns.org", "easydns.info", "easydns.ca"}},
 	{"Bunny DNS", []string{"bunny.net"}},
 	{"deSEC", []string{"desec.io", "desec.org"}},
 }
