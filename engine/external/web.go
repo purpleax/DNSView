@@ -65,7 +65,7 @@ type WebHop struct {
 	FirstByteMS float64 `json:"first_byte_ms"`
 	// Error is set when no response came back.
 	Error string `json:"error,omitempty"`
-	// Text is the start of the body, kept only by FetchText.
+	// Text is the start of the body, kept only by FetchText and FetchPage.
 	Text string `json:"text,omitempty"`
 }
 
@@ -286,6 +286,29 @@ func (c *Client) Fetch(ctx context.Context, u *url.URL) []WebHop {
 	seen := map[string]bool{}
 	for {
 		hop := c.FetchOnce(ctx, u, "")
+		hops = append(hops, hop)
+		seen[u.String()] = true
+		if !hop.OK() || hop.Location == "" || len(hops) > MaxRedirects {
+			return hops
+		}
+		next, err := ParseWebURL(hop.Location)
+		if err != nil || seen[next.String()] {
+			return hops
+		}
+		u = next
+	}
+}
+
+// MaxPage is the most of a web page FetchPage reads.
+const MaxPage = 512 << 10
+
+// FetchPage is Fetch, and also keeps up to MaxPage bytes of the last
+// response's body in its Text, for the caller to read links from.
+func (c *Client) FetchPage(ctx context.Context, u *url.URL) []WebHop {
+	var hops []WebHop
+	seen := map[string]bool{}
+	for {
+		hop := c.fetch(ctx, u, "", MaxPage)
 		hops = append(hops, hop)
 		seen[u.String()] = true
 		if !hop.OK() || hop.Location == "" || len(hops) > MaxRedirects {

@@ -19,7 +19,8 @@ import (
 type SecurityRow struct {
 	// Key is "bots", "firewall", "shield", "mail", "forgery", "dnssec",
 	// "certificates", "encryption", "browser", "cookies", "captcha",
-	// "botscripts", "reporting", "signin", "contact" or "other".
+	// "botscripts", "reporting", "loginpages", "signin", "contact" or
+	// "other".
 	Key   string `json:"key"`
 	Label string `json:"label"`
 	// Products are the products or settings seen.
@@ -32,7 +33,7 @@ type SecurityRow struct {
 // Products the report's security section files under each kind. The names
 // are those of the built-in lists the other checks match against.
 var (
-	botProducts      = []string{"Akamai Bot Manager", "Cloudflare Bot Management or Bot Fight Mode", "DataDome", "HUMAN (PerimeterX)", "Kasada", "Fastly Bot Management", "Radware Bot Manager"}
+	botProducts      = []string{"Akamai Bot Manager", "Cloudflare Bot Management or Bot Fight Mode", "DataDome", "HUMAN (PerimeterX)", "Kasada", "Fastly Bot Management", "Radware Bot Manager", "Cloudflare challenge"}
 	firewallProducts = []string{"AWS WAF", "Imperva", "Sucuri", "F5 BIG-IP", "Alibaba Cloud WAF", "NetScaler WAF", "Imunify360", "Variti", "Radware Cloud WAF", "Barracuda WAF-as-a-Service", "FortiWeb Cloud", "Qrator", "DDoS-Guard", "Link11", "Myra Security"}
 	mailGateways     = []string{"Proofpoint", "Mimecast", "Barracuda", "Cisco Secure Email", "Symantec Email Security", "Forcepoint", "Trend Micro Email Security", "Sophos Email", "Hornetsecurity", "SpamTitan", "Trustwave MailMarshal", "Vade", "Cloudflare Email Security", "MailRoute", "SpamExperts", "Mailprotector", "Egress Defend"}
 	securityVendors  = []string{"KnowBe4", "Wiz", "1Password", "Duo", "Detectify", "Have I Been Pwned", "Jamf", "Netskope"}
@@ -69,6 +70,15 @@ type securityInput struct {
 	// contact is the fetch of security.txt, nil when the website was not
 	// contacted.
 	contact *external.WebHop
+	// logins are the addresses tried as sign-in pages, and loginElsewhere
+	// the other sites the home page's sign-in links lead to.
+	logins         []loginProbe
+	loginElsewhere []string
+	// loginFront is the address the home page ended at.
+	loginFront string
+	// loginRefused is the site's refusal of an ordinary request for an
+	// address that does not exist, when it refused it.
+	loginRefused *external.WebHop
 }
 
 // signinNames are the subdomains a sign-in page usually lives at.
@@ -110,6 +120,9 @@ func securityLookups(ctx context.Context, e *engine.Engine, ext *external.Client
 	}
 	wg.Wait()
 	in.caaAsked, in.dmarcAsked = true, true
+	if web && ext != nil {
+		in.logins, in.loginElsewhere, in.loginFront, in.loginRefused = findLogins(ctx, ext, domain, in.signin)
+	}
 	return r.c.qs
 }
 
@@ -262,6 +275,18 @@ func webHops(webs []*engine.Result) []external.WebHop {
 func securityFindings(in securityInput) []engine.Finding {
 	domain, webRan, webs, edges, vendors, caa, caaAsked := in.domain, in.webRan, in.webs, in.edges, in.vendors, in.caa, in.caaAsked
 	hops := webHops(webs)
+	// What the sign-in pages gave away counts with the front page: bot
+	// defence is often switched on only there.
+	pages := loginPages(in.logins, in.loginFront)
+	home := len(hops)
+	for _, p := range pages {
+		for _, h := range p.Hops {
+			if h.OK() {
+				hops = append(hops, h)
+			}
+		}
+	}
+	loginHops, hops := hops[home:], hops[:home:home]
 	notRun := engine.Source{Asked: "The website's response headers", Of: "dnsview", Answer: []string{"The website was not contacted: its box was not ticked."}}
 	noSite := engine.Source{Asked: "The website's response headers", Of: "dnsview", Answer: []string{"No response came back from " + domain + " or www." + domain + "."}}
 	row := func(key, label, state string, products []string) map[string]any {
@@ -272,7 +297,7 @@ func securityFindings(in securityInput) []engine.Finding {
 	}
 	// seen collects the products of one kind that the responses gave away.
 	seen := func(names []string) (products []string, src []engine.Source) {
-		for _, h := range hops {
+		for _, h := range append(append([]external.WebHop{}, hops...), loginHops...) {
 			for _, s := range fingerprint(h) {
 				if inList(names, s.Name) {
 					products = appendNew(products, s.Name)
@@ -280,7 +305,7 @@ func securityFindings(in securityInput) []engine.Finding {
 				}
 			}
 		}
-		return products, src
+		return products, capSources(src)
 	}
 	webless := func(key, label, what string) (engine.Finding, bool) {
 		switch {
@@ -306,19 +331,75 @@ func securityFindings(in securityInput) []engine.Finding {
 	}
 	var out []engine.Finding
 
+	// Sign-in pages: where they are, and so where bot defence was looked for.
+	var pageNames []string
+	var pageSrc []engine.Source
+	for _, p := range pages {
+		last := p.Hops[len(p.Hops)-1]
+		pageNames = append(pageNames, strings.TrimSuffix(strings.SplitN(strings.TrimPrefix(last.URL, "https://"), "?", 2)[0], "/"))
+		pageSrc = append(pageSrc, webSrc("", last, last.Proto+" "+last.StatusText, "Found as "+p.From+": "+p.URL))
+	}
+	checkedToo := ""
+	if len(pages) > 0 {
+		checkedToo = fmt.Sprintf(" The front page and %s were checked.", plural(len(pages), "sign-in page", "sign-in pages"))
+	}
+
 	// Bot management.
 	if f, stop := webless("bots", "Bot management", "a service that blocks automated visitors"); stop {
 		out = append(out, f)
 	} else if products, src := seen(botProducts); len(products) > 0 {
+		// Say so when a product shows only where people sign in.
+		var front []string
+		for _, h := range hops {
+			for _, s := range fingerprint(h) {
+				if inList(botProducts, s.Name) {
+					front = appendNew(front, s.Name)
+				}
+			}
+		}
+		where := ""
+		if len(front) == 0 {
+			where = " It shows on the sign-in page, not on the front page."
+		} else if len(front) < len(products) {
+			where = " Some of this shows only on the sign-in page."
+		}
 		out = append(out, engine.Finding{Severity: SevOK, Title: "Bot management: " + join(products),
-			Explanation: "The website's response carries headers or cookies that this product sets. They show the product is in the path of the request, not how it is configured.",
-			Plain:       fmt.Sprintf("The site uses %s to tell automated visitors from people and block the unwanted ones.", join(products)),
+			Explanation: "A response from the website carries headers or cookies that this product sets. They show the product is in the path of the request, not how it is configured." + checkedToo,
+			Plain:       fmt.Sprintf("The site uses %s to tell automated visitors from people and block the unwanted ones.%s", join(products), where),
 			Evidence:    withSources(row("bots", "Bot management", "found", products), src...)})
+	} else if r := in.loginRefused; r != nil {
+		out = append(out, engine.Finding{Severity: SevInfo, Title: "Bot management: requests refused, product not named",
+			Explanation: fmt.Sprintf("%s answered %s to a plain request for a page that does not exist, where a site without such a rule answers 404. Refusing a client that is not a browser is usually a bot-management or firewall rule; nothing in the response names the product."+checkedToo, r.Host, r.StatusText),
+			Plain:       "The site turned away dnsview's own request, as it would an automated visitor. That is usually a bot-blocking or firewall rule at work, though nothing shows which product it is.",
+			Evidence:    withSources(row("bots", "Bot management", "partial", nil), capSources(append([]engine.Source{webSrc("", *r)}, pageSrc...))...)})
 	} else {
+		plain := "No bot-blocking service shows itself on the site. One may still be in use: some only show up when they challenge a visitor."
+		if len(pages) > 0 {
+			plain = fmt.Sprintf("No bot-blocking service shows itself on the front page or on the %s found. One may still be in use: some only show up when they challenge a visitor.", plural(len(pages), "sign-in page", "sign-in pages"))
+		}
 		out = append(out, engine.Finding{Severity: SevInfo, Title: "Bot management: none visible from outside",
-			Explanation: "None of the response headers or cookies matched a bot-management product dnsview knows. A product that marks only suspicious requests, or none at all, would not show here.",
-			Plain:       "No bot-blocking service shows itself on the site. One may still be in use: some only show up when they challenge a visitor.",
-			Evidence:    withSources(row("bots", "Bot management", "none", nil), all("")...)})
+			Explanation: "None of the response headers or cookies matched a bot-management product dnsview knows. A product that marks only suspicious requests, or none at all, would not show here." + checkedToo,
+			Plain:       plain,
+			Evidence:    withSources(row("bots", "Bot management", "none", nil), capSources(append(all(""), pageSrc...))...)})
+	}
+	if webRan && len(hops) > 0 {
+		const label = "Sign-in pages checked"
+		if len(pages) > 0 {
+			out = append(out, engine.Finding{Severity: SevOK, Title: fmt.Sprintf("%s: %d found", label, len(pages)),
+				Explanation: "Bot defence is often switched on only where people sign in, so these pages were requested as well as the front page. They were found from the sign-in link on the home page, the usual sign-in addresses and the sign-in subdomains that exist. Only the status, headers and certificate of each were read.",
+				Plain:       fmt.Sprintf("%s found and checked for bot defence, since that is where it is usually switched on.", capital(plural(len(pages), "sign-in page was", "sign-in pages were"))),
+				Evidence:    withSources(row("loginpages", label, "found", capLines(pageNames, 6)), capSources(pageSrc)...)})
+		} else {
+			var tried []string
+			for _, p := range in.logins {
+				tried = append(tried, p.URL)
+			}
+			out = append(out, engine.Finding{Severity: SevInfo, Title: label + ": none found",
+				Explanation: "No sign-in link was found on the home page, and none of the usual sign-in addresses or sign-in subdomains answered with a page. A sign-in page at an unusual address, or one a script adds to the page, would not be found.",
+				Plain:       "No sign-in page was found for the site, so bot defence could only be looked for on the front page.",
+				Evidence: withSources(row("loginpages", label, "none", nil),
+					srcNote("", "Sign-in pages of "+domain, "The home page's links and the usual addresses", append([]string{fmt.Sprintf("%d addresses tried, none a sign-in page.", len(tried))}, capLines(tried, 14)...)...))})
+		}
 	}
 
 	// Web firewall: a product seen in the response, or a firewall service
@@ -515,7 +596,12 @@ func securityFindings(in securityInput) []engine.Finding {
 		out = append(out, f)
 	}
 
-	out = append(out, moreSecurityRows(in, hops, row)...)
+	// The content policy is read from the front page and each sign-in page.
+	finals := append([]external.WebHop{}, hops...)
+	for _, p := range pages {
+		finals = append(finals, p.Hops[len(p.Hops)-1])
+	}
+	out = append(out, moreSecurityRows(in, hops, finals, row)...)
 
 	if len(others) > 0 {
 		out = append(out, engine.Finding{Severity: SevInfo, Title: "Other security services: " + join(others),

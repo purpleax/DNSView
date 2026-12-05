@@ -103,7 +103,7 @@ Report flags:
       --all           all four, for a complete report
 
 Security flags:
-      --web           read the website's responses and security.txt; connects to the website itself
+      --web           read the website's responses, security.txt and sign-in pages; connects to the website itself
       --owner         place hosts by network too; asks Team Cymru
       --all           both, for a complete check
 

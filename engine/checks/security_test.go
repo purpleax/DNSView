@@ -1,6 +1,8 @@
 package checks
 
 import (
+	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +156,71 @@ func TestMoreSecurityRows(t *testing.T) {
 	for k := range want {
 		if !got[k] {
 			t.Errorf("no %s row", k)
+		}
+	}
+}
+
+// Sign-in pages are found from the home page's links, and what they give
+// away counts towards bot management even when the front page is silent.
+func TestLoginPagesFeedBotManagement(t *testing.T) {
+	base, _ := url.Parse("https://www.example.test/")
+	own, elsewhere := loginLinks(base, "example.test", `<html><body><a href="/pricing">Pricing</a>
+		<a class="b" href="/account/login?next=%2F"><span>Log in</span></a> <a href="https://example.eu.auth0.com/authorize">Sign in</a>
+		<a href="/blog/how-to-login-faster-with-keys">How we made login faster for everyone using the product</a>
+		<a href="https://app.example.test/start">Sign in to the app</a></body></html>`)
+	if strings.Join(own, " ") != "https://www.example.test/account/login?next=%2F https://app.example.test/start" || strings.Join(elsewhere, " ") != "example.eu.auth0.com" {
+		t.Errorf("loginLinks: %v, %v", own, elsewhere)
+	}
+
+	page := func(u string, status int, headers map[string][]string) external.WebHop {
+		p, _ := url.Parse(u)
+		return external.WebHop{URL: u, Host: p.Hostname(), Addr: "192.0.2.10:443", Status: status, StatusText: fmt.Sprint(status), Proto: "HTTP/2.0", Headers: headers}
+	}
+	front := page("https://www.example.test/", 200, map[string][]string{})
+	probes := []loginProbe{
+		{URL: "https://www.example.test/account/login", From: "a sign-in link on the home page", Hops: []external.WebHop{page("https://www.example.test/account/login", 200, map[string][]string{"set-cookie": {"_abck=SECRET; Path=/"}})}},
+		{URL: "https://www.example.test/signin", From: "a usual sign-in address", Hops: []external.WebHop{page("https://www.example.test/signin", 302, nil), front}},
+		{URL: "https://www.example.test/login", From: "a usual sign-in address", Hops: []external.WebHop{page("https://www.example.test/login", 404, nil)}},
+	}
+	if got := loginPages(probes, front.URL); len(got) != 1 || got[0].URL != probes[0].URL {
+		t.Errorf("loginPages kept %v", got)
+	}
+	web := &engine.Result{Findings: []engine.Finding{{Evidence: map[string]any{"hops": []external.WebHop{front}}}}}
+	in := securityInput{domain: "example.test", webRan: true, webs: []*engine.Result{web}, logins: probes, loginElsewhere: elsewhere,
+		signin: []engine.Query{{Question: "login.example.test A", Rcode: "NXDOMAIN"}}}
+	rows := map[string]engine.Finding{}
+	for _, f := range securityFindings(in) {
+		rows[f.Evidence["security"].(SecurityRow).Key] = f
+	}
+	bots := rows["bots"]
+	if r := bots.Evidence["security"].(SecurityRow); r.State != "found" || strings.Join(r.Products, ",") != "Akamai Bot Manager" || !strings.Contains(bots.Plain, "sign-in page, not on the front page") {
+		t.Errorf("bots: %+v %q", r, bots.Plain)
+	}
+	for _, src := range sourcesIn(bots) {
+		if strings.Contains(strings.Join(src.Answer, " "), "SECRET") {
+			t.Errorf("a cookie's value was kept: %v", src.Answer)
+		}
+	}
+	if r := rows["loginpages"].Evidence["security"].(SecurityRow); r.State != "found" || strings.Join(r.Products, ",") != "www.example.test/account/login" {
+		t.Errorf("loginpages: %+v", r)
+	}
+	if r := rows["signin"].Evidence["security"].(SecurityRow); strings.Join(r.Products, ",") != "Auth0" {
+		t.Errorf("signin: %+v", r)
+	}
+	// A site that refuses a plain request is said to be refusing, with no
+	// product named.
+	refusal := page("https://www.example.test/dnsview-no-such-page", 403, map[string][]string{})
+	in.logins, in.loginRefused = nil, &refusal
+	for _, f := range securityFindings(in) {
+		if r := f.Evidence["security"].(SecurityRow); r.Key == "bots" && (r.State != "partial" || len(r.Products) != 0) {
+			t.Errorf("bots when refused: %+v", r)
+		}
+	}
+	in.loginRefused = nil
+	in.logins = probes[1:]
+	for _, f := range securityFindings(in) {
+		if r := f.Evidence["security"].(SecurityRow); (r.Key == "bots" || r.Key == "loginpages") && r.State != "none" {
+			t.Errorf("%s with no sign-in page: %s", r.Key, r.State)
 		}
 	}
 }

@@ -81,7 +81,7 @@ var webRules = []webRule{
 	{"Firebase", "platform", []webMark{{"x-served-by", "firebase"}, {"server", "firebase"}}},
 
 	{"AWS WAF", "security", []webMark{{"x-amzn-waf-action", ""}, {"set-cookie", "aws-waf-token"}}},
-	{"Akamai Bot Manager", "security", []webMark{{"set-cookie", "bm_sv"}}},
+	{"Akamai Bot Manager", "security", []webMark{{"set-cookie", "bm_sv"}, {"set-cookie", "_abck"}}},
 	{"Fastly Bot Management", "security", []webMark{{"set-cookie", "_fs_ch_"}, {"set-cookie", "_fs_cd_cp_"}}},
 	{"Radware Bot Manager", "security", []webMark{{"set-cookie", "__uzm"}}},
 	{"Alibaba Cloud WAF", "security", []webMark{{"set-cookie", "acw_tc"}, {"set-cookie", "acw_sc__"}}},
@@ -89,6 +89,7 @@ var webRules = []webRule{
 	{"Imunify360", "security", []webMark{{"server", "imunify360"}}},
 	{"Variti", "security", []webMark{{"x-variti-ccr", ""}}},
 	{"Cloudflare Bot Management or Bot Fight Mode", "security", []webMark{{"set-cookie", "__cf_bm"}}},
+	{"Cloudflare challenge", "security", []webMark{{"cf-mitigated", "challenge"}}},
 	{"DataDome", "security", []webMark{{"x-datadome", ""}, {"set-cookie", "datadome"}, {"x-dd-b", ""}}},
 	{"HUMAN (PerimeterX)", "security", []webMark{{"set-cookie", "_px"}, {"x-px-", ""}}},
 	{"F5 BIG-IP", "security", []webMark{{"set-cookie", "bigipserver"}, {"set-cookie", "ts01"}, {"server", "bigip"}}},

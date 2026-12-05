@@ -42,7 +42,7 @@ func mailtoDomains(tag string) []string {
 // moreSecurityRows are the rows read from the lookups made for the security
 // section alone, and from parts of the website's response the other rows do
 // not use.
-func moreSecurityRows(in securityInput, hops []external.WebHop, row func(key, label, state string, products []string) map[string]any) []engine.Finding {
+func moreSecurityRows(in securityInput, hops, finals []external.WebHop, row func(key, label, state string, products []string) map[string]any) []engine.Finding {
 	var out []engine.Finding
 	domain := in.domain
 
@@ -185,7 +185,7 @@ func moreSecurityRows(in securityInput, hops []external.WebHop, row func(key, la
 	}
 
 	if len(hops) > 0 {
-		out = append(out, policyRows(hops, row)...)
+		out = append(out, policyRows(append([]external.WebHop{hops[len(hops)-1]}, finals[len(hops):]...), row)...)
 	}
 
 	// Sign-in: where the usual sign-in subdomains lead.
@@ -212,10 +212,18 @@ func moreSecurityRows(in securityInput, hops []external.WebHop, row func(key, la
 				srcsFound = append(srcsFound, srcFor(named, q))
 			}
 		}
+		// A sign-in link on the home page that leaves the domain names
+		// the provider directly.
+		for _, host := range in.loginElsewhere {
+			if named := ruleBySuffix(identityHosts, host); named != "" {
+				providers = appendNew(providers, named)
+				srcsFound = append(srcsFound, srcNote(named, "Where the home page's sign-in link leads", "The home page of "+domain, host))
+			}
+		}
 		switch {
 		case len(providers) > 0:
 			out = append(out, engine.Finding{Severity: SevOK, Title: label + ": " + join(providers),
-				Explanation: "A sign-in subdomain of the domain is an alias to this identity provider's service, which is how its custom-domain feature is set up.",
+				Explanation: "A sign-in subdomain of the domain is an alias to this identity provider's service, or the home page's sign-in link leads to it.",
 				Plain:       fmt.Sprintf("Sign-in for the domain is handled by %s, which %s in identity.", join(providers), map[bool]string{true: "specialises", false: "specialise"}[len(providers) == 1]),
 				Evidence:    withSources(row("signin", label, "found", providers), srcsFound...)})
 		case len(live) > 0:
@@ -286,31 +294,42 @@ func moreSecurityRows(in securityInput, hops []external.WebHop, row func(key, la
 // policyRows reads the site's content security policy, and the addresses
 // its browser reports go to, for the services they name.
 func policyRows(hops []external.WebHop, row func(key, label, state string, products []string) map[string]any) []engine.Finding {
-	last := hops[len(hops)-1]
+	last := hops[0]
 	found := map[string][]string{}
 	lines := map[string][]string{}
-	for _, name := range []string{"content-security-policy", "content-security-policy-report-only", "report-to", "reporting-endpoints", "nel"} {
-		for _, v := range last.Headers[name] {
-			low := strings.ToLower(v)
-			for _, p := range policyHosts {
-				kind := p.Kind
-				if kind == "identity" {
-					kind = "captcha"
-				}
-				// A reporting service counts only where reports are sent.
-				if p.Kind == "reporting" && strings.HasPrefix(name, "content-security-policy") && !strings.Contains(low, "report-uri") && !strings.Contains(low, "report-to") {
-					continue
-				}
-				for _, m := range p.Marks {
-					if i := strings.Index(low, m); i >= 0 && (i == 0 || strings.ContainsRune("./ \"'=", rune(low[i-1]))) {
-						found[kind] = appendNew(found[kind], p.Name)
-						lines[kind] = appendNew(lines[kind], fmt.Sprintf("%s names %s", name, m))
-						break
-					}
-				}
+	for _, page := range hops {
+		for _, name := range []string{"content-security-policy", "content-security-policy-report-only", "report-to", "reporting-endpoints", "nel"} {
+			for _, v := range page.Headers[name] {
+				policyMarks(page, name, v, found, lines)
 			}
 		}
 	}
+	return policyFindings(last, found, lines, row)
+}
+
+// policyMarks files the services one header value names.
+func policyMarks(page external.WebHop, name, v string, found, lines map[string][]string) {
+	low := strings.ToLower(v)
+	for _, p := range policyHosts {
+		kind := p.Kind
+		if kind == "identity" {
+			kind = "captcha"
+		}
+		// A reporting service counts only where reports are sent.
+		if p.Kind == "reporting" && strings.HasPrefix(name, "content-security-policy") && !strings.Contains(low, "report-uri") && !strings.Contains(low, "report-to") {
+			continue
+		}
+		for _, m := range p.Marks {
+			if i := strings.Index(low, m); i >= 0 && (i == 0 || strings.ContainsRune("./ \"'=", rune(low[i-1]))) {
+				found[kind] = appendNew(found[kind], p.Name)
+				lines[kind] = appendNew(lines[kind], fmt.Sprintf("%s: %s names %s", page.URL, name, m))
+				break
+			}
+		}
+	}
+}
+
+func policyFindings(last external.WebHop, found, lines map[string][]string, row func(key, label, state string, products []string) map[string]any) []engine.Finding {
 	var out []engine.Finding
 	if names := found["captcha"]; len(names) > 0 {
 		const label = "Human and identity checks"

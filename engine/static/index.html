@@ -472,7 +472,7 @@ function updateHint() {
   else if (state.tab === "hosts") text = "Compare hosts connects to the website itself: 3 requests to the host its DNS points at and 3 to the new host you enter, asking for the same address. Only the response headers and the certificate are read, and no redirect is followed.";
   else if (state.tab === "snapshot") text = "A snapshot asks the name's own nameservers for each common record type, so no cache is in between. It is saved on this Mac with the rest of your history. Nothing goes to another service.";
   else if (state.tab === "vendors") text = "Vendors looks up the domain's NS, MX and TXT records through the system resolver, and nothing else. The companies are recognised from a list built into dnsview.";
-  else if (state.tab === "security") text = "The security check reads the domain's records through the system resolver and its nameservers. Unless unticked below, it also connects to the website itself, where it reads the response headers, the certificate and the security.txt file, and asks Team Cymru, a third party, which networks its hosts are in.";
+  else if (state.tab === "security") text = "The security check reads the domain's records through the system resolver and its nameservers. Unless unticked below, it also connects to the website itself, where it reads the response headers, the certificate and the security.txt file, finds the sign-in pages and reads their headers too, and asks Team Cymru, a third party, which networks its hosts are in.";
   else if (state.tab === "report") text = "The report runs the hosting, vendor, email, DNSSEC and health checks through the system resolver and the domain's nameservers. Unless unticked below, it also connects to the website itself and asks crt.sh, the domain's registry and Team Cymru, which are third parties.";
   else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
   else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run, and up to three more times if crt.sh answers that it is busy. Each name found is then looked up through the system resolver, and one address from each network is sent to Team Cymru, a third party, unless you untick the box. Nothing is sent until you press Run.";
@@ -2354,13 +2354,15 @@ function reportRing(o) {
 // securityCard is the list of security rows: what each kind of protection
 // is, in plain words, and the products or state seen.
 const SECURITY_SETTINGS = ["browser", "certificates", "forgery", "dnssec", "encryption", "cookies", "contact"];
+// Rows whose findings are addresses, shown as plain tags.
+const SECURITY_PLACES = ["loginpages"];
 function securityCard(list, link) {
   const TAG = { found: "ok", partial: "warn", none: "idle", unknown: "idle" };
   const WORD = { partial: "Partial", none: "None visible", unknown: "Not checked" };
   return h("div", { class: "rcard" }, list.map(f => {
     const row = f.evidence.security;
     const named = row.state === "found" && !SECURITY_SETTINGS.includes(row.key) && (row.products || []).length;
-    const tags = named ? row.products.map(p => h("span", { class: "pill ok" }, p))
+    const tags = named ? row.products.map(p => h("span", { class: "pill " + (SECURITY_PLACES.includes(row.key) ? "idle" : "ok") }, p))
       : [h("span", { class: "pill " + (TAG[row.state] || "idle") }, row.state === "found" ? "In place" : WORD[row.state] || row.state)];
     return h("div", { class: "rline" }, h("span", { class: "sdot " + (SEV_DOT[f.severity] || "idle") }),
       h("div", { class: "rtext" }, h("b", {}, row.label), h("div", { class: "note0" }, f.plain || f.title)), h("span", { class: "rtags" }, tags), link(f));
@@ -2377,7 +2379,7 @@ function renderSecurity() {
     return h("div", { class: "formrow tight" }, h("label", {}, box, text));
   };
   const choices = h("details", { class: "set reportparts" }, h("summary", {}, "A complete check contacts two outside parties. Choose what to leave out"),
-    tick("web", "The website's response headers, certificate and security.txt file. This connects to the website itself."),
+    tick("web", "The website's response headers, certificate, security.txt file and sign-in pages. This connects to the website itself, and reads the home page only to find its sign-in link."),
     tick("owner", "The networks its hosts are in. This sends addresses to Team Cymru, a third party."),
     h("p", { class: "hint" }, "Both boxes are ticked to begin with. Untick one to leave that part out and send nothing there."));
   choices.open = !Object.values(parts).every(Boolean);
@@ -2389,7 +2391,7 @@ function renderSecurity() {
   }
   root.append(summaryLine(res));
   if (res.pending) return;
-  const GROUPS = [["Products protecting the website", ["bots", "botscripts", "captcha", "firewall", "shield"]], ["How the website is set up", ["encryption", "browser", "cookies", "reporting", "contact"]],
+  const GROUPS = [["Products protecting the website", ["bots", "loginpages", "botscripts", "captcha", "firewall", "shield"]], ["How the website is set up", ["encryption", "browser", "cookies", "reporting", "contact"]],
     ["Email", ["mail", "forgery"]], ["The domain", ["dnssec", "certificates", "signin", "other"]]];
   // Rows are numbered in the order they are shown.
   const rank = f => { const i = GROUPS.flatMap(g => g[1]).indexOf(f.evidence.security.key); return i < 0 ? 99 : i; };
@@ -2448,7 +2450,7 @@ function renderReport() {
     tick("subdomains", "Its subdomains. This sends the domain to crt.sh, a third party."),
     tick("registration", "Its registrar and expiry date. This asks the domain's registry, a third party."),
     tick("owner", "The networks its hosts are in. This sends addresses to Team Cymru, a third party."),
-    tick("web", "The website's response headers and certificate. This connects to the website itself."),
+    tick("web", "The website's response headers, certificate and sign-in pages. This connects to the website itself, and reads the home page only to find its sign-in link."),
     h("p", { class: "hint" }, "Every box is ticked to begin with. Untick one to leave that part out and send nothing there. A complete report can take a minute."));
   choices.open = !Object.values(parts).every(Boolean);
   root.append(choices);
@@ -3007,7 +3009,7 @@ const ABOUT = {
   snapshot: ["See exactly what a DNS change did.", "Take a snapshot of a hostname's records before a change. Afterwards, press Compare with now beside it: dnsview reads the records again and lists what was added, what was removed and which TTLs moved. Both readings come straight from the zone's own nameservers, so the comparison shows what is published and not what a resolver still remembers. Snapshots are kept on this Mac until you clear your history."],
   cutover: ["Check a hostname is ready to move to a new CDN or host.", "Before a site's DNS record is pointed somewhere new, four things decide whether the move goes smoothly: how long resolvers keep the old answer, whether the name is allowed to be an alias, whether the new provider is allowed to get a certificate for it, and whether that certificate can be ready beforehand. This checks each one and changes nothing. Choosing the provider, or entering the hostname it gave you, makes the certificate checks specific."],
   vendors: ["See which companies a domain relies on.", "A domain's public records give away who runs its DNS, who handles its email, which services may send mail in its name, and which products it has signed up to and proved its ownership for. This reads those records and names the companies."],
-  security: ["Every protection on a domain that shows from outside.", "This looks for the security products and settings a domain gives away in its records and its website's responses: bot defence, web firewalls, attack absorption, human checks, encryption, browser protections, cookie settings, email filtering and forged-mail policy, signed DNS answers, who may issue its certificates, its sign-in provider and how to report a security problem. It only reads what an ordinary visit shows and never sends a test attack, so a product that stays silent is not listed."],
+  security: ["Every protection on a domain that shows from outside.", "This looks for the security products and settings a domain gives away in its records and its website's responses: bot defence, web firewalls, attack absorption, human checks, encryption, browser protections, cookie settings, email filtering and forged-mail policy, signed DNS answers, who may issue its certificates, its sign-in provider and how to report a security problem. Bot defence is often switched on only where people sign in, so it finds the sign-in pages and checks those as well as the front page. It only reads what an ordinary visit shows and never sends a test attack, so a product that stays silent is not listed."],
   report: ["Everything about a domain on one page, in plain words.", "This runs every discovery check together: who delivers the website, the security tools that show from outside, email, DNS, subdomains, the services the domain relies on and its registration. It opens with a summary and what needs attention; the technical evidence for every statement is at the end. Download it as Markdown to share."],
   registration: ["See who a domain is registered with and when it expires.", "This reads the public registration record: the registrar, the important dates and the nameservers the registry has on file."],
   provider: ["Compare what your DNS provider holds with what the world sees.", "This reads your zones from your provider account and checks each record against the live answers. It only reads; it never changes anything at the provider."],
