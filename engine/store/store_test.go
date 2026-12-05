@@ -93,7 +93,7 @@ func TestSettingsDefaultsAndBounds(t *testing.T) {
 	if err != nil || got != store.DefaultSettings() {
 		t.Fatalf("fresh settings = %+v, %v", got, err)
 	}
-	want := store.Settings{TimeoutMS: 3000, Retries: 1, Concurrency: 50, WatchIntervalMin: 15, BenchNames: 30, BenchRounds: 3, ExpandEvidence: 1}
+	want := store.Settings{TimeoutMS: 3000, Retries: 1, Concurrency: 50, WatchIntervalMin: 15, BenchNames: 30, BenchRounds: 3, ExpandEvidence: 0}
 	if got != want {
 		t.Errorf("defaults = %+v, want the values in SPEC.md %+v", got, want)
 	}

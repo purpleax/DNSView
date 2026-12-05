@@ -43,7 +43,7 @@ func DefaultSettings() Settings {
 		WatchIntervalMin: 15,
 		BenchNames:       30,
 		BenchRounds:      3,
-		ExpandEvidence:   1,
+		ExpandEvidence:   0,
 	}
 }
 

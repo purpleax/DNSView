@@ -927,7 +927,7 @@ function renderFindings(findings, root, skip) {
 // evidenceOpen is the Settings choice: whether the evidence under a finding
 // starts open.
 function evidenceOpen() {
-  return !state.settings || state.settings.settings.expand_evidence !== 0;
+  return !!state.settings && state.settings.settings.expand_evidence === 1;
 }
 
 // sourcesBox shows what a finding rests on, the same way in every section:
@@ -1574,11 +1574,32 @@ async function renderSystem(name) {
   root.append(h("div", { class: "cmd" }, h("span", {}, info.flush_command), copy));
 }
 
+// renderEvidenceChoice is the first thing in Settings: whether the evidence
+// under each finding starts open.
+function renderEvidenceChoice(root) {
+  if (!state.settings) return;
+  root.append(h("h2", {}, "Evidence"));
+  const expand = h("input", { type: "checkbox", onchange: async () => {
+    try {
+      state.settings = await apiJSON("/api/settings", { method: "POST", body: JSON.stringify({ settings: { ...state.settings.settings, expand_evidence: expand.checked ? 1 : 0 } }) });
+      showBanner("");
+    } catch (e) {
+      showBanner(e.message);
+    }
+    renderSettings();
+  } });
+  expand.checked = evidenceOpen();
+  root.append(h("div", { class: "set" },
+    h("label", {}, expand, " Show the evidence under each finding already open"),
+    h("p", { class: "hint" }, "The evidence is the table \"What this is based on\": each question asked, who answered and the answer in full. With this off, every table starts closed and opens when clicked; off is the default. A table of more than 30 rows, and the full list of headers in Web check, always start closed. The change is saved at once.")));
+}
+
 function renderSettings() {
   const root = $("settings");
   root.replaceChildren();
   if (!state.draft) state.draft = JSON.parse(JSON.stringify(state.profiles));
   const draft = state.draft;
+  renderEvidenceChoice(root);
   root.append(h("h2", {}, "Resolvers"));
   root.append(h("p", { class: "note" }, "Built-in resolvers cannot be removed. Give Home the address of your own resolver, such as your router. Saved changes are kept when dnsview is closed."));
 
@@ -1966,21 +1987,6 @@ function renderLimits(root) {
       state.setSaved ? h("span", { class: "saved", role: "status" }, "Saved") : null,
       h("button", { class: "primary", type: "button", onclick: save }, "Save limits"))));
   root.append(h("p", { class: "note" }, "Bulk runs send at most 20 questions a second for up to 500 names, and a benchmark asks each resolver one question at a time. Those two limits are fixed."));
-
-  root.append(h("h2", {}, "Evidence"));
-  const expand = h("input", { type: "checkbox", onchange: async () => {
-    try {
-      state.settings = await apiJSON("/api/settings", { method: "POST", body: JSON.stringify({ settings: { ...state.settings.settings, expand_evidence: expand.checked ? 1 : 0 } }) });
-      showBanner("");
-    } catch (e) {
-      showBanner(e.message);
-    }
-    renderSettings();
-  } });
-  expand.checked = evidenceOpen();
-  root.append(h("div", { class: "set" },
-    h("label", {}, expand, " Show the evidence under each finding already open"),
-    h("p", { class: "hint" }, "The evidence is the table \"What this is based on\": each question asked, who answered and the answer in full. With this off, every table starts closed and opens when clicked. A table of more than 30 rows, and the full list of headers in Web check, always start closed. The change is saved at once.")));
 
   root.append(h("h2", {}, "Saved data"));
   root.append(h("div", { class: "set" },
