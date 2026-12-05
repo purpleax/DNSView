@@ -124,7 +124,7 @@ svg.ring .ok { stroke: var(--ok); } svg.ring .warn { stroke: var(--warn); } svg.
 svg.ring text { fill: var(--text); } svg.ring .big { font-size: 20px; font-weight: 600; } svg.ring .small { font-size: 10.5px; fill: var(--muted); }
 .rgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 12px; } .rgrid .rcard { margin: 0; padding: 12px 14px; }
 .rfact { background: var(--row); border-radius: 8px; padding: 10px 12px; } .rbig { font-size: 16px; font-weight: 600; margin: 2px 0 6px; overflow-wrap: anywhere; } .rbig.bad { color: var(--bad); }
-.rfact .rbig { margin-bottom: 0; }
+.rfact .rbig { margin-bottom: 0; } .ralso { margin-top: 4px; } .rrole { flex: 0 0 170px; color: var(--muted); }
 .rline { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--line); } .rline:first-child, summary + .rline { border-top: 0; }
 .rtext { flex: 1 1 auto; min-width: 0; } .rtags { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
 .sdot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; margin-top: 6px; display: inline-block; background: var(--idle); } .sdot.big { width: 12px; height: 12px; margin-top: 0; }
@@ -2409,12 +2409,23 @@ function renderReport() {
       o.noted ? h("span", { class: "pill idle" }, o.noted + " noted") : null,
       o.complete ? null : h("span", { class: "pill idle" }, "Not a complete check")),
     h("p", { class: "note0" }, fmtTime(res.started) + " · " + res.queries.length + " questions asked · " + (res.duration_ms / 1000).toFixed(0) + " seconds"))));
-  const fact = (label, value, cls) => h("div", { class: "rfact" }, h("div", { class: "note0" }, label), h("div", { class: "rbig " + (cls || "") }, value || "Not identified"));
+  const fact = (label, value, cls, extra) => h("div", { class: "rfact" }, h("div", { class: "note0" }, label), h("div", { class: "rbig " + (cls || "") }, value || "Not identified"), extra || null);
+  // Every other CDN and host seen, at the domain itself or on its subdomains.
+  const others = kind => (o.also || []).filter(g => (g.kind === "cdn") === (kind === "cdn")).map(g => g.service + (g.names ? " (" + g.names + ")" : ""));
+  const alsoNote = [others("cdn").length ? h("div", { class: "note0 ralso" }, "Other CDNs in use: " + others("cdn").join(", ")) : null,
+    others("host").length ? h("div", { class: "note0 ralso" }, "Also hosted at: " + others("host").join(", ")) : null].filter(Boolean);
   root.append(h("div", { class: "rgrid rfacts" },
-    fact(o.website && o.website_kind !== "cdn" ? "Website hosted at" : "Website delivered by", o.website),
+    fact(o.website && o.website_kind !== "cdn" ? "Website hosted at" : "Website delivered by", o.website, "", alsoNote.length ? h("div", {}, alsoNote) : null),
     fact("Email handled by", (o.email || []).join(", ")),
     fact("DNS run by", (o.dns || []).join(", ")),
     fact("Registered until", o.expires || (parts.registration ? "Not given" : "Not checked"), o.days_left >= 0 && o.days_left <= 30 ? "bad" : "")));
+
+  // Every vendor found, by what it does, with none left out.
+  if ((o.vendors || []).length) {
+    root.append(h("h2", {}, "Every vendor found"));
+    root.append(h("div", { class: "rcard" }, o.vendors.map(g => h("div", { class: "rline" },
+      h("div", { class: "rrole" }, g.role), h("div", { class: "rtext" }, g.names.map(nm => h("span", { class: "pill idle vendor" }, nm)))))));
+  }
 
   // What needs attention.
   const problems = body.filter(f => f.severity === "error" || f.severity === "warn").sort((x, y) => SEV_RANK[x.severity] - SEV_RANK[y.severity]);
@@ -2441,7 +2452,7 @@ function renderReport() {
   const vendors = body.map(f => f.evidence && f.evidence.vendors).find(Boolean) || [];
   const headline = {
     "Website": o.website || "Not identified", "Email": (o.email || []).join(", ") || "Not identified", "DNS": (o.dns || []).join(", ") || "Not identified",
-    "Subdomains": live.length + " live", "Services in use": new Set(vendors.map(v => v.service)).size + " found", "Registration": o.registrar || "Registrar not given",
+    "Subdomains": live.length + " live", "Services in use": new Set((o.vendors || []).flatMap(g => g.names)).size + " vendors", "Registration": o.registrar || "Registrar not given",
   };
   const areas = REPORT_AREAS.map(a => ({ ...a, list: body.filter(f => a.sections.includes(sec(f))).sort((x, y) => SEV_RANK[x.severity] - SEV_RANK[y.severity]) })).filter(a => a.list.length);
   root.append(h("h2", {}, "The whole picture"));

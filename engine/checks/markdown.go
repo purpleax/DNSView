@@ -321,6 +321,18 @@ func markdownReport(b *strings.Builder, res *engine.Result) {
 	if head != nil {
 		fmt.Fprintf(b, "## In short\n\n%s\n\n", mdText(plain(*head)))
 	}
+	if head != nil {
+		// The groups are typed in a fresh result and plain JSON values in
+		// one opened from history; reading them through JSON covers both.
+		var o Overview
+		if data, err := json.Marshal(head.Evidence["overview"]); err == nil && json.Unmarshal(data, &o) == nil && len(o.Vendors) > 0 {
+			b.WriteString("## Every vendor found\n\n")
+			for _, g := range o.Vendors {
+				fmt.Fprintf(b, "- **%s:** %s\n", mdText(g.Role), mdText(strings.Join(g.Names, ", ")))
+			}
+			b.WriteByte('\n')
+		}
+	}
 	b.WriteString("## Needs attention\n\n")
 	problems := 0
 	for _, sev := range []string{SevError, SevWarn} {

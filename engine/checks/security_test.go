@@ -81,3 +81,26 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// Every vendor found anywhere in a report is listed, not only the first.
+func TestAllVendors(t *testing.T) {
+	o := Overview{Website: "Fastly", WebsiteKind: "cdn", Also: []EstateGroup{{Service: "Cloudflare", Kind: "cdn", Names: 11}, {Service: "Google Cloud", Kind: "cloud", Names: 5}}}
+	body := []engine.Finding{
+		{Evidence: map[string]any{"also": []string{"Amazon Web Services"}}},
+		{Evidence: map[string]any{"vendors": []Vendor{{Service: "Amazon Route 53", Role: "dns"}, {Service: "Google Workspace", Role: "mail"}, {Service: "SendGrid", Role: "sender"},
+			{Service: "Mailgun", Role: "sender"}, {Service: "Wiz", Role: "verified"}, {Service: "Stripe", Role: "verified"}}}},
+		{Evidence: map[string]any{"security": SecurityRow{Key: "bots", State: "found", Products: []string{"DataDome"}}}},
+		{Evidence: map[string]any{"seen": []WebSeen{{Name: "Amazon CloudFront", Kind: "cdn"}, {Name: "nginx", Kind: "server"}}}},
+	}
+	got := map[string]string{}
+	for _, g := range allVendors(o, body) {
+		got[g.Role] = join(g.Names)
+	}
+	want := map[string]string{"Content delivery (CDN)": "Fastly, Cloudflare and Amazon CloudFront", "Hosting": "Google Cloud and Amazon Web Services", "DNS": "Amazon Route 53",
+		"Receives email": "Google Workspace", "Sends email": "SendGrid and Mailgun", "Security": "Wiz and DataDome", "Website software": "nginx", "Other services": "Stripe"}
+	for role, names := range want {
+		if got[role] != names {
+			t.Errorf("%s = %q, want %q", role, got[role], names)
+		}
+	}
+}

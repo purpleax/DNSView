@@ -103,10 +103,12 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 		{section: SecDNS, run: func() (*engine.Result, error) { return DNSSEC(ctx, e, DNSSECRequest{Name: domain}, emit) }},
 		{section: SecDNS, run: func() (*engine.Result, error) { return Health(ctx, e, HealthRequest{Name: domain}, emit) }},
 	}
+	var estate *part
 	if req.Subdomains {
-		parts = append(parts, &part{section: SecEstate, run: func() (*engine.Result, error) {
+		estate = &part{section: SecEstate, run: func() (*engine.Result, error) {
 			return Subdomains(ctx, e, ext, SubdomainsRequest{Name: domain, Owner: req.Owner}, emit)
-		}})
+		}}
+		parts = append(parts, estate)
 	}
 	var registry *part
 	if req.Registration {
@@ -205,7 +207,7 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			Evidence: map[string]any{"section": SecAbout,
 				EvSources: []engine.Source{srcNote("", "Nothing was asked", "dnsview", "No request was sent to "+strings.Join(skipped, " or ")+".")}}})
 	}
-	res.Findings = append([]engine.Finding{reportOverview(domain, body, results(wwwEdge, apexEdge), results(vendors), results(registry), len(skipped) == 0)}, body...)
+	res.Findings = append([]engine.Finding{reportOverview(domain, body, results(wwwEdge, apexEdge), results(estate), results(vendors), results(registry), len(skipped) == 0)}, body...)
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res, nil
 }
@@ -219,11 +221,18 @@ type Overview struct {
 	// Website is the service the site is delivered by or hosted at;
 	// WebsiteKind is "cdn" when it is a delivery network, "platform" or
 	// "cloud" otherwise. HostedAt is any other service seen behind it.
-	Website     string   `json:"website"`
-	WebsiteKind string   `json:"website_kind"`
-	HostedAt    []string `json:"hosted_at"`
-	Email       []string `json:"email"`
-	DNS         []string `json:"dns"`
+	Website     string `json:"website"`
+	WebsiteKind string `json:"website_kind"`
+	// Also lists every other CDN, platform and cloud seen: behind the
+	// domain's own names, and across its subdomains with how many names
+	// each serves. Names is 0 for one seen only at the domain itself.
+	Also []EstateGroup `json:"also"`
+	// Vendors is every company found anywhere in the report, grouped by
+	// what it does for the domain.
+	Vendors  []VendorGroup `json:"vendors"`
+	HostedAt []string      `json:"hosted_at"`
+	Email    []string      `json:"email"`
+	DNS      []string      `json:"dns"`
 	// Registrar and Expires come from the registry; DaysLeft is -1 when
 	// no expiry date is known.
 	Registrar string `json:"registrar"`
@@ -238,11 +247,98 @@ type Overview struct {
 	Complete bool `json:"complete"`
 }
 
+// VendorGroup is the companies found doing one job for a domain.
+type VendorGroup struct {
+	Role  string   `json:"role"`
+	Names []string `json:"names"`
+}
+
+// allVendors gathers every company the report found, by role, with none
+// left out: the services behind the domain and its subdomains, the
+// companies in its DNS records, the security products seen and the
+// software the website's responses name.
+func allVendors(o Overview, body []engine.Finding) []VendorGroup {
+	roles := []string{"Content delivery (CDN)", "Hosting", "DNS", "Receives email", "Sends email", "Security", "Website software", "Other services"}
+	by := map[string][]string{}
+	add := func(role, name string) {
+		if name != "" {
+			by[role] = appendNew(by[role], name)
+		}
+	}
+	place := func(kind, name string) {
+		if kind == "cdn" {
+			add(roles[0], name)
+		} else {
+			add(roles[1], name)
+		}
+	}
+	if o.Website != "" {
+		place(o.WebsiteKind, o.Website)
+	}
+	for _, g := range o.Also {
+		place(g.Kind, g.Service)
+	}
+	for _, f := range body {
+		if also, ok := f.Evidence["also"].([]string); ok {
+			for _, name := range also {
+				if svc := serviceNamed(name); svc != nil {
+					place(svc.Kind, name)
+				}
+			}
+		}
+		if list, ok := f.Evidence["vendors"].([]Vendor); ok {
+			for _, v := range list {
+				switch {
+				case inList(mailGateways, v.Service) || inList(securityVendors, v.Service):
+					add(roles[5], v.Service)
+				case v.Role == "dns":
+					add(roles[2], v.Service)
+				case v.Role == "mail":
+					add(roles[3], v.Service)
+				case v.Role == "sender":
+					add(roles[4], v.Service)
+				default:
+					add(roles[7], v.Service)
+				}
+			}
+		}
+		if row, ok := f.Evidence["security"].(SecurityRow); ok && row.State == "found" {
+			switch row.Key {
+			case "bots", "firewall", "mail", "other":
+				for _, p := range row.Products {
+					add(roles[5], p)
+				}
+			}
+		}
+		if seen, ok := f.Evidence["seen"].([]WebSeen); ok {
+			for _, w := range seen {
+				switch w.Kind {
+				case "cdn":
+					add(roles[0], w.Name)
+				case "security":
+					add(roles[5], w.Name)
+				case "platform":
+					add(roles[1], w.Name)
+				default:
+					add(roles[6], w.Name)
+				}
+			}
+		}
+	}
+	out := []VendorGroup{}
+	for _, role := range roles {
+		if len(by[role]) > 0 {
+			out = append(out, VendorGroup{Role: role, Names: by[role]})
+		}
+	}
+	return out
+}
+
 // reportOverview is the first finding of a report: who delivers the
 // website, handles the mail, runs the DNS and holds the registration, and
 // how many findings need attention, in plain words.
-func reportOverview(domain string, body []engine.Finding, edges, vendors, registry []*engine.Result, complete bool) engine.Finding {
-	o := Overview{HostedAt: []string{}, Email: []string{}, DNS: []string{}, DaysLeft: -1, Complete: complete}
+func reportOverview(domain string, body []engine.Finding, edges, estate, vendors, registry []*engine.Result, complete bool) engine.Finding {
+	o := Overview{HostedAt: []string{}, Also: []EstateGroup{}, Email: []string{}, DNS: []string{}, DaysLeft: -1, Complete: complete}
 	var based []engine.Source
 	for _, r := range edges {
 		for _, f := range r.Findings {
@@ -256,6 +352,48 @@ func reportOverview(domain string, body []engine.Finding, edges, vendors, regist
 				o.HostedAt = append(o.HostedAt, also...)
 			}
 			based = append(based, srcNote("Website", "Which service is behind "+r.Target, "The Hosting section of this report", f.Title))
+		}
+	}
+	// Every other service: across the subdomains first, where the counts
+	// are, then any seen only at the domain's own names.
+	also := func(g EstateGroup) {
+		if g.Service == "" || g.Service == o.Website {
+			return
+		}
+		for _, x := range o.Also {
+			if x.Service == g.Service {
+				return
+			}
+		}
+		o.Also = append(o.Also, g)
+	}
+	for _, r := range estate {
+		for _, f := range r.Findings {
+			groups, ok := f.Evidence["estate"].([]EstateGroup)
+			if !ok {
+				continue
+			}
+			var lines []string
+			for _, g := range groups {
+				also(g)
+				lines = append(lines, fmt.Sprintf("%s: %s", g.Service, plural(g.Names, "name", "names")))
+			}
+			if len(lines) > 0 {
+				based = append(based, srcNote("Other services", "Which service each subdomain of "+domain+" is on", "The Subdomains section of this report", lines...))
+			}
+		}
+	}
+	for _, r := range edges {
+		for _, f := range r.Findings {
+			svc, _ := f.Evidence["service"].(string)
+			kind, _ := f.Evidence["kind"].(string)
+			if id, _ := f.Evidence["identified"].(bool); id && svc != "" && svc != o.Website {
+				before := len(o.Also)
+				also(EstateGroup{Service: svc, Kind: kind})
+				if len(o.Also) > before {
+					based = append(based, srcNote("Other services", "Which service is behind "+r.Target, "The Hosting section of this report", f.Title))
+				}
+			}
 		}
 	}
 	for _, r := range vendors {
@@ -310,6 +448,7 @@ func reportOverview(domain string, body []engine.Finding, edges, vendors, regist
 		}
 	}
 
+	o.Vendors = allVendors(o, body)
 	var say []string
 	switch {
 	case o.Website != "" && o.WebsiteKind == "cdn" && len(o.HostedAt) > 0:
@@ -318,6 +457,24 @@ func reportOverview(domain string, body []engine.Finding, edges, vendors, regist
 		say = append(say, fmt.Sprintf("The website is hosted at %s.", o.Website))
 	case o.Website != "":
 		say = append(say, fmt.Sprintf("The website is delivered by %s.", o.Website))
+	}
+	var otherCDNs, otherHosts []string
+	for _, g := range o.Also {
+		name := g.Service
+		if g.Names > 0 {
+			name += " (" + plural(g.Names, "name", "names") + ")"
+		}
+		if g.Kind == "cdn" {
+			otherCDNs = append(otherCDNs, name)
+		} else {
+			otherHosts = append(otherHosts, name)
+		}
+	}
+	if len(otherCDNs) > 0 {
+		say = append(say, fmt.Sprintf("Other parts of the domain are also delivered through %s.", join(otherCDNs)))
+	}
+	if len(otherHosts) > 0 {
+		say = append(say, fmt.Sprintf("Other parts are hosted at %s.", join(otherHosts)))
 	}
 	if len(o.Email) > 0 {
 		say = append(say, fmt.Sprintf("Email is handled by %s.", join(o.Email)))

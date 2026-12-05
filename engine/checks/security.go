@@ -154,6 +154,18 @@ func securityFindings(domain string, webRan bool, webs, edges, vendors []*engine
 			}
 		}
 	}
+	// Every product the website's responses name counts, not only the
+	// first: a site can sit behind more than one.
+	for _, h := range hops {
+		for _, s := range fingerprint(h) {
+			if s.Kind == "cdn" && !inList(firewallProducts, s.Name) {
+				before := len(cdns)
+				if cdns = appendNew(cdns, s.Name); len(cdns) > before {
+					cdnSrc = append(cdnSrc, webSrc(s.Name, h, s.Lines...))
+				}
+			}
+		}
+	}
 	switch {
 	case len(fwProducts) > 0:
 		out = append(out, engine.Finding{Severity: SevOK, Title: "Web firewall: " + join(fwProducts),
