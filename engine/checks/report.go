@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"codeberg.org/miekg/dns"
-
 	"dnsview/engine"
 	"dnsview/external"
 )
@@ -57,8 +55,8 @@ func ValidateReport(req ReportRequest) error {
 // all of their findings, each marked with the section it belongs to. It
 // opens with an overview in plain words and a section on the security
 // products that can be seen from outside. A name below a registered domain
-// is reported on at the registered domain. Its only lookup of its own is
-// the domain's CAA records.
+// is reported on at the registered domain. The few lookups of its own are
+// those the security section needs.
 func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req ReportRequest, emit func(engine.Query)) (*engine.Result, error) {
 	domain, err := subdomainTarget(req.Name)
 	if err != nil {
@@ -98,9 +96,10 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 		return Edge(ctx, e, EdgeRequest{Name: www, Owner: req.Owner}, emit)
 	}}
 	vendors := &part{section: SecVendors, run: func() (*engine.Result, error) { return Vendors(ctx, e, VendorsRequest{Name: domain}, emit) }}
+	dnssec := &part{section: SecDNS, run: func() (*engine.Result, error) { return DNSSEC(ctx, e, DNSSECRequest{Name: domain}, emit) }}
 	parts := []*part{apexEdge, wwwEdge, vendors,
 		{section: SecEmail, run: func() (*engine.Result, error) { return Email(ctx, e, EmailRequest{Name: domain}, emit) }},
-		{section: SecDNS, run: func() (*engine.Result, error) { return DNSSEC(ctx, e, DNSSECRequest{Name: domain}, emit) }},
+		dnssec,
 		{section: SecDNS, run: func() (*engine.Result, error) { return Health(ctx, e, HealthRequest{Name: domain}, emit) }},
 	}
 	var estate *part
@@ -136,14 +135,11 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			p.res, p.err = p.run()
 		}()
 	}
-	// The one lookup the report makes itself: who may issue certificates.
-	var caa engine.Query
-	caaAsked := false
-	if system, err := e.Resolve(ctx, engine.Profile{Name: "System", Kind: engine.KindSystem}); err == nil {
-		r := &edgeRun{ctx: ctx, e: e, c: &collector{emit: emit}, system: system}
-		caa, caaAsked = r.sys(canon(domain), dns.TypeCAA, TagReport), true
-		res.Queries = append(res.Queries, r.c.qs...)
-	}
+	// The lookups the report makes itself, for the security section.
+	var sec securityInput
+	var own []engine.Query
+	wg.Add(1)
+	go func() { defer wg.Done(); own = securityLookups(ctx, e, ext, domain, req.Web, emit, &sec) }()
 	wg.Wait()
 
 	results := func(ps ...*part) []*engine.Result {
@@ -156,7 +152,10 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 		return out
 	}
 	var body []engine.Finding
-	for _, f := range securityFindings(domain, req.Web, results(webs...), results(wwwEdge, apexEdge), results(vendors), caa, caaAsked) {
+	res.Queries = append(res.Queries, own...)
+	sec.domain, sec.webRan = domain, req.Web
+	sec.webs, sec.edges, sec.vendors, sec.dnssec = results(webs...), results(wwwEdge, apexEdge), results(vendors), results(dnssec)
+	for _, f := range securityFindings(sec) {
 		f.Evidence["section"] = SecSecurity
 		body = append(body, f)
 	}
@@ -211,9 +210,6 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res, nil
 }
-
-// TagReport marks the report's own lookup.
-const TagReport = "report"
 
 // Overview is the report's at-a-glance answers. A field is empty when the
 // checks could not tell.
@@ -304,9 +300,12 @@ func allVendors(o Overview, body []engine.Finding) []VendorGroup {
 		}
 		if row, ok := f.Evidence["security"].(SecurityRow); ok && row.State == "found" {
 			switch row.Key {
-			case "bots", "firewall", "mail", "other":
+			case "bots", "firewall", "mail", "other", "captcha", "botscripts", "signin", "reporting", "forgery":
 				for _, p := range row.Products {
-					add(roles[5], p)
+					// A forged-mail row leads with the policy, not a vendor.
+					if !strings.HasPrefix(p, "p=") {
+						add(roles[5], p)
+					}
 				}
 			}
 		}

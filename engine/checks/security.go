@@ -1,9 +1,14 @@
 package checks
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"time"
+
+	"codeberg.org/miekg/dns"
 
 	"dnsview/engine"
 	"dnsview/external"
@@ -12,8 +17,9 @@ import (
 // SecurityRow is one line of a report's security section: a kind of
 // protection, the products seen providing it and how sure that is.
 type SecurityRow struct {
-	// Key is "bots", "firewall", "shield", "mail", "certificates",
-	// "browser" or "other".
+	// Key is "bots", "firewall", "shield", "mail", "forgery", "dnssec",
+	// "certificates", "encryption", "browser", "cookies", "captcha",
+	// "botscripts", "reporting", "signin", "contact" or "other".
 	Key   string `json:"key"`
 	Label string `json:"label"`
 	// Products are the products or settings seen.
@@ -26,10 +32,10 @@ type SecurityRow struct {
 // Products the report's security section files under each kind. The names
 // are those of the built-in lists the other checks match against.
 var (
-	botProducts      = []string{"Akamai Bot Manager", "Cloudflare Bot Management or Bot Fight Mode", "DataDome", "HUMAN (PerimeterX)", "Kasada"}
-	firewallProducts = []string{"AWS WAF", "Imperva", "Sucuri", "F5 BIG-IP"}
-	mailGateways     = []string{"Proofpoint", "Mimecast", "Barracuda", "Cisco Secure Email", "Symantec Email Security", "Forcepoint"}
-	securityVendors  = []string{"KnowBe4", "Wiz", "1Password", "Duo", "Detectify", "Have I Been Pwned", "Jamf"}
+	botProducts      = []string{"Akamai Bot Manager", "Cloudflare Bot Management or Bot Fight Mode", "DataDome", "HUMAN (PerimeterX)", "Kasada", "Fastly Bot Management", "Radware Bot Manager"}
+	firewallProducts = []string{"AWS WAF", "Imperva", "Sucuri", "F5 BIG-IP", "Alibaba Cloud WAF", "NetScaler WAF", "Imunify360", "Variti", "Radware Cloud WAF", "Barracuda WAF-as-a-Service", "FortiWeb Cloud", "Qrator", "DDoS-Guard", "Link11", "Myra Security"}
+	mailGateways     = []string{"Proofpoint", "Mimecast", "Barracuda", "Cisco Secure Email", "Symantec Email Security", "Forcepoint", "Trend Micro Email Security", "Sophos Email", "Hornetsecurity", "SpamTitan", "Trustwave MailMarshal", "Vade", "Cloudflare Email Security", "MailRoute", "SpamExperts", "Mailprotector", "Egress Defend"}
+	securityVendors  = []string{"KnowBe4", "Wiz", "1Password", "Duo", "Detectify", "Have I Been Pwned", "Jamf", "Netskope"}
 	// browserHeaders are the response headers that switch on a browser's
 	// own protections, with what each is for.
 	browserHeaders = [][2]string{
@@ -47,6 +53,188 @@ func inList(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// securityInput is what the security rows are worked out from: the results
+// of the other checks, and the few lookups made for this alone.
+type securityInput struct {
+	domain string
+	// webRan says whether the website was contacted at all.
+	webRan                       bool
+	webs, edges, vendors, dnssec []*engine.Result
+	caa, dmarc                   engine.Query
+	caaAsked, dmarcAsked         bool
+	// signin holds the lookups of the usual sign-in subdomains.
+	signin []engine.Query
+	// contact is the fetch of security.txt, nil when the website was not
+	// contacted.
+	contact *external.WebHop
+}
+
+// signinNames are the subdomains a sign-in page usually lives at.
+var signinNames = []string{"login", "sso", "auth", "id", "accounts", "identity", "signin", "idp"}
+
+// TagSecurity marks the lookups made for the security rows alone.
+const TagSecurity = "security"
+
+// securityLookups makes the lookups only the security rows need: who may
+// issue certificates, the forged-mail policy, where the usual sign-in
+// subdomains lead and, when the website may be contacted, its security.txt.
+func securityLookups(ctx context.Context, e *engine.Engine, ext *external.Client, domain string, web bool, emit func(engine.Query), in *securityInput) []engine.Query {
+	system, err := e.Resolve(ctx, engine.Profile{Name: "System", Kind: engine.KindSystem})
+	if err != nil {
+		return nil
+	}
+	r := &edgeRun{ctx: ctx, e: e, c: &collector{emit: emit}, system: system}
+	var wg sync.WaitGroup
+	in.signin = make([]engine.Query, len(signinNames))
+	for i, label := range signinNames {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			in.signin[i] = r.sys(canon(label+"."+domain), dns.TypeA, TagSecurity)
+		}()
+	}
+	wg.Add(2)
+	go func() { defer wg.Done(); in.caa = r.sys(canon(domain), dns.TypeCAA, TagSecurity) }()
+	go func() { defer wg.Done(); in.dmarc = r.sys(canon("_dmarc."+domain), dns.TypeTXT, TagSecurity) }()
+	if web && ext != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if u, err := external.ParseWebURL("https://" + domain + "/.well-known/security.txt"); err == nil {
+				hop := ext.FetchText(ctx, u)
+				in.contact = &hop
+			}
+		}()
+	}
+	wg.Wait()
+	in.caaAsked, in.dmarcAsked = true, true
+	return r.c.qs
+}
+
+// SecurityRequest asks what protects a domain, as far as can be seen from
+// outside.
+type SecurityRequest struct {
+	Name string `json:"name"`
+	// Web reads the website's response headers, certificate and
+	// security.txt, which connects to the website itself.
+	Web bool `json:"web"`
+	// Owner places hosts by their network as well as their aliases, which
+	// asks Team Cymru, a third party.
+	Owner bool `json:"owner"`
+}
+
+// ValidateSecurity checks the input; nothing is sent until it passes.
+func ValidateSecurity(req SecurityRequest) error {
+	_, err := subdomainTarget(req.Name)
+	return err
+}
+
+// Security reports the protections of a domain that show from outside: the
+// products in front of its website, its email defences, who may issue its
+// certificates, whether its DNS answers are signed, where its sign-in pages
+// lead and how to report a problem to it. It runs the hosting, vendor and
+// DNSSEC checks, and the web check when asked, and adds a few lookups of
+// its own. It never sends a request that looks like an attack, so it names
+// what it sees and does not say a protection is missing.
+func Security(ctx context.Context, e *engine.Engine, ext *external.Client, req SecurityRequest, emit func(engine.Query)) (*engine.Result, error) {
+	domain, err := subdomainTarget(req.Name)
+	if err != nil {
+		return nil, err
+	}
+	if org := bare(registeredDomain(domain)); org != "" {
+		domain = org
+	}
+	res := &engine.Result{Feature: "security", Target: domain, Started: time.Now().UTC(), Findings: []engine.Finding{}, Queries: []engine.Query{}}
+	start := time.Now()
+	in := securityInput{domain: domain, webRan: req.Web && ext != nil}
+	type job struct {
+		into *[]*engine.Result
+		run  func() (*engine.Result, error)
+	}
+	jobs := []job{
+		{&in.edges, func() (*engine.Result, error) {
+			return Edge(ctx, e, EdgeRequest{Name: "www." + domain, Owner: req.Owner && ext != nil}, emit)
+		}},
+		{&in.edges, func() (*engine.Result, error) {
+			return Edge(ctx, e, EdgeRequest{Name: domain, Owner: req.Owner && ext != nil}, emit)
+		}},
+		{&in.vendors, func() (*engine.Result, error) { return Vendors(ctx, e, VendorsRequest{Name: domain}, emit) }},
+		{&in.dnssec, func() (*engine.Result, error) { return DNSSEC(ctx, e, DNSSECRequest{Name: domain}, emit) }},
+	}
+	if in.webRan {
+		for _, name := range []string{domain, "www." + domain} {
+			jobs = append(jobs, job{&in.webs, func() (*engine.Result, error) { return Web(ctx, ext, WebRequest{Name: name}, emit) }})
+		}
+	}
+	got := make([]*engine.Result, len(jobs))
+	var wg sync.WaitGroup
+	for i, j := range jobs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r, err := j.run(); err == nil {
+				got[i] = r
+			}
+		}()
+	}
+	var own []engine.Query
+	wg.Add(1)
+	go func() { defer wg.Done(); own = securityLookups(ctx, e, ext, domain, in.webRan, emit, &in) }()
+	wg.Wait()
+	res.Queries = append(res.Queries, own...)
+	for i, j := range jobs {
+		if got[i] != nil {
+			*j.into = append(*j.into, got[i])
+			res.Queries = append(res.Queries, got[i].Queries...)
+		}
+	}
+	rows := securityFindings(in)
+	var seen, products []string
+	var based []engine.Source
+	for _, f := range rows {
+		row, _ := f.Evidence["security"].(SecurityRow)
+		if row.State == "found" || row.State == "partial" {
+			seen = append(seen, strings.ToLower(row.Label))
+			based = append(based, srcNote(row.Label, "What shows of "+strings.ToLower(row.Label), "The rows below", f.Title))
+		}
+		switch row.Key {
+		case "bots", "firewall", "shield", "mail", "signin", "other":
+			for _, p := range row.Products {
+				products = appendNew(products, p)
+			}
+		}
+	}
+	head := engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("%s visible at %s", capital(plural(len(seen), "kind of protection", "kinds of protection")), domain),
+		Explanation: "Each row below is one kind of protection, with the products or settings seen and what they were read from. Only what shows from outside is listed: a product that leaves no trace on an ordinary visit or in the domain's records is not, so an empty row does not mean the protection is absent.",
+		Plain:       fmt.Sprintf("Looking from outside, %s can be seen protecting %s.", plural(len(seen), "kind of protection", "kinds of protection"), domain),
+		Evidence:    map[string]any{"domain": domain, "products": products, "web": in.webRan}}
+	if len(products) > 0 {
+		head.Plain += fmt.Sprintf(" The security %s named %s %s.", map[bool]string{true: "product", false: "products"}[len(products) == 1], map[bool]string{true: "is", false: "are"}[len(products) == 1], join(products))
+	}
+	if !in.webRan {
+		head.Plain += " The website itself was not contacted, so what its responses would show is not included."
+	}
+	if len(based) == 0 {
+		based = []engine.Source{srcNote("", "What shows of the protections of "+domain, "The rows below", "Nothing was identified.")}
+	}
+	head.Evidence[EvSources] = capSources(based)
+	if in.webRan && ext != nil {
+		// The requests are listed once, on the headline.
+		var sent []external.Sent
+		for _, w := range in.webs {
+			if len(w.Findings) > 0 {
+				if s, ok := w.Findings[0].Evidence["requests"].([]external.Sent); ok {
+					sent = append(sent, s...)
+				}
+			}
+		}
+		head.Evidence["requests"] = sent
+	}
+	res.Findings = append([]engine.Finding{head}, rows...)
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res, nil
 }
 
 // webHops returns every response the report's website checks received.
@@ -71,7 +259,8 @@ func webHops(webs []*engine.Result) []external.WebHop {
 // site is delivered through, the mail servers, the domain's ownership
 // records and its CAA records. It can only name what shows from outside,
 // and never says a protection is missing.
-func securityFindings(domain string, webRan bool, webs, edges, vendors []*engine.Result, caa engine.Query, caaAsked bool) []engine.Finding {
+func securityFindings(in securityInput) []engine.Finding {
+	domain, webRan, webs, edges, vendors, caa, caaAsked := in.domain, in.webRan, in.webs, in.edges, in.vendors, in.caa, in.caaAsked
 	hops := webHops(webs)
 	notRun := engine.Source{Asked: "The website's response headers", Of: "dnsview", Answer: []string{"The website was not contacted: its box was not ticked."}}
 	noSite := engine.Source{Asked: "The website's response headers", Of: "dnsview", Answer: []string{"No response came back from " + domain + " or www." + domain + "."}}
@@ -180,7 +369,7 @@ func securityFindings(domain string, webRan bool, webs, edges, vendors []*engine
 		plain := "No web firewall shows itself on the site."
 		if len(cdns) > 0 {
 			explain += fmt.Sprintf(" %s offers a firewall, but one that is switched on there leaves no trace in an ordinary response, so this cannot tell either way.", join(cdns))
-			plain += fmt.Sprintf(" %s offers one, and it would not be visible from outside if it is switched on.", join(cdns))
+			plain += fmt.Sprintf(" %s, and it would not be visible from outside if it is switched on.", join(cdns)+map[bool]string{true: " offers one", false: " each offer one"}[len(cdns) == 1])
 		} else {
 			plain += " One may still be in use: most leave no trace on an ordinary visit."
 		}
@@ -192,7 +381,7 @@ func securityFindings(domain string, webRan bool, webs, edges, vendors []*engine
 	if len(cdns) > 0 {
 		out = append(out, engine.Finding{Severity: SevOK, Title: "Attack absorption: delivered through " + join(cdns),
 			Explanation: "Visitors reach the site through this network and not the site's own servers, so a flood of traffic meets the network first. This is read from where the site's names and addresses lead.",
-			Plain:       fmt.Sprintf("The site is delivered through %s, a large network that can absorb floods of traffic aimed at knocking the site offline.", join(cdns)),
+			Plain:       fmt.Sprintf("The site is delivered through %s, %s that can absorb floods of traffic aimed at knocking the site offline.", join(cdns), map[bool]string{true: "a large network", false: "large networks"}[len(cdns) == 1]),
 			Evidence:    withSources(row("shield", "Attack absorption", "found", cdns), capSources(cdnSrc)...)})
 	} else {
 		var src []engine.Source
@@ -296,6 +485,14 @@ func securityFindings(domain string, webRan bool, webs, edges, vendors []*engine
 			set = append(set, bh[0])
 			lines = append(lines, bh[0]+": "+strings.Join(v, ", "))
 		}
+		// Further hardening headers are listed, and do not change the count.
+		var extra []string
+		for _, name := range extraBrowserHeaders {
+			if v := last.Headers[name]; len(v) > 0 {
+				extra = append(extra, name)
+				lines = append(lines, name+": "+strings.Join(v, ", "))
+			}
+		}
 		n, of := len(set), len(browserHeaders)
 		f := engine.Finding{Severity: SevOK, Title: fmt.Sprintf("Browser protections: %d of %d headers set", n, of),
 			Explanation: fmt.Sprintf("The response from %s sets every header checked: %s.", last.Host, join(set)),
@@ -307,6 +504,9 @@ func securityFindings(domain string, webRan bool, webs, edges, vendors []*engine
 			f.Plain = fmt.Sprintf("The site switches on %d of the %d browser protections checked. The rest are optional hardening that a web developer can add.", n, of)
 			f.Evidence = withSources(row("browser", "Browser protections", "partial", set), webSrc("", last, lines...))
 		}
+		if len(extra) > 0 {
+			f.Explanation += " It also sets these further hardening headers: " + join(extra) + "."
+		}
 		if n == 0 {
 			f.Severity = SevWarn
 			f.Evidence = withSources(row("browser", "Browser protections", "none", set), webSrc("", last, lines...))
@@ -314,6 +514,8 @@ func securityFindings(domain string, webRan bool, webs, edges, vendors []*engine
 		}
 		out = append(out, f)
 	}
+
+	out = append(out, moreSecurityRows(in, hops, row)...)
 
 	if len(others) > 0 {
 		out = append(out, engine.Finding{Severity: SevInfo, Title: "Other security services: " + join(others),

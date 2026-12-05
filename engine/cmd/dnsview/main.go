@@ -34,6 +34,7 @@ Usage:
   dnsview subdomains <domain>           names seen in certificate transparency logs
   dnsview vendors <domain>              companies its DNS, mail and TXT records point to
   dnsview report <domain> [flags]       discovery report: hosting, vendors, email, DNS
+  dnsview security <domain> [flags]     security: every protection that shows from outside
   dnsview cutover <name> [flags]        is a hostname ready to move to a new CDN or host
   dnsview web <name-or-url>             a site's response headers and certificate; connects to the site
   dnsview hosts <name-or-url> --new H   the same request to the current host and to another, compared
@@ -100,6 +101,11 @@ Report flags:
       --registration  add registrar and expiry; asks the domain's registry
       --owner         place hosts by network too; asks Team Cymru
       --all           all four, for a complete report
+
+Security flags:
+      --web           read the website's responses and security.txt; connects to the website itself
+      --owner         place hosts by network too; asks Team Cymru
+      --all           both, for a complete check
 
 Bench flags:
   -r, --resolver RESOLVER  resolver to measure; repeat for more (default: system,
@@ -209,6 +215,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return snapshot(args[1:], stdout, stderr, engine.Options{})
 	case "report":
 		return report(args[1:], stdout, stderr, engine.Options{})
+	case "security":
+		return security(args[1:], stdout, stderr, engine.Options{})
 	case "provider":
 		return provider(args[1:], stdin, stdout, stderr, engine.Options{})
 	case "dnssec":

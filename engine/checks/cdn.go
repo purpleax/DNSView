@@ -40,6 +40,13 @@ var services = []service{
 	{Name: "Gcore", Kind: "cdn", Suffixes: []string{"gcdn.co"}, ASNs: []string{"199524"}},
 	{Name: "Imperva", Kind: "cdn", Suffixes: []string{"incapdns.net", "impervadns.net"}, ASNs: []string{"19551"}},
 	{Name: "Sucuri", Kind: "cdn", Suffixes: []string{"sucuri.net"}, ASNs: []string{"30148"}},
+	{Name: "Radware Cloud WAF", Kind: "cdn", Suffixes: []string{"radwarecloud.com"}, ASNs: []string{"48851", "198949", "15823", "25773", "213232"}},
+	{Name: "Barracuda WAF-as-a-Service", Kind: "cdn", Suffixes: []string{"cudawaas.com"}},
+	{Name: "FortiWeb Cloud", Kind: "cdn", Suffixes: []string{"fortiwebcloud.net"}},
+	{Name: "Qrator", Kind: "cdn", ASNs: []string{"200449", "209671", "211112"}},
+	{Name: "DDoS-Guard", Kind: "cdn", ASNs: []string{"57724"}},
+	{Name: "Link11", Kind: "cdn", ASNs: []string{"34309"}},
+	{Name: "Myra Security", Kind: "cdn", ASNs: []string{"41179"}},
 
 	{Name: "Vercel", Kind: "platform", Suffixes: []string{"vercel-dns.com", "vercel.app"}},
 	{Name: "Netlify", Kind: "platform", Suffixes: []string{"netlify.app", "netlify.com", "netlifyglobalcdn.com"}},

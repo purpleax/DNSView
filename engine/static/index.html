@@ -262,6 +262,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
     <button role="tab" data-tab="bulk" aria-selected="false">Bulk</button>
     <div class="grp" role="presentation">Discover a domain</div>
     <button role="tab" data-tab="report" aria-selected="false">Discovery report</button>
+    <button role="tab" data-tab="security" aria-selected="false">Security</button>
     <button role="tab" data-tab="edge" aria-selected="false">CDN &amp; Hosting</button>
     <button role="tab" data-tab="web" aria-selected="false">Web check</button>
     <button role="tab" data-tab="email" aria-selected="false">Email</button>
@@ -324,6 +325,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
   <section id="web" class="hidden"></section>
   <section id="hosts" class="hidden"></section>
   <section id="report" class="hidden"></section>
+  <section id="security" class="hidden"></section>
   <section id="watch" class="hidden"></section>
   <section id="history" class="hidden"></section>
   <section id="system" class="hidden"></section>
@@ -370,9 +372,9 @@ const token = (() => {
   return sessionStorage.getItem("dnsview-token") || "";
 })();
 
-const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "web", "hosts", "watch", "history", "system", "settings", "log"];
+const TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "bulk", "subdomains", "registration", "provider", "vendors", "report", "security", "cutover", "snapshot", "web", "hosts", "watch", "history", "system", "settings", "log"];
 // Tabs whose section shows one result, which can be exported.
-const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "web", "hosts"];
+const RESULT_TABS = ["overview", "lookup", "compare", "trace", "propagation", "dnssec", "health", "email", "edge", "bulk", "bench", "subdomains", "registration", "provider", "vendors", "report", "security", "cutover", "snapshot", "web", "hosts"];
 const VIA = { udp: "UDP", tcp: "TCP", dot: "DNS over TLS", doh: "DNS over HTTPS", doq: "DNS over QUIC" };
 const state = {
   tab: "overview", view: "table", running: false,
@@ -386,7 +388,7 @@ const state = {
   watch: null, watchForm: { name: "", type: "A", source: "system" }, watchNew: new Set(), watchBusy: 0,
   hist: { items: [], total: 0, q: "", feature: "", more: false, confirm: false, loaded: false },
   benchRuns: null,
-  registration: null, subdomains: null, vendors: null, report: null, cutover: null, web: null, hosts: null, hostsNew: "", snapshot: null, snaps: null, snapsFor: 0, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true, web: true }, subOwner: true, subFilter: "",
+  registration: null, subdomains: null, vendors: null, report: null, security: null, securityParts: { web: true, owner: true }, cutover: null, web: null, hosts: null, hostsNew: "", snapshot: null, snaps: null, snapsFor: 0, cutoverTo: "", cutoverTarget: "", services: null, reportParts: { subdomains: true, registration: true, owner: true, web: true }, subOwner: true, subFilter: "",
   provider: null, providerZones: null, providerInfo: { configured: false },
   regional: null, regionalLive: null, regionalOpened: null, regionalForm: { expected: "", movedProvider: "", movedTo: "" }, world: null,
 };
@@ -470,6 +472,7 @@ function updateHint() {
   else if (state.tab === "hosts") text = "Compare hosts connects to the website itself: 3 requests to the host its DNS points at and 3 to the new host you enter, asking for the same address. Only the response headers and the certificate are read, and no redirect is followed.";
   else if (state.tab === "snapshot") text = "A snapshot asks the name's own nameservers for each common record type, so no cache is in between. It is saved on this Mac with the rest of your history. Nothing goes to another service.";
   else if (state.tab === "vendors") text = "Vendors looks up the domain's NS, MX and TXT records through the system resolver, and nothing else. The companies are recognised from a list built into dnsview.";
+  else if (state.tab === "security") text = "The security check reads the domain's records through the system resolver and its nameservers. Unless unticked below, it also connects to the website itself, where it reads the response headers, the certificate and the security.txt file, and asks Team Cymru, a third party, which networks its hosts are in.";
   else if (state.tab === "report") text = "The report runs the hosting, vendor, email, DNSSEC and health checks through the system resolver and the domain's nameservers. Unless unticked below, it also connects to the website itself and asks crt.sh, the domain's registry and Team Cymru, which are third parties.";
   else if (state.tab === "registration") text = "Registration sends the domain to its registry's RDAP server, or WHOIS server where the registry has no RDAP. The server is found through IANA (data.iana.org, or whois.iana.org). All of these are third parties, and nothing is sent until you press Run.";
   else if (state.tab === "subdomains") text = "Subdomains sends the domain to crt.sh, a third party that searches public certificate logs, once for each run, and up to three more times if crt.sh answers that it is busy. Each name found is then looked up through the system resolver, and one address from each network is sent to Team Cymru, a third party, unless you untick the box. Nothing is sent until you press Run.";
@@ -594,6 +597,7 @@ async function run() {
   if (state.tab === "snapshot") return runFeature("snapshot", "/api/snapshot", { name });
   if (state.tab === "cutover") return runFeature("cutover", "/api/cutover", { name, provider: state.cutoverTo, target: state.cutoverTarget.trim() });
   if (state.tab === "report") return runFeature("report", "/api/report", { name, ...state.reportParts });
+  if (state.tab === "security") return runFeature("security", "/api/security", { name, ...state.securityParts });
   if (state.tab === "subdomains") { state.subFilter = ""; return runFeature("subdomains", "/api/subdomains", { name, owner: state.subOwner }); }
   if (state.tab === "provider") return runFeature("provider", "/api/provider", { zone: "" }, "your domains");
   if (state.tab === "edge") return runFeature("edge", "/api/edge", { name, owner: state.edgeOwner, subnets: state.edgeSubnets.split(/[\s,]+/).filter(Boolean) });
@@ -1800,7 +1804,7 @@ function renderWatch() {
   root.append(h("div", { class: "buttons" }, h("button", { class: "secondary", type: "button", onclick: () => { state.watchNew.clear(); act({ action: "clear_changes" }); } }, "Clear change log")));
 }
 
-const FEATURE_NAMES = { lookup: "Single lookup", compare: "Compare servers", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", vendors: "Vendors", report: "Discovery report", cutover: "Cutover readiness", snapshot: "Snapshot", web: "Web check", hosts: "Compare hosts", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
+const FEATURE_NAMES = { lookup: "Single lookup", compare: "Compare servers", trace: "Trace", propagation: "Propagation", dnssec: "DNSSEC", health: "Health", email: "Email", edge: "CDN & Hosting", bulk: "Bulk", bench: "Performance", subdomains: "Subdomains", vendors: "Vendors", report: "Discovery report", security: "Security", cutover: "Cutover readiness", snapshot: "Snapshot", web: "Web check", hosts: "Compare hosts", registration: "Registration", provider: "Provider", regional: "Regional propagation" };
 
 async function loadHistory(append) {
   const hist = state.hist;
@@ -2347,6 +2351,90 @@ function reportRing(o) {
   return svg;
 }
 
+// securityCard is the list of security rows: what each kind of protection
+// is, in plain words, and the products or state seen.
+const SECURITY_SETTINGS = ["browser", "certificates", "forgery", "dnssec", "encryption", "cookies", "contact"];
+function securityCard(list, link) {
+  const TAG = { found: "ok", partial: "warn", none: "idle", unknown: "idle" };
+  const WORD = { partial: "Partial", none: "None visible", unknown: "Not checked" };
+  return h("div", { class: "rcard" }, list.map(f => {
+    const row = f.evidence.security;
+    const named = row.state === "found" && !SECURITY_SETTINGS.includes(row.key) && (row.products || []).length;
+    const tags = named ? row.products.map(p => h("span", { class: "pill ok" }, p))
+      : [h("span", { class: "pill " + (TAG[row.state] || "idle") }, row.state === "found" ? "In place" : WORD[row.state] || row.state)];
+    return h("div", { class: "rline" }, h("span", { class: "sdot " + (SEV_DOT[f.severity] || "idle") }),
+      h("div", { class: "rtext" }, h("b", {}, row.label), h("div", { class: "note0" }, f.plain || f.title)), h("span", { class: "rtags" }, tags), link(f));
+  }));
+}
+
+function renderSecurity() {
+  const root = $("security");
+  root.replaceChildren();
+  const parts = state.securityParts;
+  const tick = (key, text) => {
+    const box = h("input", { type: "checkbox", onchange: () => { parts[key] = box.checked; } });
+    box.checked = parts[key];
+    return h("div", { class: "formrow tight" }, h("label", {}, box, text));
+  };
+  const choices = h("details", { class: "set reportparts" }, h("summary", {}, "A complete check contacts two outside parties. Choose what to leave out"),
+    tick("web", "The website's response headers, certificate and security.txt file. This connects to the website itself."),
+    tick("owner", "The networks its hosts are in. This sends addresses to Team Cymru, a third party."),
+    h("p", { class: "hint" }, "Both boxes are ticked to begin with. Untick one to leave that part out and send nothing there."));
+  choices.open = !Object.values(parts).every(Boolean);
+  root.append(choices);
+  const res = state.security;
+  if (!res) {
+    root.append(h("p", { class: "empty" }, "Enter a domain, such as example.com, and press Run to see every protection that shows from outside."));
+    return;
+  }
+  root.append(summaryLine(res));
+  if (res.pending) return;
+  const GROUPS = [["Products protecting the website", ["bots", "botscripts", "captcha", "firewall", "shield"]], ["How the website is set up", ["encryption", "browser", "cookies", "reporting", "contact"]],
+    ["Email", ["mail", "forgery"]], ["The domain", ["dnssec", "certificates", "signin", "other"]]];
+  // Rows are numbered in the order they are shown.
+  const rank = f => { const i = GROUPS.flatMap(g => g[1]).indexOf(f.evidence.security.key); return i < 0 ? 99 : i; };
+  const rows = res.findings.filter(f => f.evidence && f.evidence.security).sort((x, y) => rank(x) - rank(y));
+  const head = res.findings.find(f => !(f.evidence && f.evidence.security));
+  const boxes = new Map();
+  const link = f => h("button", { class: "link evlink", type: "button", onclick: () => {
+    const d = boxes.get(f);
+    if (d) { d.open = true; d.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  } }, "Evidence " + (rows.indexOf(f) + 1));
+  if (head) {
+    const products = (head.evidence && head.evidence.products) || [];
+    const count = st => rows.filter(f => f.evidence.security.state === st).length;
+    root.append(h("div", { class: "rcard" }, h("div", { class: "rbig" }, head.title), h("p", {}, head.plain || ""),
+      products.length ? h("p", { class: "tally" }, products.map(p => h("span", { class: "pill ok" }, p))) : null,
+      h("p", { class: "tally" }, h("span", { class: "pill ok" }, count("found") + " in place"),
+        count("partial") ? h("span", { class: "pill warn" }, count("partial") + " partial") : null,
+        h("span", { class: "pill idle" }, (count("none") + count("unknown")) + " not visible"))));
+  }
+  const placed = new Set();
+  for (const [title, keys] of GROUPS) {
+    const list = rows.filter(f => keys.includes(f.evidence.security.key));
+    list.forEach(f => placed.add(f));
+    if (list.length) root.append(h("h2", {}, title), securityCard(list, link));
+  }
+  const rest = rows.filter(f => !placed.has(f));
+  if (rest.length) root.append(h("h2", {}, "Other"), securityCard(rest, link));
+  root.append(h("p", { class: "note0" }, "Only what shows from outside is listed. A product that leaves no trace on an ordinary visit or in the domain's records may still be in use. dnsview never sends a test attack to find one."));
+
+  root.append(h("h2", {}, "Evidence"));
+  root.append(h("p", { class: "note" }, "Every statement above in technical terms, with each question asked, who answered and the answer in full."));
+  const card = h("div", { class: "rcard revi" });
+  rows.forEach((f, i) => {
+    const inner = h("div", {});
+    renderFindings([f], inner, ["security", "hops"]);
+    const d = h("details", {}, h("summary", {}, h("span", { class: "sdot " + (SEV_DOT[f.severity] || "idle") }), (i + 1) + " · " + f.title), inner);
+    boxes.set(f, d);
+    card.append(d);
+  });
+  root.append(card);
+  const sent = thirdParty(res);
+  if (sent) root.append(sent);
+  if (res.queries.length) root.append(allQueries(res));
+}
+
 function renderReport() {
   const root = $("report");
   root.replaceChildren();
@@ -2435,15 +2523,8 @@ function renderReport() {
   // Security.
   const security = body.filter(f => f.evidence && f.evidence.security);
   if (security.length) {
-    const TAG = { found: "ok", partial: "warn", none: "idle", unknown: "idle" };
-    const WORD = { partial: "Partial", none: "None visible", unknown: "Not checked" };
     root.append(h("h2", {}, "Security"));
-    root.append(h("div", { class: "rcard" }, security.map(f => {
-      const row = f.evidence.security;
-      const tags = row.state === "found" && row.key !== "browser" && row.key !== "certificates" ? row.products.map(p => h("span", { class: "pill " + TAG.found }, p))
-        : [h("span", { class: "pill " + (TAG[row.state] || "idle") }, row.state === "found" ? "In place" : WORD[row.state] || row.state)];
-      return h("div", { class: "rline" }, dot(f), h("div", { class: "rtext" }, h("b", {}, row.label), h("div", { class: "note0" }, plain(f))), h("span", { class: "rtags" }, tags), link(f));
-    })));
+    root.append(securityCard(security, link));
     root.append(h("p", { class: "note0" }, "Only tools that show themselves from outside are listed. A tool not shown here may still be in use."));
   }
 
@@ -2926,6 +3007,7 @@ const ABOUT = {
   snapshot: ["See exactly what a DNS change did.", "Take a snapshot of a hostname's records before a change. Afterwards, press Compare with now beside it: dnsview reads the records again and lists what was added, what was removed and which TTLs moved. Both readings come straight from the zone's own nameservers, so the comparison shows what is published and not what a resolver still remembers. Snapshots are kept on this Mac until you clear your history."],
   cutover: ["Check a hostname is ready to move to a new CDN or host.", "Before a site's DNS record is pointed somewhere new, four things decide whether the move goes smoothly: how long resolvers keep the old answer, whether the name is allowed to be an alias, whether the new provider is allowed to get a certificate for it, and whether that certificate can be ready beforehand. This checks each one and changes nothing. Choosing the provider, or entering the hostname it gave you, makes the certificate checks specific."],
   vendors: ["See which companies a domain relies on.", "A domain's public records give away who runs its DNS, who handles its email, which services may send mail in its name, and which products it has signed up to and proved its ownership for. This reads those records and names the companies."],
+  security: ["Every protection on a domain that shows from outside.", "This looks for the security products and settings a domain gives away in its records and its website's responses: bot defence, web firewalls, attack absorption, human checks, encryption, browser protections, cookie settings, email filtering and forged-mail policy, signed DNS answers, who may issue its certificates, its sign-in provider and how to report a security problem. It only reads what an ordinary visit shows and never sends a test attack, so a product that stays silent is not listed."],
   report: ["Everything about a domain on one page, in plain words.", "This runs every discovery check together: who delivers the website, the security tools that show from outside, email, DNS, subdomains, the services the domain relies on and its registration. It opens with a summary and what needs attention; the technical evidence for every statement is at the end. Download it as Markdown to share."],
   registration: ["See who a domain is registered with and when it expires.", "This reads the public registration record: the registrar, the important dates and the nameservers the registry has on file."],
   provider: ["Compare what your DNS provider holds with what the world sees.", "This reads your zones from your provider account and checks each record against the live answers. It only reads; it never changes anything at the provider."],
@@ -2936,7 +3018,7 @@ const ABOUT = {
 };
 
 function render() {
-  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, vendors: renderVendors, report: renderReport, cutover: renderCutover, snapshot: renderSnapshot, web: renderWeb, hosts: renderHosts, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
+  ({ overview: renderOverview, lookup: renderLookup, compare: renderCompare, trace: renderTrace, propagation: renderPropagation, dnssec: renderDNSSEC, health: renderHealth, email: renderEmail, edge: renderEdge, bulk: renderBulk, bench: renderBench, subdomains: renderSubdomains, vendors: renderVendors, report: renderReport, security: renderSecurity, cutover: renderCutover, snapshot: renderSnapshot, web: renderWeb, hosts: renderHosts, registration: renderRegistration, provider: renderProvider, watch: renderWatch, history: renderHistory, system: () => renderSystem(), settings: renderSettings, log: renderLog })[state.tab]();
   const about = ABOUT[state.tab];
   if (about) $(state.tab).prepend(h("p", { class: "about" }, h("strong", {}, about[0] + " "), about[1]));
   // Every finished result can be exported. Bulk and Performance place
@@ -2958,7 +3040,7 @@ function switchTab(tab) {
   // The type picker applies to Lookup, Compare, Trace and Propagation;
   // Overview always runs the common set. The resolver picker applies to
   // Overview and Lookup.
-  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "subdomains", "registration", "provider", "vendors", "report", "cutover", "snapshot", "web", "hosts", ...NO_RUN].includes(tab);
+  const noResolver = ["compare", "system", "trace", "propagation", "dnssec", "health", "email", "edge", "bench", "subdomains", "registration", "provider", "vendors", "report", "security", "cutover", "snapshot", "web", "hosts", ...NO_RUN].includes(tab);
   $("name").disabled = !token || tab === "bulk" || tab === "bench" || tab === "provider" || NO_RUN.includes(tab);
   const typed = ["lookup", "compare", "trace", "propagation", "dnssec"].includes(tab);
   $("type").disabled = !typed;

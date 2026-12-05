@@ -13,6 +13,7 @@ It is a native Mac app with a window and a menu bar icon, and the same program i
 - Names the CDN or host behind a name, maps a whole domain's subdomains to their CDNs, and spots multi-CDN setups
 - Lists the companies a domain relies on, from its DNS, mail and TXT records
 - Builds a complete discovery report for a domain: a plain-language summary, what needs attention, the security tools that show from outside, and the technical evidence at the end; exportable as Markdown
+- Shows every protection of a domain that is visible from outside, in its own Security section: bot defence, web firewalls, human checks, encryption, browser and cookie settings, email filtering, forged-mail policy, signed DNS, sign-in provider and security contact. It never sends a test attack
 - Checks whether a hostname is ready to move to a new CDN or host: TTL, alias rules, CAA and certificate challenge
 - Takes a snapshot of a hostname's records before a change and shows exactly what differs afterwards
 - Reads a website's response headers and certificate to confirm its CDN, spot a second layer or firewall, and check expiry

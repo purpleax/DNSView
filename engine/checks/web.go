@@ -63,6 +63,8 @@ var webRules = []webRule{
 	{"Gcore", "cdn", []webMark{{"server", "gcore"}}},
 	{"Imperva", "cdn", []webMark{{"x-iinfo", ""}, {"x-cdn", "imperva"}, {"x-cdn", "incapsula"}, {"set-cookie", "incap_ses"}, {"set-cookie", "visid_incap"}}},
 	{"Sucuri", "cdn", []webMark{{"x-sucuri-id", ""}, {"server", "sucuri"}, {"x-sucuri-cache", ""}}},
+	{"DDoS-Guard", "cdn", []webMark{{"server", "ddos-guard"}}},
+	{"Tencent EdgeOne", "cdn", []webMark{{"eo-log-uuid", ""}, {"eo-cache-status", ""}, {"server", "tencentedgeone"}}},
 
 	{"Vercel", "platform", []webMark{{"x-vercel-id", ""}, {"server", "vercel"}}},
 	{"Netlify", "platform", []webMark{{"x-nf-request-id", ""}, {"server", "netlify"}}},
@@ -79,7 +81,13 @@ var webRules = []webRule{
 	{"Firebase", "platform", []webMark{{"x-served-by", "firebase"}, {"server", "firebase"}}},
 
 	{"AWS WAF", "security", []webMark{{"x-amzn-waf-action", ""}, {"set-cookie", "aws-waf-token"}}},
-	{"Akamai Bot Manager", "security", []webMark{{"set-cookie", "ak_bmsc"}, {"set-cookie", "_abck"}, {"set-cookie", "bm_sz"}}},
+	{"Akamai Bot Manager", "security", []webMark{{"set-cookie", "bm_sv"}}},
+	{"Fastly Bot Management", "security", []webMark{{"set-cookie", "_fs_ch_"}, {"set-cookie", "_fs_cd_cp_"}}},
+	{"Radware Bot Manager", "security", []webMark{{"set-cookie", "__uzm"}}},
+	{"Alibaba Cloud WAF", "security", []webMark{{"set-cookie", "acw_tc"}, {"set-cookie", "acw_sc__"}}},
+	{"NetScaler WAF", "security", []webMark{{"set-cookie", "citrix_ns_id"}}},
+	{"Imunify360", "security", []webMark{{"server", "imunify360"}}},
+	{"Variti", "security", []webMark{{"x-variti-ccr", ""}}},
 	{"Cloudflare Bot Management or Bot Fight Mode", "security", []webMark{{"set-cookie", "__cf_bm"}}},
 	{"DataDome", "security", []webMark{{"x-datadome", ""}, {"set-cookie", "datadome"}, {"x-dd-b", ""}}},
 	{"HUMAN (PerimeterX)", "security", []webMark{{"set-cookie", "_px"}, {"x-px-", ""}}},

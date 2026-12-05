@@ -56,7 +56,7 @@ func TestWebReadsHeadersCertificateAndRedirects(t *testing.T) {
 			rw.Header().Set("X-Cache", "HIT")
 			rw.Header().Set("Via", "1.1 varnish")
 			rw.Header().Set("X-Amz-Cf-Id", "abc")
-			rw.Header().Add("Set-Cookie", "_abck=SECRETVALUE; Path=/")
+			rw.Header().Add("Set-Cookie", "bm_sv=SECRETVALUE; Path=/")
 			rw.Write([]byte("the body is not read"))
 		}
 	}, nil)
@@ -78,7 +78,7 @@ func TestWebReadsHeadersCertificateAndRedirects(t *testing.T) {
 	for _, s := range findingSources(t, served) {
 		text += s.For + " <- " + strings.Join(s.Answer, " + ") + "; "
 	}
-	for _, want := range []string{"Fastly <- x-served-by: cache-syd10120-SYD", "Amazon CloudFront <- x-amz-cf-id: abc", "Akamai Bot Manager <- set-cookie: _abck=…", "Caching <- x-cache: HIT"} {
+	for _, want := range []string{"Fastly <- x-served-by: cache-syd10120-SYD", "Amazon CloudFront <- x-amz-cf-id: abc", "Akamai Bot Manager <- set-cookie: bm_sv=…", "Caching <- x-cache: HIT"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("sources lack %q:\n%s", want, text)
 		}

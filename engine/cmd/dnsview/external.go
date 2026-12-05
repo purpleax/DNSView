@@ -310,6 +310,41 @@ func report(in []string, stdout, stderr io.Writer, opts engine.Options) int {
 	return worst(res)
 }
 
+// security prints what shows of a domain's protections: a plain line per
+// kind first, then each finding with what it rests on.
+func security(in []string, stdout, stderr io.Writer, opts engine.Options) int {
+	a, err := parseArgs(in, nil, "--json", "--owner", "--all", "--web")
+	if err == nil && len(a.names) != 1 {
+		err = fmt.Errorf("give exactly one domain name")
+	}
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	req := checks.SecurityRequest{Name: a.names[0], Web: a.bools["--all"] || a.bools["--web"], Owner: a.bools["--all"] || a.bools["--owner"]}
+	if err := checks.ValidateSecurity(req); err != nil {
+		return usageError(stderr, err)
+	}
+	e := engine.New(opts)
+	res, err := checks.Security(context.Background(), e, newExternal(e.Log()), req, nil)
+	if err != nil {
+		return usageError(stderr, err)
+	}
+	if a.bools["--json"] {
+		printJSON(stdout, res)
+		return worst(res)
+	}
+	for _, f := range res.Findings {
+		text := f.Plain
+		if text == "" {
+			text = f.Title
+		}
+		fmt.Fprintf(stdout, "  [%s] %s\n", f.Severity, text)
+	}
+	fmt.Fprintf(stdout, "\nEVIDENCE\n\n")
+	printFindings(stdout, res.Findings)
+	return worst(res)
+}
+
 // stdinCredentials reads the credentials JSON from standard input when it is
 // piped in. They are used for this one command and never stored.
 func stdinCredentials(stdin *os.File) external.Credentials {

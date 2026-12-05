@@ -183,6 +183,20 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleSecurity(w http.ResponseWriter, r *http.Request) {
+	var req checks.SecurityRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := checks.ValidateSecurity(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.startFor(w, longRunTimeout, func(ctx context.Context, emit func(engine.Query)) (*engine.Result, error) {
+		return checks.Security(ctx, s.eng, s.ext, req, emit)
+	})
+}
+
 // handleProviderGet says whether a provider key is set, so the page can hide
 // the Provider tab when there is none. It never returns the key.
 func (s *Server) handleProviderGet(w http.ResponseWriter, r *http.Request) {

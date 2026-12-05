@@ -1,7 +1,9 @@
 package checks
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"dnsview/engine"
 	"dnsview/external"
@@ -26,7 +28,7 @@ func TestSecurityFindings(t *testing.T) {
 		{Name: "example.test.", TTL: 300, Class: "IN", Type: "CAA", Data: `0 issuewild "pki.goog; cansignhttpexchanges=yes"`}}}
 
 	rows := map[string]SecurityRow{}
-	for _, f := range securityFindings("example.test", true, []*engine.Result{web}, []*engine.Result{edge}, []*engine.Result{vend}, caa, true) {
+	for _, f := range securityFindings(securityInput{domain: "example.test", webRan: true, webs: []*engine.Result{web}, edges: []*engine.Result{edge}, vendors: []*engine.Result{vend}, caa: caa, caaAsked: true}) {
 		if f.Plain == "" || f.Plain == f.Title {
 			t.Errorf("%q has no plain wording", f.Title)
 		}
@@ -56,7 +58,7 @@ func TestSecurityFindings(t *testing.T) {
 	// not missing, and the wording says the CDN's would not show.
 	bare := external.WebHop{URL: "https://example.test/", Host: "example.test", Addr: "192.0.2.10:443", Status: 200, StatusText: "200 OK", Proto: "HTTP/2.0", Headers: map[string][]string{}}
 	quiet := &engine.Result{Findings: []engine.Finding{{Evidence: map[string]any{"hops": []external.WebHop{bare}}}}}
-	for _, f := range securityFindings("example.test", true, []*engine.Result{quiet}, []*engine.Result{edge}, nil, engine.Query{}, false) {
+	for _, f := range securityFindings(securityInput{domain: "example.test", webRan: true, webs: []*engine.Result{quiet}, edges: []*engine.Result{edge}}) {
 		row := f.Evidence["security"].(SecurityRow)
 		switch row.Key {
 		case "firewall":
@@ -101,6 +103,57 @@ func TestAllVendors(t *testing.T) {
 	for role, names := range want {
 		if got[role] != names {
 			t.Errorf("%s = %q, want %q", role, got[role], names)
+		}
+	}
+}
+
+// The rows read from the security section's own lookups: forged-mail
+// policy and who its reports go to, cookies, the content policy, the
+// sign-in provider and security.txt.
+func TestMoreSecurityRows(t *testing.T) {
+	hop := external.WebHop{URL: "https://example.test/", Host: "example.test", Addr: "192.0.2.10:443", Status: 200, StatusText: "200 OK", Proto: "HTTP/2.0", TLS: "TLS 1.3",
+		Cert: &external.WebCert{Issuer: "Example CA", Key: "ECDSA P-256", NotAfter: time.Now().Add(40 * 24 * time.Hour)},
+		Headers: map[string][]string{
+			"set-cookie":              {"sid=abc; Path=/; Secure; HttpOnly", "lang=en; Path=/"},
+			"content-security-policy": {"script-src 'self' https://js.hcaptcha.com https://js.datadome.co https://nothcaptcha.com.example; report-uri https://example.report-uri.com/r/d/csp/enforce"},
+		}}
+	web := &engine.Result{Findings: []engine.Finding{{Evidence: map[string]any{"hops": []external.WebHop{hop}}}}}
+	txt := hop
+	txt.URL, txt.Text = "https://example.test/.well-known/security.txt", "# hello\nContact: mailto:security@example.test\nExpires: 2099-01-01T00:00:00Z\n"
+	in := securityInput{domain: "example.test", webRan: true, webs: []*engine.Result{web}, dmarcAsked: true, contact: &txt,
+		dmarc: engine.Query{Question: "_dmarc.example.test TXT", Rcode: "NOERROR", Answers: []engine.Record{{Name: "_dmarc.example.test.", TTL: 300, Class: "IN", Type: "TXT",
+			Data: `"v=DMARC1; p=reject; rua=mailto:abc@ag.dmarcian.com,mailto:dmarc@example.test"`}}},
+		signin: []engine.Query{
+			{Question: "login.example.test A", Rcode: "NOERROR", Answers: []engine.Record{{Name: "login.example.test.", Type: "CNAME", Data: "example.customdomains.okta.com."}, {Name: "example.customdomains.okta.com.", Type: "A", Data: "192.0.2.9"}}},
+			{Question: "sso.example.test A", Rcode: "NXDOMAIN"}}}
+	want := map[string]struct{ state, products string }{
+		"forgery":    {"found", "p=reject, dmarcian"},
+		"encryption": {"found", "TLS 1.3, Example CA"},
+		"cookies":    {"partial", ""},
+		"captcha":    {"found", "hCaptcha"},
+		"botscripts": {"found", "DataDome"},
+		"reporting":  {"found", "Report URI"},
+		"signin":     {"found", "Okta"},
+		"contact":    {"found", "mailto:security@example.test"},
+	}
+	got := map[string]bool{}
+	for _, f := range securityFindings(in) {
+		row := f.Evidence["security"].(SecurityRow)
+		w, ok := want[row.Key]
+		if !ok {
+			continue
+		}
+		got[row.Key] = true
+		if row.State != w.state || strings.Join(row.Products, ", ") != w.products {
+			t.Errorf("%s: %s %v, want %s %q (%s)", row.Key, row.State, row.Products, w.state, w.products, f.Title)
+		}
+		if f.Plain == "" || len(sourcesIn(f)) == 0 {
+			t.Errorf("%s lacks plain wording or sources", row.Key)
+		}
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("no %s row", k)
 		}
 	}
 }

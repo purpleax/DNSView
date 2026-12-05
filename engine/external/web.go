@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -64,6 +65,8 @@ type WebHop struct {
 	FirstByteMS float64 `json:"first_byte_ms"`
 	// Error is set when no response came back.
 	Error string `json:"error,omitempty"`
+	// Text is the start of the body, kept only by FetchText.
+	Text string `json:"text,omitempty"`
 }
 
 // OK reports whether the hop got a response.
@@ -144,6 +147,32 @@ func certOf(chain []*x509.Certificate) *WebCert {
 // as a browser would, but a failure is reported and not fatal, so a bad
 // certificate can be read.
 func (c *Client) FetchOnce(ctx context.Context, u *url.URL, via string) WebHop {
+	return c.fetch(ctx, u, via, 0)
+}
+
+// MaxText is the most of a text file FetchText reads.
+const MaxText = 16 << 10
+
+// FetchText fetches a small text file and keeps up to MaxText bytes of it
+// in the last hop's Text. It follows up to two redirects. It is for files
+// published to be read by programs, such as security.txt, and is the only
+// place a response body is read.
+func (c *Client) FetchText(ctx context.Context, u *url.URL) WebHop {
+	var hop WebHop
+	for i := 0; i < 3; i++ {
+		hop = c.fetch(ctx, u, "", MaxText)
+		next, err := ParseWebURL(hop.Location)
+		if !hop.OK() || hop.Location == "" || err != nil {
+			break
+		}
+		u = next
+	}
+	return hop
+}
+
+// fetch makes one request. With maxBody above 0 it also reads that much of
+// a successful response's body into Text.
+func (c *Client) fetch(ctx context.Context, u *url.URL, via string, maxBody int64) WebHop {
 	hop := WebHop{URL: u.String(), Host: u.Hostname(), Via: via, Headers: map[string][]string{}}
 	port := u.Port()
 	if port == "" {
@@ -229,6 +258,10 @@ func (c *Client) FetchOnce(ctx context.Context, u *url.URL, via string) WebHop {
 		}
 		hop.Error = err.Error()
 		return hop
+	}
+	if maxBody > 0 && resp.StatusCode == http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		hop.Text = string(data)
 	}
 	resp.Body.Close()
 	hop.Status, hop.StatusText, hop.Proto = resp.StatusCode, resp.Status, resp.Proto
