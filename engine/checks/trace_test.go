@@ -60,6 +60,10 @@ func route(t *testing.T, res *engine.Result) string {
 
 func TestTraceWalksFromRootToAnswer(t *testing.T) {
 	h := testdns.NewHierarchy(t)
+	// Ensure a measurable RTT even when loopback rounds to 0.0 ms.
+	for _, server := range []*testdns.Server{h.Root, h.TLD, h.NS1, h.NS2} {
+		server.SetLatency(time.Millisecond)
+	}
 	res := trace(t, treeEngine(h, h.Resolver), "example.test", "A")
 
 	want := "System resolver@.:roots a.root@.:referral a.nic.test@test:referral ns1.example.test@example.test:answer"

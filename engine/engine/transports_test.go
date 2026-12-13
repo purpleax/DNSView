@@ -15,6 +15,8 @@ import (
 // DNS over QUIC.
 func TestEveryTransport(t *testing.T) {
 	srv := testdns.Start(t)
+	// Ensure a measurable RTT even when loopback rounds to 0.0 ms.
+	srv.SetLatency(time.Millisecond)
 	e := engine.New(engine.Options{RootCAs: srv.Roots()})
 	cases := []struct{ transport, spec, sawAs string }{
 		{"udp", srv.Addr, "udp"},

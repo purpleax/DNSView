@@ -71,6 +71,8 @@ func TestLookupEveryListedType(t *testing.T) {
 
 func TestResponseDetail(t *testing.T) {
 	srv := testdns.Start(t)
+	// Ensure a measurable RTT even when loopback rounds to 0.0 ms.
+	srv.SetLatency(time.Millisecond)
 	e := engine.New(engine.Options{})
 	res := lookup(t, e, engine.LookupRequest{Name: "example.test", Types: []string{"NS"}, Server: srv.Addr})
 	if res.Feature != "lookup" || res.Target != "example.test" || res.Started.IsZero() || res.Findings == nil {

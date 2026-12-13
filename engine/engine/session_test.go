@@ -58,6 +58,8 @@ func TestClientSubnet(t *testing.T) {
 // question opens its own.
 func TestSessionReusesTheConnection(t *testing.T) {
 	srv := testdns.Start(t)
+	// Ensure a measurable RTT even when loopback rounds to 0.0 ms.
+	srv.SetLatency(time.Millisecond)
 	var dials atomic.Int32
 	e := engine.New(engine.Options{RootCAs: srv.Roots(), Timeout: time.Second,
 		AddrMap: func(a string) string { dials.Add(1); return a }})
