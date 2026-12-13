@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
@@ -65,4 +66,83 @@ func TestSavedDomainLifecycle(t *testing.T) {
 	if domains, err := db.Domains(); err != nil || len(domains) != 2 {
 		t.Fatal("history affected domains")
 	}
+}
+
+func TestInfrastructureDomainBoundaries(t *testing.T) {
+	s := open(t)
+	for _, target := range []string{"API.Dev.Bücher.com.au.", "xn--bcher-kva.com.au", "notbücher.com.au", "bücher.com.au.other.test", "neighbour.com.au"} {
+		if _, err := s.AddHistory(&engine.Result{Feature: "lookup", Target: target}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name, err := store.DomainName("BÜCHER.com.au.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.InfrastructureRuns(t.Context(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 2 || runs[0].Target != name || runs[1].Target != "api.dev."+name {
+		t.Fatalf("unexpected family: %+v", runs)
+	}
+}
+
+func TestDomainRootBackfillAndRemoval(t *testing.T) {
+	s := open(t)
+	path := s.Path()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`DELETE FROM meta WHERE key='domain_roots';
+ INSERT INTO domains(name,notes) VALUES ('a.b.example.com.au','kept'),('other.com.au','other');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	reopen := func() *store.Store {
+		d, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		return d
+	}
+	s = reopen()
+	check := func(want ...string) {
+		t.Helper()
+		domains, err := s.Domains()
+		if err != nil || len(domains) != len(want) {
+			t.Fatalf("domains %+v %v", domains, err)
+		}
+		for i, d := range domains {
+			if d.Name != want[i] || d.Name == "a.b.example.com.au" && d.Notes != "kept" {
+				t.Fatal(domains)
+			}
+		}
+	}
+	change := func(action, name string) {
+		t.Helper()
+		if err := s.ChangeDomain(store.DomainChange{Action: action, Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("a.b.example.com.au", "example.com.au", "other.com.au")
+	change("remove", "example.com.au")
+	s.Close()
+	s = reopen()
+	check("a.b.example.com.au", "other.com.au")
+	change("add", "api.example.com.au")
+	check("a.b.example.com.au", "api.example.com.au", "example.com.au", "other.com.au")
+	if err := s.ChangeDomain(store.DomainChange{Action: "remove_family", Name: "api.example.com.au"}); !errors.Is(err, store.ErrInvalidDomain) {
+		t.Fatal(err)
+	}
+	change("remove_family", "example.com.au")
+	check("other.com.au")
+	change("add", "www.demo.github.io")
+	check("demo.github.io", "other.com.au", "www.demo.github.io")
 }

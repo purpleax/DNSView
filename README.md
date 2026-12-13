@@ -39,7 +39,9 @@ To use it from Terminal as well, choose **Install Command-Line Tool…** from th
 
 Click **Save** beside **Run** to review the current hostname and any existing details. Click **Save** in the form to confirm, or **Cancel** to leave the list unchanged. You can also open **Saved domains → Add domain**. Assign one optional group, add comma-separated tags and keep notes. Star favourites to put them first. Search across names, groups, tags and notes, or filter by group and favourites.
 
-**Use in Overview** fills in the name. Only **Run** starts a lookup. Removing a saved domain leaves its history and watches intact.
+Saving `dev.api.example.com.au` automatically saves `example.com.au` if needed. Open the root’s expandable list to see all saved subdomains together. Each keeps its own notes, group, tags and favourite. Existing bookmarks are grouped once on upgrade. **Use in Overview** fills in the name and waits for **Run**.
+
+Removing a root keeps its subdomains as independent entries by default. Tick the option to remove them too. Both choices keep history and watches. Saving another subdomain creates the root again.
 
 The CLI shares the app’s local list.
 
@@ -62,11 +64,13 @@ Opening the dashboard uses local data only. To update a card, open its tool, rev
 
 ## Infrastructure
 
-Open **Infrastructure** from the sidebar or the selected domain’s Dashboard. **Diagram** connects nameservers, mail servers, aliases and addresses. **Paths** groups the same connections by route. Both views open with **Show all** active. Search connected subdomains or select **Main domain** to narrow the view.
+Open **Infrastructure** from the sidebar or the selected domain’s Dashboard. The picker shows each saved root once. For example, select `example.com` to see connections for both `example.com` and `www.example.com`. Removing the root alone makes its remaining subdomains individually selectable. **Diagram** connects nameservers, mail servers, aliases and addresses. **Paths** groups the same connections by route. Both views open with **Show all** active. Search connected subdomains or select **Main domain** to narrow the view.
 
 Select a connection to see its record type, source and time. **View evidence** reopens the saved run. Provider names are inferred from hostnames using local rules. A shared target appears once in the diagram. Loops and paths with missing evidence are marked.
 
-**Combined evidence** starts with the latest Discovery report for the selected domain and includes checks made since then. Until you have a report, it shows only the latest saved check. Choose an individual run to inspect older connections. Both modes work offline.
+**Combined evidence** starts with the latest Discovery report for the selected domain and includes checks made since then. Until you have a report, it starts with the latest saved check. For a root with saved subdomains, DNSView also includes the latest check for each saved name, even if it predates the report. Newer observations take precedence. Choose an individual run to see only its evidence.
+
+Saved subdomains without a connection appear below the map. **Look up** immediately asks the resolver selected in **Single lookup** for A, AAAA, CNAME, MX and NS records for that name. DNSView saves the result in History and refreshes the map. Opening the map and changing views stay offline.
 
 Diagram and Paths hide isolated names and failed lookups. Nameservers, mail servers and aliases remain visible when their IP address is unknown. The original results remain in History.
 
@@ -92,6 +96,7 @@ DNSView stores history on this Mac. The app connects to its engine on a random l
 
 | When you run a check | Where requests go |
 | --- | --- |
+| Infrastructure → Look up | The resolver selected in Single lookup receives the selected subdomain and five DNS record queries. |
 | DNS tools and watches | Selected or system resolvers and, where needed, authoritative nameservers. Watches repeat while the app is open. |
 | Regional propagation | Globalping and three public resolvers receive the name and record type. Checks repeat until completion, cancellation or timeout. |
 | Web check and Compare hosts | Web check contacts the site and follows up to five redirects, which can lead to other hosts. Compare hosts contacts both destinations directly without following redirects. |

@@ -1,4 +1,4 @@
-const domainList = { items: [], search: "", group: "", favourites: false, busy: false, error: "" };
+const domainList = { items: [], parents: {}, collapsed: new Set(), search: "", group: "", favourites: false, busy: false, error: "" };
 
 async function saveCurrentDomain() {
   const input = $("name").value.trim();
@@ -22,6 +22,8 @@ async function refreshDomains(change, prefill = "") {
     const query = prefill ? "?prefill=" + encodeURIComponent(prefill) : "";
     const data = await apiJSON("/api/domains" + query, opts);
     domainList.items = data.domains;
+    domainList.parents = data.parents;
+    if (change?.action === "add") domainList.collapsed.clear();
     if (change?.action === "add") {
       domainList.search = domainList.group = "";
       domainList.favourites = false;
@@ -36,6 +38,14 @@ async function refreshDomains(change, prefill = "") {
     $("saveDomain").disabled = false;
     if (state.tab === "domains") render();
   }
+}
+
+// All depths of a saved family share one map. Keep the full bookmarks
+// available for individual actions and per-host results.
+function savedDomainRoots({ domains, parents }, selected) {
+  const roots = domains.filter(d => !Object.hasOwn(parents, d.name));
+  const root = Object.hasOwn(parents, selected) ? parents[selected] : selected;
+  return { domains: roots, name: roots.some(d => d.name === root) ? root : roots[0]?.name || "" };
 }
 
 function domainGroups() {
@@ -66,7 +76,41 @@ function renderDomainRows() {
       items.length ? "No domains match these filters." : "Use Add domain to save a hostname here."));
     return;
   }
-  rows.replaceChildren(...matches.map(d => h("article", { class: "domainRow" },
+  const groups = new Map();
+  const top = [];
+  for (const d of matches) {
+    const parent = Object.hasOwn(domainList.parents, d.name) ? domainList.parents[d.name] : null;
+    if (!parent) { top.push(d); continue; }
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push(d);
+  }
+  const filtered = !!(search.trim() || group || favourites);
+  function family(name, children) {
+    const count = children.length;
+    const details = h("details", { class: "domainFamily" },
+      h("summary", {}, count + (count === 1 ? " subdomain of " : " subdomains of ") + name),
+      children.map(domainRow));
+    details.open = filtered || !domainList.collapsed.has(name);
+    details.ontoggle = () => {
+      if (filtered || !details.isConnected) return;
+      if (details.open) domainList.collapsed.delete(name);
+      else domainList.collapsed.add(name);
+    };
+    return details;
+  }
+  const content = [];
+  for (const d of top) {
+    content.push(domainRow(d));
+    if (groups.has(d.name)) content.push(family(d.name, groups.get(d.name)));
+    groups.delete(d.name);
+  }
+  // Keep matching children visible when the parent fails a filter.
+  for (const [name, children] of groups) content.push(family(name, children));
+  rows.replaceChildren(...content);
+}
+
+function domainRow(d) {
+  return h("article", { class: "domainRow", "data-name": d.name },
     h("button", { class: "domainStar", "aria-pressed": String(d.favourite), "aria-label": "Favourite " + d.name,
       onclick: () => refreshDomains({ action: "edit", name: d.name, favourite: !d.favourite }) }, d.favourite ? "★" : "☆"),
     h("div", { class: "domainInfo" }, h("strong", {}, d.name), d.group && h("span", { class: "note" }, " · " + d.group),
@@ -78,7 +122,7 @@ function renderDomainRows() {
       $("name").focus();
     } }, "Use in Overview"),
     h("button", { class: "secondary", onclick: () => domainDialog("edit", d) }, "Edit"),
-    h("button", { class: "secondary", onclick: () => domainDialog("remove", d) }, "Remove"))));
+    h("button", { class: "secondary", onclick: () => domainDialog("remove", d) }, "Remove"));
 }
 
 function domainDialog(action, d = {}) {
@@ -92,8 +136,16 @@ function domainDialog(action, d = {}) {
   const error = h("div", { role: "alert" });
   const save = h("button", { type: "submit", class: "primary" }, removing ? "Remove domain" : "Save");
   const cancel = h("button", { type: "button", class: "secondary", autofocus: removing, onclick: () => dialog.remove() }, "Cancel");
+  const childCount = removing ? Object.values(domainList.parents).filter(name => name === d.name).length : 0;
+  const whole = h("input", { type: "checkbox", id: "removeFamily", onchange: () => {
+    save.textContent = whole.checked ? "Remove whole group" : "Remove domain";
+  } });
   const form = h("form", {}, h("h2", { id: "domainTitle" }, removing ? "Remove " + d.name + "?" : adding ? "Add domain" : "Edit domain"),
-    removing ? h("p", {}, "This deletes the saved entry and its notes. History and watches are kept.") : [
+    removing ? [
+      h("p", {}, "This deletes the saved entry and its notes. History and watches are kept."),
+      childCount > 0 && h("label", {}, whole, " Also remove " + childCount + (childCount === 1 ? " saved subdomain" : " saved subdomains") + " and their notes")
+    ] : [
+      adding && h("p", { class: "hint" }, "Saving a subdomain also saves its root domain if needed."),
       h("label", {}, "Hostname", name), h("label", {}, "Group", group),
       h("datalist", { id: "domainGroups" }, domainGroups().map(value => h("option", { value }))),
       h("label", {}, "Tags (comma-separated)", tags), h("label", {}, "Notes", notes),
@@ -101,7 +153,7 @@ function domainDialog(action, d = {}) {
   form.onsubmit = async event => {
     event.preventDefault();
     cancel.disabled = save.disabled = true;
-    const change = { action, name: name.value };
+    const change = { action: removing && whole.checked ? "remove_family" : action, name: name.value };
     if (!removing) Object.assign(change, { group: group.value, tags: tags.value.split(","), notes: notes.value, favourite: favourite.checked });
     if (await refreshDomains(change)) dialog.remove();
     else error.textContent = domainList.error;

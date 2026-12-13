@@ -58,7 +58,7 @@ func TestEmbeddedUI(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "xcrun", "swift", "../../scripts/ui-smoke.swift", h.base+"/#token="+token)
+	cmd := exec.CommandContext(ctx, "xcrun", "swift", "../../scripts/ui-smoke.swift", h.base+"/#token="+token, h.dns.Addr)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("WebKit smoke test: %v\n%s", err, out)
 	} else {

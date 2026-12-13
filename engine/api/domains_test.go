@@ -40,3 +40,20 @@ func TestSavedDomainsAreLocal(t *testing.T) {
 		t.Fatal("domain actions issued network requests")
 	}
 }
+
+func TestSavedParentRelationships(t *testing.T) {
+	h := start(t)
+	var v struct{ Parents map[string]string }
+	for _, name := range []string{"example.test", "www.example.test", "dev.api.example.test", "notexample.test", "other.test"} {
+		if err := h.db.ChangeDomain(store.DomainChange{Action: "add", Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h.get(t, "/api/domains", &v) != 200 || len(v.Parents) != 2 || v.Parents["www.example.test"] != "example.test" || v.Parents["dev.api.example.test"] != "example.test" {
+		t.Fatalf("unexpected parent map: %+v", v)
+	}
+	v.Parents = nil
+	if status, _ := h.post(t, "/api/domains", `{"action":"remove","name":"example.test"}`, &v); status != 200 || len(v.Parents) != 0 {
+		t.Fatalf("detached hosts still grouped: %+v", v)
+	}
+}

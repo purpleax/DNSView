@@ -32,7 +32,19 @@ func (s *Server) handleDomains(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read saved domains")
 		return
 	}
-	response := map[string]any{"domains": domains}
+	// Removing only the root leaves independent bookmarks. All views
+	// should use the same relationships regardless of the active filters.
+	saved := make(map[string]bool, len(domains))
+	for _, d := range domains {
+		saved[d.Name] = true
+	}
+	parents := map[string]string{}
+	for _, d := range domains {
+		if root := store.DomainRoot(d.Name); root != d.Name && saved[root] {
+			parents[d.Name] = root
+		}
+	}
+	response := map[string]any{"domains": domains, "parents": parents}
 	if input := r.URL.Query().Get("prefill"); input != "" {
 		// Leave invalid input editable in the form. Validate on submission.
 		if name, err := store.DomainName(input); err == nil {

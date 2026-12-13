@@ -1,6 +1,6 @@
 # DNSView development roadmap
 
-Baseline **v1.9.0** · 13 December 2026 · Proposed release order, with no fixed dates.
+Baseline **v1.9.1** · 13 December 2026 · Proposed release order, with no fixed dates.
 
 **v1.8.0 includes DV-101 through DV-109 and DV-201 through DV-203.** Saved domains, the dashboard and infrastructure views shipped ahead of the proposed v1.9 milestone. **v1.9.0 adds DV-204 and DV-205** and refines Infrastructure to show connected evidence by default.
 
@@ -70,6 +70,12 @@ Go vet, the offline Go suite, the race detector, engine build and WebKit smoke t
 ### v1.9.0 release verification
 
 Go vet, offline tests, race detection, the engine build and WebKit passed. The pre-release Mac suite passed 25 tests and skipped the live updater, which requires the published disk image and a disposable signed copy. The 1.9.0 CLI read saved domains and history from disposable 1.8.0 databases and preserved JSON and Markdown exports. WebKit tested the PDF handoff, offline HTML, section selection and escaped text. Native PDF checks verified long records and page bounds.
+
+### v1.9.1 saved subdomain grouping
+
+Saved domains groups existing and new subdomains under their registrable root. Infrastructure lists each saved root once and combines its latest evidence with saved subdomain checks. Missing connections can be checked explicitly using the selected resolver. See [Saved domains](README.md#saved-domains) and [Infrastructure](README.md#infrastructure).
+
+Go vet, offline tests, race checks, the engine build and the WebKit suite passed. The pre-release Mac suite passed 25 tests with the live updater deferred until publication. A disposable v1.9.0 database retained notes, tags and favourites through grouping and root-only removal across restarts.
 
 ## v2.0 Monitoring and change management
 

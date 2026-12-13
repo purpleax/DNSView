@@ -214,6 +214,69 @@ await waitFor("Removed first domain", () => !one("#domainDialog") && document.qu
 button("#domains", "Remove").click();
 button("#domainDialog", "Remove domain").click();
 await waitFor("Removed domain", () => !one("#domainDialog") && !one(".domainRow"));
+async function addBookmark(name) {
+    button("#domains", "Add domain").click();
+    one("#domainName").value = name;
+    button("#domainDialog", "Save").click();
+    await waitFor("Added " + name, () => !one("#domainDialog") && one('.domainRow[data-name="' + name + '"]'));
+}
+await addBookmark("ns2.example.test");
+await addBookmark("dev.api.example.test");
+const familyRoot = '.domainRow[data-name="example.test"]';
+if (!one(familyRoot) || document.querySelectorAll(".domainFamily .domainRow").length !== 2) throw Error("Missing saved family");
+one(".domainFamily summary").click();
+if (one(".domainFamily").open) throw Error("Cannot collapse family");
+one(".domainFamily summary").click();
+const familySearch = one('#domains input[type="text"]');
+familySearch.value = "dev.api";
+familySearch.dispatchEvent(new Event("input"));
+if (!one(".domainFamily").open || document.querySelectorAll(".domainRow").length !== 1) throw Error("Subdomain filter");
+open("infrastructure");
+await waitFor("Missing saved hosts", () => one('#infraMissing [aria-label="Look up ns2.example.test"]'));
+function assertInfraNames(...names) {
+    const options = [...one("#infraPicker").options].map(o => o.value).sort();
+    if (options.join() !== names.sort().join()) throw Error("Infrastructure picker " + options);
+}
+assertInfraNames("example.test");
+const originalFetch = window.fetch;
+let sent;
+window.fetch = (url, opts) => {
+    if (url === "/api/lookup") sent = JSON.parse(opts.body);
+    return originalFetch(url, opts);
+};
+one('#infraMissing [aria-label="Look up ns2.example.test"]').click();
+await waitFor("Updated family graph", () => one("#infraMap")?.textContent.includes("ns2.example.test") &&
+    !one('#infraMissing [aria-label="Look up ns2.example.test"]'));
+if (sent.name !== "ns2.example.test" || sent.types.join() !== "A,AAAA,CNAME,MX,NS" || sent.profile || sent.server) throw Error("Wrong system lookup");
+open("lookup");
+one("#resolver").value = "CUSTOM";
+one("#server").value = fixtureResolver;
+open("infrastructure");
+await waitFor("Selected resolver", () => one("#infraMissing")?.textContent.includes(fixtureResolver));
+one('#infraMissing [aria-label="Look up dev.api.example.test"]').click();
+await waitFor("Negative result", () => one("#infraMissing [role=status]"));
+if (sent.server !== fixtureResolver) throw Error("Custom resolver ignored");
+if (mapText().includes("dev.api.example.test")) throw Error("Isolated name leaked");
+window.fetch = originalFetch;
+open("domains");
+await waitFor("Return to family", () => one(".domainFamily"));
+const clearFilter = one('#domains input[type="text"]');
+clearFilter.value = "";
+clearFilter.dispatchEvent(new Event("input"));
+button(familyRoot, "Remove").click();
+if (one("#removeFamily").checked) throw Error("Unsafe removal default");
+button("#domainDialog", "Remove domain").click();
+await waitFor("Children kept", () => !one("#domainDialog") && !one(familyRoot) && document.querySelectorAll(".domainRow").length === 2);
+open("infrastructure");
+await waitFor("Independent hosts", () => one("#infraPicker")?.options.length === 2 && one("#infraMap"));
+assertInfraNames("dev.api.example.test", "ns2.example.test");
+open("domains");
+await waitFor("Standalone bookmarks", () => document.querySelectorAll(".domainRow").length === 2);
+await addBookmark("example.test");
+button(familyRoot, "Remove").click();
+one("#removeFamily").click();
+button("#domainDialog", "Remove whole group").click();
+await waitFor("Group removed", () => !one("#domainDialog") && !one(".domainRow"));
 open("dashboard");
 await waitFor("No saved domains", () => button("#dashboard","Open Saved domains") && !one("#dashboardPicker"));
 open("report");
@@ -275,7 +338,7 @@ final class Smoke: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithRep
             }
             return
         }
-        webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { result in
+        webView.callAsyncJavaScript(script, arguments: ["fixtureResolver": CommandLine.arguments[2]], in: nil, in: .page) { result in
             switch result {
             case .success(let value):
                 guard let html = value as? String else { exit(1) }

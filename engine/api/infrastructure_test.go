@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -149,5 +150,63 @@ func TestInfrastructureReportWindow(t *testing.T) {
 	empty := save("report", "example.test", time.Hour)
 	if v := read(0); v.Baseline != empty || len(v.Links) != 0 || len(v.Roots) != 0 {
 		t.Fatalf("older results leaked into empty report: %+v", v)
+	}
+}
+
+func TestInfrastructureSavedFamily(t *testing.T) {
+	h := start(t)
+	now := time.Now()
+	for _, child := range []string{"api.example.test", "nested.dev.example.test", "missing.example.test"} {
+		if err := h.db.ChangeDomain(store.DomainChange{Action: "add", Name: child}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(name, typ, data string) engine.Query {
+		return engine.Query{Question: name + " " + typ, Rcode: "NOERROR", Answers: []engine.Record{{Name: name, Type: typ, Data: data}}}
+	}
+	save := func(name, feature string, age int, qs ...engine.Query) int64 {
+		id, err := h.db.AddHistory(&engine.Result{Target: name, Feature: feature, Started: now.Add(-time.Duration(age) * time.Hour), Queries: qs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const root = "example.test"
+	const api = "api.example.test"
+	const nested = "nested.dev.example.test"
+	save(root, "lookup", 6, record(root, "A", "192.0.2.1"))
+	save(api, "lookup", 5, record(api, "A", "192.0.2.2"))
+	id := save(api, "report", 4, record(api, "CNAME", "cdn.test."), record("cdn.test", "A", "192.0.2.3"), record("old.example.test", "A", "192.0.2.4"), record(root, "MX", "10 retired.test."))
+	save(nested, "lookup", 3, record(nested, "AAAA", "2001:db8::1"))
+	read := func(extra string, want int, missing ...string) map[string]int64 {
+		t.Helper()
+		var got struct {
+			Links   []checks.Dependency
+			Missing []string
+		}
+		if h.get(t, "/api/infrastructure?name=example.test"+extra, &got) != 200 || len(got.Links) != want {
+			t.Fatalf("links: %+v", got)
+		}
+		if !slices.Equal(got.Missing, missing) {
+			t.Fatal(got.Missing)
+		}
+		ids := map[string]int64{}
+		for _, link := range got.Links {
+			ids[link.To] = link.Run
+		}
+		return ids
+	}
+	if got := read("", 4, "missing.example.test"); got["192.0.2.1"] == 0 || got["192.0.2.3"] != id || got["cdn.test"] != id || got["2001:db8::1"] == 0 {
+		t.Fatal(got)
+	}
+	baseline := save(root, "report", 2, record(root, "NS", "ns.test."), record(nested, "AAAA", "2001:db8::2"))
+	if got := read("", 4, "missing.example.test"); got["2001:db8::2"] != baseline || got["192.0.2.3"] != id || got["ns.test"] != baseline {
+		t.Fatal(got)
+	}
+	read(fmt.Sprintf("&id=%d", baseline), 2)
+	save(root, "lookup", 1, engine.Query{Question: api + " A", Rcode: "NXDOMAIN"})
+	read("", 2, api, "missing.example.test")
+	if len(h.dns.Seen()) > 0 || len(h.eng.Log().Entries()) > 0 {
+		t.Fatal("opening a family issued network requests")
 	}
 }

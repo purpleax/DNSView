@@ -279,3 +279,41 @@ func (g *Infrastructure) Graph() (map[string]int64, []Dependency) {
 	})
 	return roots, links
 }
+
+// AddSavedHost supplements the usual report window with one saved host.
+// A standalone check can also contain a parent delegation or unrelated
+// discoveries. Import only paths starting at the requested name, respecting
+// newer sets (including negative results) already in the combined graph.
+func (g *Infrastructure) AddSavedHost(id int64, name string, res *engine.Result) {
+	source := NewInfrastructure(name)
+	source.Add(id, res)
+	g.root(name, id)
+	queue := []string{name}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		owner := queue[0]
+		queue = queue[1:]
+		if seen[owner] {
+			continue
+		}
+		seen[owner] = true
+		for _, typ := range []string{"A", "AAAA", "CNAME", "NS", "MX"} {
+			if owner != name && (typ == "NS" || typ == "MX") {
+				continue
+			}
+			key := recordKey{owner, typ}
+			set := source.sets[key]
+			if set == nil {
+				continue
+			}
+			if g.sets[key] == nil {
+				g.sets[key] = set
+			}
+			for target, link := range set.links {
+				if _, ok := g.sets[key].links[target]; ok && typ != "A" && typ != "AAAA" {
+					queue = append(queue, link.To)
+				}
+			}
+		}
+	}
+}

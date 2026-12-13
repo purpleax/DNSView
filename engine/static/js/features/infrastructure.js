@@ -1,17 +1,16 @@
 const infrastructure = { domains: [], name: "", run: "", view: "Diagram", request: 0, data: null };
 
-async function loadInfrastructure(name, run = "") {
+async function loadInfrastructure(name, run = "", checked = "") {
   const s = infrastructure;
   const request = ++s.request;
   if (name) s.name = name;
-  Object.assign(s, { data: null, error: "", run, selected: null, search: "", all: true });
+  Object.assign(s, { checked, lookupError: "", data: null, error: "", run, selected: null, search: "", all: true });
   renderInfrastructure();
   try {
     if (!name) {
-      const { domains } = await apiJSON("/api/domains");
+      const bookmarks = await apiJSON("/api/domains");
       if (request !== s.request || state.tab !== "infrastructure") return;
-      s.domains = domains;
-      if (!domains.some(d => d.name === s.name)) s.name = domains[0]?.name || "";
+      Object.assign(s, savedDomainRoots(bookmarks, s.name));
     }
     const q = new URLSearchParams({ name: s.name });
     if (run) q.set("id", run);
@@ -48,7 +47,12 @@ function renderInfrastructure() {
   head.append(h("select", { id: "infraRun", "aria-label": "Evidence source", onchange: e => loadInfrastructure(s.name, e.target.value) },
     h("option", { value: "" }, "Combined evidence"), s.data.runs.map(r => h("option", { value: r.id, selected: String(r.id) === s.run },
       FEATURE_NAMES[r.feature] + " · " + r.target + " · " + fmtTime(r.started) + " (#" + r.id + ")"))));
-  if (!s.data.runs.length) return root.replaceChildren(h("p", { class: "empty" }, "No saved DNS evidence for " + s.name + ". Run a lookup or Discovery report first."));
+  const missing = missingInfrastructure(s);
+  if (!s.data.runs.length) {
+    root.replaceChildren(h("p", { class: "empty" }, "No saved DNS evidence for " + s.name + ". Run a lookup or Discovery report first."));
+    if (missing) root.append(missing);
+    return;
+  }
   const search = h("input", { type: "text", id: "infraSearch", value: s.search, placeholder: "Search " + s.children.length + " subdomains",
     "aria-label": "Search subdomains", oninput: () => { s.search = search.value; update(); } });
   const show = h("button", { class: "secondary", onclick: () => {
@@ -60,16 +64,66 @@ function renderInfrastructure() {
     show.textContent = s.all || s.search ? "Main domain" : "Show all";
     drawInfrastructure();
   }
+  const source = s.run ? "One saved run" : s.data.baseline
+    ? "Discovery report from " + fmtTime(s.sources.get(s.data.baseline).started) + " and later checks"
+    : s.data.savedChildren ? "Latest checks · No Discovery report" : "Latest check only · No Discovery report";
   root.replaceChildren(h("div", { class: "formrow tight" },
     h("div", { class: "infraSwitch" }, ["Diagram","Paths"].map(v => h("button", { "aria-pressed": String(v === s.view),
       onclick: () => { s.view = v; renderInfrastructure(); } }, v))),
     s.children.length > 0 && [search, show]),
     h("div", { class: "infraLegend" }, h("span", {}, "→ Observed DNS records"), h("span", { class: "infraProvider" }, "◇ Inferred provider"),
-      h("span", { class: "infraGap" }, "○ Incomplete path"), h("span", {}, s.run ? "One saved run" : s.data.baseline
-        ? "Discovery report from " + fmtTime(s.sources.get(s.data.baseline).started) + " and later checks"
-        : "Latest check only · No Discovery report")),
+      h("span", { class: "infraGap" }, "○ Incomplete path"), h("span", {}, source),
+      s.data.savedChildren > 0 && h("span", {}, s.data.baseline ? "Includes saved subdomain checks that may predate the report" : "Includes the latest check for each saved subdomain")),
     h("div", { id: "infraMap" }), h("div", { id: "infraEvidence", "aria-live": "polite" }));
+  if (missing) root.append(missing);
   update();
+}
+
+function missingInfrastructure(s) {
+  if (s.run || !s.data.missing.length) return null;
+  const resolver = $("resolver").value === "CUSTOM" ? $("server").value.trim() || "Custom resolver" : $("resolver").selectedOptions[0]?.textContent;
+  return h("div", { class: "rcard", id: "infraMissing" },
+    h("h3", {}, "Saved subdomains without connections"),
+    h("p", { class: "hint" }, "Look up sends A, AAAA, CNAME, MX and NS queries to ", resolver,
+      " and saves the result in History. Change the resolver in Single lookup."),
+    s.lookupError && h("p", { role: "alert" }, s.lookupError),
+    s.data.missing.map(name => h("div", { class: "formrow tight" },
+      h("strong", {}, name),
+      h("button", { class: "secondary", type: "button", disabled: state.running,
+        "aria-label": "Look up " + name, onclick: () => lookupInfrastructure(name) },
+        s.busyName === name ? "Looking up…" : "Look up"),
+      s.checked === name && h("span", { role: "status" }, "No connection found. Check History for details."))));
+}
+
+async function lookupInfrastructure(name) {
+  if (state.running) return;
+  const s = infrastructure, request = s.request;
+  s.busyName = name;
+  s.checked = s.lookupError = "";
+  setRunning(true);
+  renderInfrastructure();
+  let saved = false;
+  try {
+    const choice = resolverChoice();
+    if (choice.server === "") throw new Error("Enter a custom address in Single lookup first.");
+    const body = JSON.stringify({ name, types: ["A", "AAAA", "CNAME", "MX", "NS"], ...choice });
+    const { run_id } = await apiJSON("/api/lookup", { method: "POST", body });
+    await streamRun(run_id, (event, data) => {
+      if (event === "error" || (event === "saved" && data.error)) throw new Error(data.error);
+      if (event === "saved" && data.history_id) saved = true;
+    });
+    if (!saved) throw new Error("The lookup ended without a saved result.");
+    state.hist.loaded = false;
+  } catch (e) {
+    if (request === s.request) s.lookupError = e.message;
+  } finally {
+    s.busyName = "";
+    setRunning(false);
+    if (state.tab === "infrastructure") {
+      if (saved && request === s.request) await loadInfrastructure(s.name, "", name);
+      else renderInfrastructure();
+    }
+  }
 }
 
 function infraLabel(e) { return e.type + (e.priority == null ? "" : " " + e.priority); }

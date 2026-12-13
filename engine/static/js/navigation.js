@@ -1,6 +1,6 @@
 // What each tab is for, in plain words, shown at the top of the tab.
 const ABOUT = {
-  domains: ["Saved domains", "Star favourites to keep them at the top. Use in Overview fills in the name. Press Run when you’re ready to look it up."],
+  domains: ["Saved domains", "Expand a root to see its saved subdomains. Saving a subdomain adds its root automatically. Use in Overview fills in the name. Press Run when you’re ready to look it up."],
   overview: ["Everything DNS says about a name, at a glance.", "DNS is the internet's address book: it turns a name such as example.com into the addresses of the servers behind it. Enter a name and press Run. The cards give the headline for each area, such as who hosts it and whether its email is set up properly, and every common record for the name is listed underneath."],
   lookup: ["Ask one question and see the full answer.", "Choose a record type and a resolver (the server that looks names up for you) and this shows everything that comes back, including how long the answer may be kept. Use it when you need the detail behind one record."],
   compare: ["See whether DNS servers agree.", "This asks several well-known public resolvers and the domain's own nameservers the same question and puts the answers side by side. If they differ, a change may still be spreading or one server may be out of date."],

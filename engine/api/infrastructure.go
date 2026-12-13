@@ -28,26 +28,45 @@ func (s *Server) handleInfrastructure(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Could not read saved history")
 		return
 	}
-	// Keep every run available in the picker, but never fill gaps from
-	// before the latest report for the selected domain. Runs are newest first.
-	observations := runs
+	// Runs are newest first. Keep the normal discovery window, then
+	// supplement it once per explicitly saved name outside that window.
 	var baseline int64
-	if selected == 0 && len(runs) > 0 {
-		observations = runs[:1]
+	var children []string
+	pending := map[string]bool{}
+	window := 1
+	if selected == 0 {
+		domains, err := s.store.Domains()
+		if err != nil {
+			writeError(w, 500, "Could not read saved domains")
+			return
+		}
+		for _, d := range domains {
+			if d.Name != name && store.DomainRoot(d.Name) == name {
+				children = append(children, d.Name)
+				pending[d.Name] = true
+			}
+		}
 		for i, run := range runs {
 			if run.Feature == "report" && run.Target == name {
-				observations = runs[:i+1]
+				window = i + 1
 				baseline = run.ID
 				break
 			}
 		}
+		// A child check can be the newest run. Keep the root's own latest
+		// check too when no Discovery report is available.
+		if baseline == 0 && len(children) > 0 {
+			pending[name] = true
+		}
 	}
 	graph := checks.NewInfrastructure(name)
 	found := false
-	for _, item := range observations {
-		if selected != 0 && selected != item.ID {
+	for i, item := range runs {
+		extra := selected == 0 && i >= window
+		if selected != 0 && selected != item.ID || extra && !pending[item.Target] {
 			continue
 		}
+		delete(pending, item.Target)
 		if r.Context().Err() != nil {
 			return
 		}
@@ -56,7 +75,11 @@ func (s *Server) handleInfrastructure(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "Could not read saved evidence. Reload the map.")
 			return
 		}
-		graph.Add(item.ID, result)
+		if extra && item.Target != name {
+			graph.AddSavedHost(item.ID, item.Target, result)
+		} else {
+			graph.Add(item.ID, result)
+		}
 		found = true
 		if selected != 0 {
 			break
@@ -67,5 +90,11 @@ func (s *Server) handleInfrastructure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	roots, links := graph.Graph()
-	writeJSON(w, 200, map[string]any{"name": name, "runs": runs, "baseline": baseline, "roots": roots, "links": links})
+	missing := []string{}
+	for _, child := range children {
+		if _, ok := roots[child]; !ok {
+			missing = append(missing, child)
+		}
+	}
+	writeJSON(w, 200, map[string]any{"savedChildren": len(children), "missing": missing, "name": name, "runs": runs, "baseline": baseline, "roots": roots, "links": links})
 }

@@ -167,6 +167,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("cannot use dnsview's database at %s: %v", path, err)
 	}
+	if err := s.backfillDomainRoots(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("cannot group saved domains: %w", err)
+	}
 	return s, nil
 }
 

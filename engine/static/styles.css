@@ -328,3 +328,7 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
 #exportSheet label { display: block; margin: 6px 0; }
 #exportSheet [role=alert] { color: var(--bad); }
 #exportSheet .formrow { justify-content: flex-end; }
+
+.domainFamily { margin: 0 0 12px 20px; border-left: 2px solid var(--line); padding-left: 14px; }
+.domainFamily > summary { padding: 9px 0; font-weight: 600; overflow-wrap: anywhere; }
+.domainFamily .domainRow { padding: 9px 0; }

@@ -9,6 +9,8 @@ import (
 	"unicode"
 
 	"dnsview/engine"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // Domain is a local bookmark. Its lifetime is independent of watches and runs.
@@ -68,6 +70,25 @@ func DomainName(input string) (string, error) {
 	return name, nil
 }
 
+// DomainRoot uses the embedded public suffix list (including private suffixes)
+// on a canonical bookmark key. Single labels and suffixes stand alone.
+func DomainRoot(name string) string {
+	root, err := publicsuffix.EffectiveTLDPlusOne(name)
+	if err != nil {
+		return name
+	}
+	return root
+}
+
+func addRoot(tx *sql.Tx, name string) error {
+	root := DomainRoot(name)
+	if root == name {
+		return nil
+	}
+	_, err := tx.Exec("INSERT INTO domains (name) VALUES (?) ON CONFLICT(name) DO NOTHING", root)
+	return err
+}
+
 func (s *Store) ChangeDomain(c DomainChange) error {
 	name, err := DomainName(c.Name)
 	if err != nil {
@@ -101,12 +122,31 @@ func (s *Store) ChangeDomain(c DomainChange) error {
 	var result sql.Result
 	switch c.Action {
 	case "add":
-		result, err = s.db.Exec(`INSERT INTO domains (name, favourite, group_name, tags, notes)
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.Exec(`INSERT INTO domains (name, favourite, group_name, tags, notes)
    VALUES (?, COALESCE(?,0), COALESCE(?,''), COALESCE(?,'[]'), COALESCE(?,''))
    ON CONFLICT(name) DO NOTHING`, name, c.Favourite, group, tags, c.Notes)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrDuplicateDomain
+		}
+		if err := addRoot(tx, name); err != nil {
+			return err
+		}
+		return tx.Commit()
 	case "edit":
 		result, err = s.db.Exec(`UPDATE domains SET favourite=COALESCE(?,favourite), group_name=COALESCE(?,group_name),
    tags=COALESCE(?,tags), notes=COALESCE(?,notes) WHERE name=?`, c.Favourite, group, tags, c.Notes, name)
+	case "remove_family":
+		return s.removeDomainFamily(name)
 	case "remove":
 		result, err = s.db.Exec("DELETE FROM domains WHERE name=?", name)
 	default:
@@ -120,10 +160,88 @@ func (s *Store) ChangeDomain(c DomainChange) error {
 		return err
 	}
 	if n == 0 {
-		if c.Action == "add" {
-			return ErrDuplicateDomain
-		}
 		return ErrNotFound
 	}
 	return nil
+}
+
+// savedNames reads and closes the cursor before the transaction writes.
+func savedNames(tx *sql.Tx) ([]string, error) {
+	rows, err := tx.Query("SELECT name FROM domains")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
+// Backfill only once. Reopening the app must respect a later decision to
+// remove a root while retaining its children.
+func (s *Store) backfillDomainRoots() error {
+	var done bool
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM meta WHERE key='domain_roots')").Scan(&done); err != nil || done {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec("INSERT INTO meta(key,value) VALUES('domain_roots','1') ON CONFLICT(key) DO NOTHING")
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	names, err := savedNames(tx)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := addRoot(tx, name); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) removeDomainFamily(root string) error {
+	if DomainRoot(root) != root {
+		return fmt.Errorf("%w: choose a root domain", ErrInvalidDomain)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec("DELETE FROM domains WHERE name=?", root)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	names, err := savedNames(tx)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if DomainRoot(name) == root {
+			if _, err := tx.Exec("DELETE FROM domains WHERE name=?", name); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
