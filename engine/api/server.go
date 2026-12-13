@@ -355,7 +355,7 @@ func (s *Server) handlePropagation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Action != "" {
-		s.regionalAction(w, body.Action)
+		s.regionalAction(w, body.Action, body.Started)
 		return
 	}
 	if body.Regional {

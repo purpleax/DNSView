@@ -718,7 +718,8 @@ type globalping struct {
 	limited bool
 	// answer is what every probe's resolver returns: "A 192.0.2.10 120",
 	// "NXDOMAIN" or "FAIL".
-	answers map[string]string // continent -> answer
+	answers    map[string]string // continent -> answer
+	fullSample bool              // return every requested probe instead of one per region
 }
 
 func (g *globalping) client(t *testing.T, log *engine.RequestLog) *external.Client {
@@ -727,6 +728,15 @@ func (g *globalping) client(t *testing.T, log *engine.RequestLog) *external.Clie
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.tokens = append(g.tokens, r.Header.Get("Authorization"))
+		continents := []string{"OC", "AS", "EU", "NA", "SA", "AF"}
+		if g.fullSample {
+			continents = nil
+			for _, loc := range checks.RegionalProbes {
+				for range loc.Limit {
+					continents = append(continents, loc.Continent)
+				}
+			}
+		}
 		if r.Method == "POST" {
 			g.posts++
 			if g.limited {
@@ -738,11 +748,11 @@ func (g *globalping) client(t *testing.T, log *engine.RequestLog) *external.Clie
 			w.Header().Set("X-RateLimit-Limit", "250")
 			w.Header().Set("X-RateLimit-Remaining", "230")
 			w.WriteHeader(http.StatusAccepted)
-			fmt.Fprint(w, `{"id":"m1","probesCount":6}`)
+			fmt.Fprintf(w, `{"id":"m1","probesCount":%d}`, len(continents))
 			return
 		}
 		var results []string
-		for _, c := range []string{"OC", "AS", "EU", "NA", "SA", "AF"} {
+		for _, c := range continents {
 			a := g.answers[c]
 			result := `{"status":"finished","statusCodeName":"NXDOMAIN","resolver":"private","answers":[]}`
 			switch f := strings.Fields(a); {
@@ -787,7 +797,7 @@ func TestRegionalRound(t *testing.T) {
 		t.Errorf("feature %q", res.Feature)
 	}
 	// 3 probes new; 2 probes and 3 resolvers old; 1 probe failed.
-	if round.New != 3 || round.Old != 5 || round.Errors != 1 || round.Overall != 37 || round.Done {
+	if round.New != 3 || round.Old != 5 || round.Errors != 1 || round.Overall != 37 || round.ProbeAnswered != 5 || round.Done {
 		t.Errorf("round: %+v", round)
 	}
 	if round.Regions["Oceania"] != 100 || round.Regions["Europe"] != 0 || round.Regions[checks.RegionResolvers] != 0 {
@@ -797,7 +807,7 @@ func TestRegionalRound(t *testing.T) {
 		t.Errorf("a region with no answers has a percentage: %v", round.Regions)
 	}
 	head := res.Findings[0]
-	if head.Severity != checks.SevInfo || !strings.Contains(head.Title, "3 of 8 vantage points return the new value (37%)") || !strings.Contains(head.Explanation, "1 vantage point gave an error") {
+	if head.Severity != checks.SevInfo || !strings.Contains(head.Title, "3 of 8 vantage points return the new value (37%)") || !strings.Contains(head.Explanation, "3 matched, 1 failed, 14 did not report") {
 		t.Errorf("headline: %s / %s", head.Title, head.Explanation)
 	}
 	var points []checks.RegionalPoint
@@ -879,7 +889,7 @@ func TestRegionalDoneAndNotPublished(t *testing.T) {
 	if !round.Done || round.Overall != 100 || round.WorstCase != nil || round.Errors != 1 {
 		t.Errorf("round: %+v", round)
 	}
-	if res.Findings[0].Severity != checks.SevOK || !strings.Contains(res.Findings[0].Title, "All 8 vantage points return the new value") {
+	if res.Findings[0].Severity != checks.SevOK || !strings.Contains(res.Findings[0].Title, "All usable replies match the new value (8 of 23 requested)") {
 		t.Errorf("headline: %+v", res.Findings[0])
 	}
 	for _, tok := range g.tokens {
@@ -1001,7 +1011,7 @@ func TestRegionalAllowanceUsedUp(t *testing.T) {
 	if d := time.Until(*round.Paused); d < 9*time.Minute || d > 11*time.Minute {
 		t.Errorf("paused for %v, want about 10 minutes", d)
 	}
-	if !strings.Contains(res.Findings[0].Title, "the probes are missing") {
+	if !strings.Contains(res.Findings[0].Title, "no regional probe answered") {
 		t.Errorf("headline: %s", res.Findings[0].Title)
 	}
 	// The resolvers asked directly still count.
@@ -1051,5 +1061,53 @@ func TestRegionalValidation(t *testing.T) {
 	// 20 probes every 5 minutes is 240 tests an hour, inside the 250 allowed.
 	if perHour := total * int(time.Hour/checks.RegionalInterval); total != 20 || perHour > 250 {
 		t.Errorf("%d probes a round, %d tests an hour", total, perHour)
+	}
+}
+
+func TestRegionalRequiresProbeAnswer(t *testing.T) {
+	defer external.FastPollForTest()()
+	e, _, public := regionalEngine(t)
+	g := &globalping{answers: map[string]string{}}
+	ext := g.client(t, e.Log())
+	for _, tc := range []struct {
+		name        string
+		responding  int
+		publicFails bool
+		done        bool
+	}{
+		{"only public resolvers", 0, false, false},
+		{"no replies", 0, true, false},
+		{"one usable probe", 1, false, true},
+		{"all returned probes agree", 6, false, true},
+		{"full coverage", 20, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g.mu.Lock()
+			g.fullSample = tc.responding == 20
+			for i, c := range []string{"OC", "AS", "EU", "NA", "SA", "AF"} {
+				g.answers[c] = "FAIL"
+				if i < tc.responding {
+					g.answers[c] = "A 192.0.2.10 300"
+				}
+			}
+			g.mu.Unlock()
+			public.SetRcode(0)
+			want := tc.responding + 3
+			if tc.publicFails {
+				public.SetRcode(2)
+				want -= 3
+			}
+			res, r, err := checks.Regional(context.Background(), e, ext, checks.RegionalRequest{Name: "example.test", Expected: "192.0.2.10"}, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireSourced(t, res)
+			if r.ProbeAnswered != tc.responding || r.ProbeRequested != 20 || r.Requested != 23 {
+				t.Errorf("coverage: %+v", r)
+			}
+			if r.Done != tc.done || r.New != want || r.Errors != max(9-want, 0) || r.Old != 0 {
+				t.Errorf("done=%t, matches=%d, errors=%d, headline=%s", r.Done, r.New, r.Errors, res.Findings[0].Title)
+			}
+		})
 	}
 }

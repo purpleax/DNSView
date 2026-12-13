@@ -59,6 +59,18 @@ struct WatchView: Decodable, Sendable {
 }
 
 struct RegionalJob: Decodable, Sendable, Equatable {
+    struct Round: Decodable, Sendable, Equatable {
+        let probeAnswered: Int
+        let probeRequested: Int
+
+        enum CodingKeys: String, CodingKey {
+            case probeAnswered = "probe_answered"
+            case probeRequested = "probe_requested"
+        }
+    }
+
+    let started: String
+    let rounds: [Round]
     let name: String
     let type: String?
     let expected: String

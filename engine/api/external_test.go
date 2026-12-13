@@ -79,6 +79,10 @@ func (o *outside) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprint(w, `{"id":"m1","probesCount":2}`)
 	case path == "/gp/v1/measurements/m1":
+		if o.gpAnswer == "FAIL" {
+			fmt.Fprint(w, `{"id":"m1","status":"finished","results":[{"probe":{"continent":"EU"},"result":{"status":"failed"}},{"probe":{"continent":"OC"},"result":{"status":"offline"}}]}`)
+			return
+		}
 		probe := func(c, city string, lat, lon float64) string {
 			return fmt.Sprintf(`{"probe":{"continent":%q,"country":"XX","city":%q,"network":"Net","latitude":%g,"longitude":%g},
 			 "result":{"status":"finished","statusCodeName":"NOERROR","resolver":"private","answers":[{"name":"example.test.","type":"A","ttl":120,"class":"IN","value":%q}]}}`, c, city, lat, lon, o.gpAnswer)
@@ -354,6 +358,7 @@ type regionalState struct {
 		Message   string `json:"message"`
 		Notified  bool   `json:"notified"`
 		Completed string `json:"completed_at"`
+		Started   string `json:"started"`
 		NextAt    string `json:"next_at"`
 		Rounds    []struct {
 			Overall   int   `json:"overall"`
@@ -448,8 +453,12 @@ func TestRegionalRechecksUntilDone(t *testing.T) {
 	if len(list.Items) != rounds {
 		t.Errorf("%d regional runs in history, want %d", len(list.Items), rounds)
 	}
+	// An acknowledgement from a previous run must not silence this one.
+	if code, _ := w.post(t, "/api/propagation", `{"action":"notified","started":"2020-01-01T00:00:00Z"}`, &st); code != 200 || st.Job.Notified {
+		t.Fatal("stale acknowledgement")
+	}
 	// The Mac app records that it has notified.
-	if code, _ := w.post(t, "/api/propagation", `{"action":"notified"}`, &st); code != 200 || !st.Job.Notified {
+	if code, _ := w.post(t, "/api/propagation", fmt.Sprintf(`{"action":"notified","started":%q}`, st.Job.Started), &st); code != 200 || !st.Job.Notified {
 		t.Errorf("notified: %d %+v", code, st.Job)
 	}
 	// Stopping a finished run clears it, and another can start.
@@ -531,5 +540,26 @@ func TestWorldMap(t *testing.T) {
 	}
 	if len(body) > 200<<10 {
 		t.Errorf("the map is %d bytes", len(body))
+	}
+}
+
+func TestRegionalWaitsForProbeCoverage(t *testing.T) {
+	defer external.FastPollForTest()()
+	w := startWorld(t)
+	w.app.SetRegionalPacing(50*time.Millisecond, time.Hour)
+	w.out.set(func() { w.out.gpAnswer = "FAIL" })
+	w.start(t, "/api/propagation", `{"name":"example.test","regional":true,"expected":"192.0.2.10"}`)
+	st := w.waitFor(t, "first round", func(s regionalState) bool { return s.Job != nil && len(s.Job.Rounds) > 0 })
+	first := st.Job.Rounds[0]
+	if first.Overall != 100 || first.Done || !st.Job.Active || st.Job.Completed != "" || st.Job.Notified {
+		t.Fatalf("resolver agreement alone: status %s, first round %+v", st.Job.Status, first)
+	}
+	if code, _ := w.post(t, "/api/propagation", `{"action":"notified"}`, &st); code != 200 || st.Job.Notified {
+		t.Error("incomplete job acknowledged as notified")
+	}
+	w.out.set(func() { w.out.gpAnswer = "192.0.2.10" })
+	st = w.waitFor(t, "a real probe reply", func(s regionalState) bool { return s.Job.Status == "done" })
+	if len(st.Job.Rounds) < 2 || st.Job.Completed == "" {
+		t.Error("missing recovery round")
 	}
 }

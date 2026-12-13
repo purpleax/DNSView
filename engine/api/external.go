@@ -231,7 +231,7 @@ const (
 	regionalRunning = "running" // a round is in progress
 	regionalWaiting = "waiting" // between rounds
 	regionalPaused  = "paused"  // Globalping's allowance is used up
-	regionalDone    = "done"    // every vantage point returned the new value
+	regionalDone    = "done"    // all replies agree, including a regional probe
 	regionalStopped = "stopped"
 	regionalExpired = "expired" // 24 hours passed
 )
@@ -244,7 +244,7 @@ type regionalRound struct {
 }
 
 // regionalJob is the one regional propagation run: a round now, then a
-// re-check on a timer until every vantage point returns the expected value,
+// re-check on a timer until all usable replies agree, including a probe,
 // the run is stopped, or 24 hours pass. It lives in memory, so it ends when
 // the engine does; its rounds are in history.
 type regionalJob struct {
@@ -320,6 +320,8 @@ type propagationBody struct {
 	MovedTo string `json:"moved_to"`
 	// Action is "stop" or "notified", for the regional run.
 	Action string `json:"action"`
+	// Started identifies the run when acknowledging a notification.
+	Started *time.Time `json:"started"`
 }
 
 func (s *Server) regionalView() map[string]any {
@@ -343,7 +345,7 @@ func (s *Server) handlePropagationGet(w http.ResponseWriter, r *http.Request) {
 
 // regionalAction stops the regional run or records that the Mac app has
 // notified about its completion.
-func (s *Server) regionalAction(w http.ResponseWriter, action string) {
+func (s *Server) regionalAction(w http.ResponseWriter, action string, started *time.Time) {
 	s.regMu.Lock()
 	job := s.regional
 	switch action {
@@ -364,7 +366,9 @@ func (s *Server) regionalAction(w http.ResponseWriter, action string) {
 	case "notified":
 		if job != nil {
 			job.mu.Lock()
-			job.notified = true
+			if job.status == regionalDone && (started == nil || started.Equal(job.started)) {
+				job.notified = true
+			}
 			job.mu.Unlock()
 		}
 	default:
@@ -478,7 +482,7 @@ func (s *Server) runRegional(ctx context.Context, job *regionalJob, first *run) 
 			job.message = "Every vantage point that answered returns the expected value."
 		case time.Since(job.started) >= s.regionalMaxAge:
 			job.status = regionalExpired
-			job.message = "Stopped after 24 hours. Some vantage points still return an older answer; start again to keep checking."
+			job.message = "Stopped after 24 hours. Regional propagation remains unconfirmed. Start again to keep checking."
 		case round.Paused != nil:
 			job.status = regionalPaused
 			job.message = "Globalping's allowance is used up: " + round.PausedWhy

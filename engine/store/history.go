@@ -30,6 +30,8 @@ type HistoryQuery struct {
 	// answers, ignoring case.
 	Text    string
 	Feature string
+	// SnapshotTypeCount filters the picker to snapshots with a usable read.
+	SnapshotTypeCount int
 	// Before, when set, returns only runs older than this ID, for paging.
 	Before int64
 	// Limit is the most runs to return; zero means 100.
@@ -125,6 +127,13 @@ func (s *Store) History(q HistoryQuery) ([]HistoryItem, error) {
 	if q.Feature != "" {
 		where = append(where, "feature = ?")
 		args = append(args, q.Feature)
+	}
+	if q.SnapshotTypeCount > 0 {
+		// Use the latest read, not comparison severity. Older versions could
+		// report success even when every question failed. Filter before LIMIT.
+		where = append(where, `json_type(CAST(result AS TEXT), '$.findings[0].evidence.records') = 'array'
+   AND COALESCE(json_array_length(CAST(result AS TEXT), '$.findings[0].evidence.unread'), 0) < ?`)
+		args = append(args, q.SnapshotTypeCount)
 	}
 	if q.Before > 0 {
 		where = append(where, "id < ?")

@@ -17,7 +17,7 @@ It is a native Mac app with a window and a menu bar icon, and the same program i
 - Checks whether a hostname is ready to move to a new CDN or host: TTL, alias rules, CAA and certificate challenge
 - Takes a snapshot of a hostname's records before a change and shows exactly what differs afterwards
 - Reads a website's response headers and certificate to confirm its CDN, spot a second layer or firewall, and check expiry
-- Tests a new CDN or host against the current one before any DNS change, and watches a cutover spread around the world
+- Tests a new CDN or host against the current one before any DNS change, and watches a cutover across regions. The regional check shows how many probes answered and requires at least one regional reply and agreement among all usable answers to finish
 - Benchmarks resolvers on request
 - Shows registration data (RDAP, with WHOIS as fallback) and subdomains seen in certificate transparency logs
 - Compares zones held at Porkbun against live answers, read-only
@@ -56,7 +56,7 @@ make app-test   # Swift tests
 
 `make sign` produces the signed, notarised disk image. It needs your own Developer ID certificate and a `notarytool` keychain profile; see [scripts/sign-and-notarise.sh](scripts/sign-and-notarise.sh).
 
-The engine is Go, in `engine/`. The Mac shell is Swift, in `app/`. [spec.md](spec.md) is the specification the project was built from. [ROADMAP.md](ROADMAP.md) lists ideas for future versions.
+The engine is Go, in `engine/`. The Mac shell is Swift, in `app/`. [spec.md](spec.md) is the specification the project was built from. The [development roadmap](ROADMAP.md) tracks planned releases, task dependencies and acceptance criteria.
 
 ## Licence
 

@@ -238,17 +238,31 @@ func (s *Store) RecordCheck(id int64, st State, at time.Time) (*Change, error) {
 // Changes returns the change log, newest first. watchID zero means every
 // name; limit zero means 200.
 func (s *Store) Changes(watchID int64, limit int) ([]Change, error) {
+	return s.changes(watchID, limit, false)
+}
+
+// PendingChanges returns the oldest unacknowledged notifications first,
+// even when they are outside the most recent page of the change log.
+func (s *Store) PendingChanges(limit int) ([]Change, error) {
+	return s.changes(0, limit, true)
+}
+
+func (s *Store) changes(watchID int64, limit int, pending bool) ([]Change, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
 	query := `SELECT id, watch_id, at, name, type, source, before_status, before_values, after_status, after_values, seen, notified FROM changes`
 	args := []any{}
-	if watchID > 0 {
+	order := " ORDER BY id DESC LIMIT ?"
+	if pending {
+		query += " WHERE notified = 0"
+		order = " ORDER BY id ASC LIMIT ?"
+	} else if watchID > 0 {
 		query += " WHERE watch_id = ?"
 		args = append(args, watchID)
 	}
 	args = append(args, limit)
-	rows, err := s.db.Query(query+" ORDER BY id DESC LIMIT ?", args...)
+	rows, err := s.db.Query(query+order, args...)
 	if err != nil {
 		return nil, err
 	}

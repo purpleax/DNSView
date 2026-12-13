@@ -393,3 +393,76 @@ func TestBenchUsesSavedSize(t *testing.T) {
 		t.Errorf("cached test sent %v questions, want 5 names for 1 round", cached["sent"])
 	}
 }
+
+func TestSnapshotBaselines(t *testing.T) {
+	h := start(t)
+	save := func(unread []string, severity string) int64 {
+		id, err := h.db.AddHistory(&engine.Result{Feature: "snapshot", Target: "example.test", Started: time.Now(), Findings: []engine.Finding{{Severity: severity, Evidence: map[string]any{"records": []string{}, "unread": unread}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	empty := save(nil, "info")
+	// A comparison can fail for lack of overlap while its latest read is usable.
+	partial := save([]string{"A"}, "error")
+	// Old comparisons could report success despite an entirely failed read.
+	failed := save([]string{"A", "AAAA", "CNAME", "MX", "TXT", "NS", "CAA", "HTTPS", "SOA"}, "ok")
+	var list historyList
+	if h.get(t, "/api/history?feature=snapshot&baselines=1&limit=2", &list) != 200 || len(list.Items) != 2 || list.Items[0].ID != partial || list.Items[1].ID != empty {
+		t.Errorf("picker: %+v", list)
+	}
+	if h.get(t, "/api/history?feature=snapshot", &list) != 200 || len(list.Items) != 3 {
+		t.Error("lost history")
+	}
+	if code, _ := h.post(t, "/api/snapshot", fmt.Sprintf(`{"before":%d}`, failed), nil); code != 400 {
+		t.Errorf("invalid baseline returned %d", code)
+	}
+
+	// Failure is still recorded for diagnosis, with the same headline on reopen.
+	h.dns.SetRcode(2)
+	run := h.result(t, "/api/snapshot", fmt.Sprintf(`{"before":%d}`, empty))
+	head := run.Findings[0]
+	if head.Severity != "error" || !strings.Contains(head.Title, "Unable to compare") {
+		t.Fatalf("live: %s", head.Title)
+	}
+	if h.get(t, "/api/history?feature=snapshot", &list) != 200 || len(list.Items) != 4 || list.Items[0].Summary != head.Title || list.Items[0].Severity != "error" {
+		t.Fatalf("saved: %+v", list)
+	}
+	reopened, err := h.db.HistoryResult(list.Items[0].ID)
+	if err != nil || reopened.Findings[0].Title != head.Title || reopened.Findings[0].Severity != head.Severity {
+		t.Fatalf("reopened: %v, %v", reopened, err)
+	}
+}
+
+// Failed submissions must remain reachable even after a full page of new changes.
+func TestPendingNotificationsAcrossPages(t *testing.T) {
+	h := start(t)
+	entry, err := h.db.AddWatch("example.test", "A", "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for i := 0; i <= 201; i++ {
+		ch, err := h.db.RecordCheck(entry.ID, store.State{Status: "NOERROR", Values: []string{fmt.Sprint(i)}}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ch != nil {
+			ids = append(ids, ch.ID)
+		}
+	}
+	var v watchView
+	if h.get(t, "/api/watch?pending=1", &v) != 200 || len(v.Changes) != 200 || v.Changes[0].ID != ids[0] {
+		t.Fatal("oldest pending change was lost")
+	}
+	if err := h.db.MarkChanges("notified", ids[1:200]); err != nil {
+		t.Fatal(err)
+	}
+	if h.get(t, "/api/watch?pending=1", &v) != 200 || len(v.Changes) != 2 || v.Changes[0].ID != ids[0] || v.Changes[1].ID != ids[200] {
+		t.Fatal("pending changes must contain just the failed and new submissions")
+	}
+	if h.get(t, "/api/watch", &v) != 200 || len(v.Changes) != 200 || v.Changes[0].ID != ids[200] {
+		t.Fatal("ordinary history should remain newest first")
+	}
+}

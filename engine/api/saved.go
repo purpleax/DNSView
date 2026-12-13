@@ -62,6 +62,9 @@ func (s *Server) handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hq := store.HistoryQuery{Text: q.Get("q"), Feature: q.Get("feature")}
+	if hq.Feature == "snapshot" && q.Get("baselines") == "1" {
+		hq.SnapshotTypeCount = checks.SnapshotTypeCount
+	}
 	if len(hq.Text) > 253 {
 		writeError(w, http.StatusBadRequest, "the search text is too long")
 		return
@@ -173,13 +176,18 @@ func (s *Server) handleHistoryPost(w http.ResponseWriter, r *http.Request) {
 
 // watchView is what GET /api/watch returns: the list, the change log and
 // the counts the Watch tab badge and the Mac app's notifications go by.
-func (s *Server) watchView(w http.ResponseWriter, extra map[string]any) {
+func (s *Server) watchView(w http.ResponseWriter, extra map[string]any, pending bool) {
 	entries, err := s.store.Watches()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "cannot read the watch list: "+err.Error())
 		return
 	}
-	changes, err := s.store.Changes(0, 200)
+	var changes []store.Change
+	if pending {
+		changes, err = s.store.PendingChanges(200)
+	} else {
+		changes, err = s.store.Changes(0, 200)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "cannot read the change log: "+err.Error())
 		return
@@ -196,7 +204,9 @@ func (s *Server) watchView(w http.ResponseWriter, extra map[string]any) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleWatchGet(w http.ResponseWriter, r *http.Request) { s.watchView(w, nil) }
+func (s *Server) handleWatchGet(w http.ResponseWriter, r *http.Request) {
+	s.watchView(w, nil, r.URL.Query().Get("pending") == "1")
+}
 
 // handleWatchPost changes the watch list or the change log. Every action
 // answers with the list as it then stands.
@@ -261,5 +271,5 @@ func (s *Server) handleWatchPost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, `action must be one of "add", "remove", "pause", "resume", "check", "seen", "notified" or "clear_changes"`)
 		return
 	}
-	s.watchView(w, extra)
+	s.watchView(w, extra, false)
 }
