@@ -14,7 +14,7 @@ function renderReport() {
     tick("web", WEBSITE_DISCLOSURE),
     h("p", { class: "hint" }, "Every box is ticked to begin with. Untick one to leave that part out and send nothing there. A complete report can take a minute."));
   choices.open = !Object.values(parts).every(Boolean);
-  root.append(choices);
+  root.append(choices, reportComparison());
   const res = state.report;
   if (!res) {
     root.append(h("p", { class: "empty" }, "Enter a domain, such as example.com, and press Run for a complete report on it."));

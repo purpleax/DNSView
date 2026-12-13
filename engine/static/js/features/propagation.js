@@ -19,6 +19,7 @@ function renderNameservers(root) {
     root.append(h("p", { class: "note" }, "Press Run to ask every nameserver of the zone directly and compare their answers and serial numbers."));
     return;
   }
+  if (res.feature && !res.pending) root.append(reportExportButton(() => checkDocument(res)));
   root.append(summaryLine(res));
   if (res.pending) return;
   const over = (res.findings.find(f => f.evidence && f.evidence.servers) || {}).evidence;

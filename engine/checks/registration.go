@@ -88,7 +88,7 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 
 	reg, why, err := fetchRegistration(rec.Attach(ctx), ext, domain)
 	if errors.Is(err, external.ErrNotRegistered) {
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "registration.absent",
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s is not registered", domain),
 			Explanation: "The registry answered that it has no such domain. It may never have been registered, or it has expired and been released.",
@@ -98,7 +98,7 @@ func Registration(ctx context.Context, e *engine.Engine, ext *external.Client, r
 		return finish()
 	}
 	if err != nil {
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "registration.failed",
 			Severity:    SevError,
 			Title:       fmt.Sprintf("Could not get registration data for %s", domain),
 			Explanation: capital(err.Error()) + ".",

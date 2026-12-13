@@ -166,7 +166,11 @@ func Email(ctx context.Context, e *engine.Engine, req EmailRequest, emit func(en
 	if moved != nil {
 		res.Findings = append(res.Findings, *moved)
 	}
-	for _, p := range parts {
+	codes := [...]string{"email.mx", "email.spf", "email.dkim", "email.dmarc", "email.mta-sts", "email.bimi"}
+	for i, p := range parts {
+		if len(p) > 0 {
+			p[0].Code = codes[i]
+		}
 		res.Findings = append(res.Findings, p...)
 	}
 	res.Queries = c.qs
@@ -475,7 +479,7 @@ func (m *emailRun) walkSPF(record, domain string, path []string, trail spfTrail)
 		} else if sev == SevInfo {
 			plain = "The list of services allowed to send email for " + bare(domain) + " contains an entry worth a second look, though nothing is broken."
 		}
-		problems = append(problems, engine.Finding{Severity: sev, Title: title, Explanation: why, Plain: plain,
+		problems = append(problems, engine.Finding{Code: "email.spf.term", Severity: sev, Title: title, Explanation: why, Plain: plain,
 			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1], EvSources: append([]engine.Source{}, trail.chain...)}})
 	}
 	seenAll := false
@@ -581,7 +585,7 @@ func (m *emailRun) walkSPF(record, domain string, path []string, trail spfTrail)
 	} else if !seenAll {
 		policy = "It has no \"all\" at the end, so receivers take no position on servers not listed."
 		if top {
-			problems = append(problems, engine.Finding{
+			problems = append(problems, engine.Finding{Code: "email.spf.all",
 				Severity:    SevWarn,
 				Title:       "SPF does not end in \"all\"",
 				Plain:       "The list of services allowed to send email for " + bare(domain) + " does not say what to do with mail from anyone else, so forged mail is not flagged. Whoever manages the domain should add that final instruction.",
@@ -608,7 +612,7 @@ func (m *emailRun) follow(n *SPFNode, path []string, problems *[]engine.Finding,
 	var looked []engine.Source
 	fail := func(title, why string) {
 		n.Problem = why
-		*problems = append(*problems, engine.Finding{Severity: SevError, Title: title, Explanation: why,
+		*problems = append(*problems, engine.Finding{Code: "email.spf.term", Severity: SevError, Title: title, Explanation: why,
 			Plain: "The list of services allowed to send email points at another list that is missing or broken, so genuine mail can fail checks. Whoever manages the domain should remove or correct that entry.",
 			Evidence: map[string]any{"term": n.Term, "in_record_of": path[len(path)-1], "path": append(append([]string{}, path...), n.Domain),
 				EvSources: append(append([]engine.Source{}, trail.chain...), looked...)}})
@@ -733,26 +737,26 @@ func (m *emailRun) dkim(domain string, selectors []string, typed bool) []engine.
 			switch {
 			case t["p"] == "":
 				row["key"] = "revoked"
-				out = append(out, engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("The DKIM key for selector %s is revoked", s),
+				out = append(out, engine.Finding{Code: "email.dkim.selector", Severity: SevWarn, Title: fmt.Sprintf("The DKIM key for selector %s is revoked", s),
 					Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) has been withdrawn. That is the normal way to retire a key and only matters if mail is still signed with it.", s),
 					Explanation: "The record exists with an empty key (p=), which tells receivers that signatures made with this selector are no longer valid. That is the right way to retire a key; it is a problem only if mail is still being signed with it.",
 					Evidence:    map[string]any{"selector": s, "record": r.records[0], EvSources: one}})
 			case err != nil:
 				row["key"] = "unreadable"
-				out = append(out, engine.Finding{Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s cannot be read", s),
+				out = append(out, engine.Finding{Code: "email.dkim.selector", Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s cannot be read", s),
 					Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) is damaged, so mail signed with it fails checks. It needs publishing again, copied exactly from the mail service.", s),
 					Explanation: "The p= value is not a valid public key, so receivers cannot check signatures made with this selector and DKIM fails. It is usually a copy-and-paste error: a missing piece, or quote marks inside the value.",
 					Evidence:    map[string]any{"selector": s, "record": r.records[0], "error": err.Error(), EvSources: one}})
 			default:
 				row["key"] = fmt.Sprintf("%s %d bits", kind, bits)
 				if kind == "RSA" && bits < 1024 {
-					out = append(out, engine.Finding{Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s is too short (%d bits)", s, bits),
+					out = append(out, engine.Finding{Code: "email.dkim.selector", Severity: SevError, Title: fmt.Sprintf("The DKIM key for selector %s is too short (%d bits)", s, bits),
 						Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) is too weak to be trusted, so large mail providers ignore it. Replace it with a stronger key from the mail service.", s),
 						Explanation: "RSA keys under 1024 bits can be broken and large receivers ignore signatures made with them. Publish a 2048-bit key.",
 						Evidence: map[string]any{"selector": s, "bits": bits, EvSources: append(append([]engine.Source{}, one...),
 							srcNote("Key size", "Size of the public key in p=", "Decoded by dnsview from the record above (no lookup)", fmt.Sprintf("%s, %d bits", kind, bits)))}})
 				} else if kind == "RSA" && bits < 2048 {
-					out = append(out, engine.Finding{Severity: SevInfo, Title: fmt.Sprintf("The DKIM key for selector %s is %d bits", s, bits),
+					out = append(out, engine.Finding{Code: "email.dkim.selector", Severity: SevInfo, Title: fmt.Sprintf("The DKIM key for selector %s is %d bits", s, bits),
 						Plain:       fmt.Sprintf("One of the keys used to sign the domain's email (named %s) works but is smaller than now recommended. Consider a stronger key when convenient.", s),
 						Explanation: "It still works, but 2048 bits is now the recommended size for RSA keys.",
 						Evidence: map[string]any{"selector": s, "bits": bits, EvSources: append(append([]engine.Source{}, one...),
@@ -905,7 +909,7 @@ func dmarcFindings(record, domain, at string, inherited bool, asked []engine.Sou
 	head.Evidence = ev
 	out = append(out, head)
 	if t["rua"] == "" {
-		out = append(out, engine.Finding{Severity: SevInfo, Title: "DMARC has no address for reports",
+		out = append(out, engine.Finding{Code: "email.dmarc.reporting", Severity: SevInfo, Title: "DMARC has no address for reports",
 			Plain:       "Nobody receives the reports that show who is sending email as " + domain + ". Adding a reporting address would make problems and forgeries visible.",
 			Explanation: "Without rua=, receivers send no summary reports, so there is no way to see who is sending mail as this domain or whether real mail is failing.",
 			Evidence:    map[string]any{"record": record, EvSources: asked[len(asked)-1:]}})

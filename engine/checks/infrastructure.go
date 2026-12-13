@@ -9,7 +9,7 @@ import (
 	"dnsview/engine"
 )
 
-// Dependency is an observed record or a gap in the saved evidence. Provider
+// Dependency is an observed connection between DNS records. Provider
 // is separately inferred from the target using the app's local rule lists.
 type Dependency struct {
 	From     string  `json:"from"`
@@ -17,7 +17,6 @@ type Dependency struct {
 	To       string  `json:"to,omitempty"`
 	Priority *uint16 `json:"priority,omitempty"`
 	Provider string  `json:"provider,omitempty"`
-	Issue    string  `json:"issue,omitempty"`
 	Run      int64   `json:"run"`
 }
 
@@ -107,12 +106,13 @@ func (g *Infrastructure) record(id int64, r engine.Record) {
 		}
 		priority := uint16(n)
 		d.Priority = &priority
-		if fields[1] == "." && n == 0 {
-			d.To = "."
-		} else {
-			d.To = infraName(fields[1])
-			d.Provider = mailHost(d.To)
+		// Null MX explicitly declines mail. The empty set masks older
+		// routes without creating a fictitious destination.
+		if fields[1] == "." {
+			return
 		}
+		d.To = infraName(fields[1])
+		d.Provider = mailHost(d.To)
 		key = strconv.Itoa(int(n)) + " "
 	case "NS":
 		d.To = infraName(data)
@@ -191,24 +191,18 @@ func (g *Infrastructure) Add(id int64, res *engine.Result) {
 			}
 		}
 		if infraType(typ) && !referral {
+			// Failed and negative checks supersede older answers without
+			// drawing a link to an error message.
+			g.set(owner, typ, id)
 			if !q.UsableObservation() {
-				if s := g.set(owner, typ, id); s != nil {
-					s.links["?"] = Dependency{From: owner, Type: typ, Run: id, Issue: "Query failed"}
-				}
 				continue
 			}
-			// A negative reply replaces older records. An address question
-			// also establishes whether the owner still has a CNAME.
-			g.set(owner, typ, id)
 			if typ == "A" || typ == "AAAA" {
 				g.set(owner, "CNAME", id)
 			}
 			if q.Rcode == "NXDOMAIN" && len(q.Answers) == 0 {
 				for _, t := range []string{"A", "AAAA", "NS", "MX", "CNAME"} {
 					g.set(owner, t, id)
-				}
-				if s := g.set(owner, typ, id); s != nil {
-					s.links["?"] = Dependency{From: owner, Type: typ, Run: id, Issue: "Name does not exist"}
 				}
 			}
 		}
@@ -245,6 +239,7 @@ func (g *Infrastructure) Graph() (map[string]int64, []Dependency) {
 	}
 	sort.Strings(queue)
 	seen := map[string]bool{}
+	roots := map[string]int64{}
 	links := []Dependency{}
 	for len(queue) > 0 {
 		name := queue[0]
@@ -259,8 +254,11 @@ func (g *Infrastructure) Graph() (map[string]int64, []Dependency) {
 				continue
 			}
 			for _, d := range s.links {
+				if id, ok := g.roots[name]; ok {
+					roots[name] = id
+				}
 				links = append(links, d)
-				if d.To != "" && d.To != "." && typ != "A" && typ != "AAAA" {
+				if typ != "A" && typ != "AAAA" {
 					queue = append(queue, d.To)
 				}
 			}
@@ -279,5 +277,5 @@ func (g *Infrastructure) Graph() (map[string]int64, []Dependency) {
 		}
 		return a.To < b.To
 	})
-	return g.roots, links
+	return roots, links
 }

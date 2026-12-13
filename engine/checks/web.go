@@ -460,7 +460,7 @@ func webFindings(hops []external.WebHop, now time.Time) []engine.Finding {
 		}
 	}
 	if last.OK() && strings.HasPrefix(last.URL, "http://") {
-		out = append(out, engine.Finding{Severity: SevWarn, Title: fmt.Sprintf("%s was answered without encryption", last.Host),
+		out = append(out, engine.Finding{Code: "web.http", Severity: SevWarn, Title: fmt.Sprintf("%s was answered without encryption", last.Host),
 			Explanation: "The final address is plain http, so there is no certificate to read and anyone on the path can read or change the page.",
 			Plain:       fmt.Sprintf("The website at %s is served without encryption, so others on the network can read or alter what visitors see. Turn on https.", last.Host),
 			Evidence:    map[string]any{EvSources: []engine.Source{webSrc("", last, last.Proto+" "+last.StatusText)}}})

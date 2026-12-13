@@ -3,6 +3,7 @@ async function renderSystem(name) {
   if (!state.system || name !== undefined) {
     try {
       state.system = await apiJSON("/api/system" + (name ? "?name=" + encodeURIComponent(name) : ""));
+      state.system.checked = new Date().toISOString();
       showBanner("");
     } catch (e) {
       showBanner(e.message);
@@ -10,7 +11,14 @@ async function renderSystem(name) {
     }
   }
   const info = state.system;
-  root.replaceChildren();
+  root.replaceChildren(reportExportButton(() => ({
+    title: "System DNS", target: info.match?.name || "This Mac", dates: ["Checked " + exportTime(info.checked)],
+    summary: [info.match?.explanation || info.resolvers.length + " resolvers configured."], coverage: [],
+    sections: new Map([["Resolvers", { findings: info.resolvers.map(r => ({
+      severity: "info", title: r.domain || r.interface || "Default resolver",
+      plain: r.nameservers.join(", ") || "No nameservers", evidence: r
+    })) }]])
+  })));
   if (info.match) root.append(h("div", { class: "finding info" }, h("h4", {}, "Which resolver " + info.match.name + " would use"), h("p", {}, info.match.explanation)));
   else root.append(h("p", { class: "note" }, "Enter a name above and press Run to see which of these resolvers it would use, including VPN and tailnet rules."));
 

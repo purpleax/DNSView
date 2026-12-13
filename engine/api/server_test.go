@@ -118,6 +118,8 @@ func TestRejectsUntrustedRequests(t *testing.T) {
 		{"GET", "/api/health", ""},
 		{"GET", "/api/log", ""},
 		{"GET", "/api/infrastructure?name=example.test", ""},
+		{"GET", "/api/reports", ""},
+		{"GET", "/api/reports?before=1&after=2", ""},
 		{"GET", "/api/dashboard?name=example.test", ""},
 		{"GET", "/api/domains", ""},
 		{"POST", "/api/domains", `{"action":"add","name":"example.test"}`},

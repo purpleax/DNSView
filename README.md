@@ -12,7 +12,7 @@ It is a native Mac app with a window and a menu bar icon, and the same program i
 - Checks zone health, email records (SPF, DKIM, DMARC, MTA-STS, BIMI) and edge/CDN aliases
 - Names the CDN or host behind a name, maps a whole domain's subdomains to their CDNs, and spots multi-CDN setups
 - Lists the companies a domain relies on, from its DNS, mail and TXT records
-- Builds a complete discovery report for a domain: a plain-language summary, what needs attention, the security tools that show from outside, and the technical evidence at the end; exportable as Markdown
+- Builds a complete discovery report for a domain: a plain-language summary, what needs attention, the security tools that show from outside, and the technical evidence at the end; exportable as PDF, standalone HTML, Markdown or JSON
 - Shows every protection of a domain that is visible from outside, in its own Security section: bot defence, web firewalls, human checks, encryption, browser and cookie settings, email filtering, forged-mail policy, signed DNS, sign-in provider and security contact. It never sends a test attack
 - Checks whether a hostname is ready to move to a new CDN or host: TTL, alias rules, CAA and certificate challenge
 - Takes a snapshot of a hostname's records before a change and shows exactly what differs afterwards
@@ -62,11 +62,29 @@ Opening the dashboard uses local data only. To update a card, open its tool, rev
 
 ## Infrastructure
 
-Open **Infrastructure** from the sidebar or the selected domain’s Dashboard. **Diagram** connects nameservers, mail servers, aliases and addresses. **Paths** groups the same connections by route. Search discovered subdomains or choose **Show all** to include them.
+Open **Infrastructure** from the sidebar or the selected domain’s Dashboard. **Diagram** connects nameservers, mail servers, aliases and addresses. **Paths** groups the same connections by route. Both views open with **Show all** active. Search connected subdomains or select **Main domain** to narrow the view.
 
 Select a connection to see its record type, source and time. **View evidence** reopens the saved run. Provider names are inferred from hostnames using local rules. A shared target appears once in the diagram. Loops and paths with missing evidence are marked.
 
-**Combined evidence** uses the latest saved observation for each hostname and record type. These records may have been seen at different times. Choose one run to restrict the view to its evidence. Both modes work offline.
+**Combined evidence** starts with the latest Discovery report for the selected domain and includes checks made since then. Until you have a report, it shows only the latest saved check. Choose an individual run to inspect older connections. Both modes work offline.
+
+Diagram and Paths hide isolated names and failed lookups. Nameservers, mail servers and aliases remain visible when their IP address is unknown. The original results remain in History.
+
+## Compare saved Discovery reports
+
+In **Discovery report**, select **Compare** above the results. Choose a domain from History. The latest two reports are selected automatically. Change **Earlier** or **Later** to compare a different pair. This works offline and leaves the current report in place.
+
+Expand a finding to see the earlier and later evidence side by side. **Added** shows new findings in previously checked sections. **Changed** includes provider and configuration changes even when severity stays the same. **Resolved** requires a warning or error followed by a successful result for the same check and subject. **Unverified** includes missing observations, failed or skipped checks and ambiguous matches. **Unchanged** starts collapsed.
+
+Older reports may lack stable identifiers or coverage details. DNSView matches recognisable structured evidence where possible. For the most reliable comparison, use two new reports with the same options.
+
+## Export a report
+
+Choose **Export** above a completed check or Discovery comparison. Select **PDF** or **Standalone HTML**. Only **Summary** is selected initially. Add the sections you need, then choose **Save**. The report includes the check time, export time and available coverage information. Comparisons include both report times.
+
+Select a detail section to enable **Include technical evidence**. Evidence appears at the end. In Discovery, **DNS answers** contains queries from across the whole run. Leave that section off when sharing only one area.
+
+Both formats work offline. Names and addresses stay visible. Review the file before sharing, especially when including technical evidence. The existing Markdown, JSON and CSV downloads keep their original contents and controls.
 
 ## Privacy
 

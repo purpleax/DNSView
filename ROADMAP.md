@@ -1,8 +1,8 @@
 # DNSView development roadmap
 
-Baseline **v1.8.0** · 13 December 2026 · Proposed release order, with no fixed dates.
+Baseline **v1.9.0** · 13 December 2026 · Proposed release order, with no fixed dates.
 
-**v1.8.0 includes DV-101 through DV-109 and DV-201 through DV-203.** Saved domains, the dashboard and infrastructure views shipped ahead of the proposed v1.9 milestone. DV-204 and DV-205 remain open for selection.
+**v1.8.0 includes DV-101 through DV-109 and DV-201 through DV-203.** Saved domains, the dashboard and infrastructure views shipped ahead of the proposed v1.9 milestone. **v1.9.0 adds DV-204 and DV-205** and refines Infrastructure to show connected evidence by default.
 
 | Milestone | User outcome | Release check |
 | --- | --- | --- |
@@ -62,8 +62,14 @@ Go vet, the offline Go suite, the race detector, engine build and WebKit smoke t
   - **Included in v1.8.0** — Dashboard shows six cards for the selected saved domain. [API tests](engine/api/dashboard_test.go) cover source selection, incomplete results and local-only reads. [WebKit tests](scripts/ui-smoke.swift) cover switching domains, age thresholds, evidence and opening tools without running them.
 - [x] **DV-203 — Visualise infrastructure dependencies.** Display nameservers, aliases, addresses and mail routes from existing evidence. Distinguish observed relationships from inferred providers. Handle loops, incomplete paths and shared targets.
   - **Included in v1.8.0** — Infrastructure offers a connected diagram and grouped paths from combined or single-run evidence. [API tests](engine/api/infrastructure_test.go) verify source selection and local-only reads. [WebKit tests](scripts/ui-smoke.swift) cover subdomains, shared targets, loops and evidence links.
-- [ ] **DV-204 — Compare saved discovery reports.** Depends on DV-105. Identify added, resolved and changed findings by stable code and subject. A skipped or failed check must never count as a resolution. Explain limitations for older reports.
-- [ ] **DV-205 — Export PDF and standalone HTML reports.** Include timestamps, selected sections, coverage and optional evidence. Support redaction of internal names and addresses. Verify offline rendering, long records, escaped text and existing Markdown and JSON exports.
+- [x] **DV-204 — Compare saved discovery reports.** Depends on DV-105. Identify added, resolved and changed findings by stable code and subject. A skipped or failed check must never count as a resolution. Explain limitations for older reports.
+  - **Included in v1.9.0** — [Comparison](engine/checks/report_compare.go) and [Discovery UI](engine/static/js/features/report-compare.js) use saved results only. [Finding tests](engine/checks/report_compare_test.go) cover matching, provider changes, recovery and gaps. [API tests](engine/api/reports_test.go) verify offline access and valid pairs. [WebKit](scripts/ui-smoke.swift) checks date selection, groups and evidence.
+- [x] **DV-205 — Export PDF and standalone HTML reports.** Cover every check and saved Discovery comparison. Include timestamps, selected sections, coverage and optional evidence. Keep names and addresses visible by design. Verify offline rendering, long records, escaped text and existing Markdown and JSON exports.
+  - **Included in v1.9.0** — [Export sheet and HTML](engine/static/js/report-export.js) and [PDF renderer](app/DNSView/ReportPDF.swift) share the same selected content. Summary alone is selected initially. [WebKit checks](scripts/ui-smoke.swift) cover the export controls, offline HTML and existing downloads. [PDF tests](app/DNSViewTests/ReportPDFTests.swift) check long records and page bounds.
+
+### v1.9.0 release verification
+
+Go vet, offline tests, race detection, the engine build and WebKit passed. The pre-release Mac suite passed 25 tests and skipped the live updater, which requires the published disk image and a disposable signed copy. The 1.9.0 CLI read saved domains and history from disposable 1.8.0 databases and preserved JSON and Markdown exports. WebKit tested the PDF handoff, offline HTML, section selection and escaped text. Native PDF checks verified long records and page bounds.
 
 ## v2.0 Monitoring and change management
 

@@ -142,7 +142,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 	d := walkDelegation(ctx, e, c, target.Name, qtype)
 	last := d.last()
 	if last.Kind == hopFailed {
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "dnssec.validation",
 			Severity: SevError,
 			Title:    fmt.Sprintf("Could not reach the nameservers for %s", bare(target.Name)),
 			Explanation: fmt.Sprintf("Following the delegations from the root stopped at %s, so there is nothing to validate: %s. Run a trace for the full path.",
@@ -174,7 +174,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 		EvSources: append([]engine.Source{r.anchorSource()}, r.asked...)}
 	switch state {
 	case chainSecure:
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "dnssec.validation",
 			Severity: SevOK,
 			Title:    fmt.Sprintf("%s is signed and validates from the root", question),
 			Explanation: fmt.Sprintf("Every link holds: %s. Each zone's keys match the DS record its parent publishes, and %s",
@@ -184,7 +184,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 		})
 	case chainUnsigned:
 		ev["unsigned_at"] = bare(r.unsignedAt)
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "dnssec.validation",
 			Severity: SevInfo,
 			Title:    fmt.Sprintf("%s is not signed with DNSSEC", zoneLabel(r.unsignedAt)),
 			Explanation: fmt.Sprintf("The parent zone has no DS record for %s, so resolvers do not validate answers from it. That is common and not a fault: lookups work, they are just not protected against forged answers.",
@@ -194,7 +194,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 		})
 	default:
 		ev["broken_link"] = r.brokenTitle
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "dnssec.validation",
 			Severity:    SevError,
 			Title:       "DNSSEC validation fails: " + r.brokenTitle,
 			Explanation: r.brokenDetail + " Resolvers that validate, such as Google, Quad9 and Cloudflare, answer SERVFAIL for this name until the link is fixed; resolvers that do not validate still answer.",
@@ -207,7 +207,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 	sort.Slice(r.soon, func(i, j int) bool { return r.soon[i].when.Before(r.soon[j].when) })
 	if len(r.soon) > 0 && state != chainBroken {
 		s := r.soon[0]
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "dnssec.expiry",
 			Severity: SevWarn,
 			Title:    fmt.Sprintf("A signature expires on %s", stamp(s.when)),
 			Explanation: fmt.Sprintf("The signature over %s runs out in %s. Signatures are normally renewed well before that; if this one is not, validation starts failing at that moment.",
@@ -228,7 +228,7 @@ func DNSSEC(ctx context.Context, e *engine.Engine, req DNSSECRequest, emit func(
 				weakSrc = append(weakSrc, from)
 			}
 		}
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "dnssec.weak",
 			Severity:    SevWarn,
 			Title:       "An outdated signing algorithm is in use",
 			Explanation: strings.Join(parts, "; ") + ". Algorithms based on SHA-1 are being retired and some validators already treat zones signed with them as unsigned. Move to ECDSA P-256 (13) or RSA/SHA-256 (8).",
@@ -558,7 +558,7 @@ func (r *dnssecRun) unsigned(l *zoneLink, m *dns.Msg, zone string, parentSide, z
 				k := rr.(*dns.DNSKEY)
 				l.Keys = append(l.Keys, map[string]any{"key_tag": k.KeyTag(), "flags": k.Flags, "algorithm": algName(k.Algorithm)})
 			}
-			r.notes = append(r.notes, engine.Finding{
+			r.notes = append(r.notes, engine.Finding{Code: "dnssec.keys",
 				Severity: SevInfo,
 				Title:    fmt.Sprintf("DNSSEC keys are published for %s, but nothing points at them", zoneLabel(zone)),
 				Explanation: fmt.Sprintf("The zone has DNSKEY records, so it is signed at the DNS host, but its parent has no DS record for it. Until the DS record is added at the registrar, resolvers treat %s as unsigned.",
@@ -734,7 +734,7 @@ func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question
 						target = bare(cn.Target)
 					}
 				}
-				r.notes = append(r.notes, engine.Finding{
+				r.notes = append(r.notes, engine.Finding{Code: "dnssec.cname",
 					Severity:    SevInfo,
 					Title:       fmt.Sprintf("%s is an alias for %s", bare(name), target),
 					Explanation: "The alias record itself validates. The name it points at has its own chain of trust; run the DNSSEC check on it to validate the final answer.",
@@ -766,7 +766,7 @@ func (r *dnssecRun) answer(servers []nsHost, name string, qtype uint16, question
 	if q.Rcode == "NXDOMAIN" {
 		kind = "does not exist"
 	}
-	r.notes = append(r.notes, engine.Finding{
+	r.notes = append(r.notes, engine.Finding{Code: "dnssec.response",
 		Severity:    SevInfo,
 		Title:       fmt.Sprintf("%s %s, and that answer is signed", bare(name), kind),
 		Explanation: "The zone's signed NSEC or NSEC3 records and their signatures validate. dnsview checks those signatures; it does not re-derive the full proof of which names the records cover.",

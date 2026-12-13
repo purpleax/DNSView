@@ -28,9 +28,11 @@ type Coverage struct {
 // Finding is one conclusion of a check: a severity, a plain-language
 // explanation and the raw evidence behind it.
 type Finding struct {
-	// Code is a stable outcome identifier, independent of presentation.
+	// Code identifies the check or outcome independently of presentation.
+	// Subject disambiguates repeated checks within a Discovery report.
 	// Older saved findings and checks without codes omit these fields.
 	Code        string    `json:"code,omitempty"`
+	Subject     string    `json:"subject,omitempty"`
 	Coverage    *Coverage `json:"coverage,omitempty"`
 	Severity    string    `json:"severity"`
 	Title       string    `json:"title"`

@@ -165,7 +165,7 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 				continue
 			}
 			if p.err != nil {
-				body = append(body, engine.Finding{Severity: SevWarn, Title: sec + " could not be checked",
+				body = append(body, engine.Finding{Code: "report.failed", Severity: SevWarn, Title: sec + " could not be checked",
 					Explanation: capital(p.err.Error()) + ".",
 					Plain:       fmt.Sprintf("This part of the report could not be completed, so it says nothing about %s.", strings.ToLower(sec)),
 					Evidence: map[string]any{"section": sec,
@@ -190,7 +190,6 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 				}
 				if coverage != nil && f.Coverage == nil {
 					f.Coverage = coverage
-					coverage = nil
 				}
 				ev := map[string]any{"section": sec, "about": p.res.Target}
 				for k, v := range f.Evidence {
@@ -220,6 +219,9 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 			Plain:       "Some parts were switched off for this run, so the report is not complete. Tick every box and run again for the full picture.",
 			Evidence: map[string]any{"section": SecAbout,
 				EvSources: []engine.Source{srcNote("", "Nothing was asked", "dnsview", "No request was sent to "+strings.Join(skipped, " or ")+".")}}})
+	}
+	for i := range body {
+		identifyFinding(&body[i], domain)
 	}
 	res.Findings = append([]engine.Finding{reportOverview(domain, body, results(wwwEdge, apexEdge), results(estate), results(vendors), results(registry), len(skipped) == 0)}, body...)
 	res.DurationMS = time.Since(start).Milliseconds()

@@ -318,7 +318,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 			title = "crt.sh is not answering"
 			expl = fmt.Sprintf("The certificate search service did not give a usable answer (%s). crt.sh is a free public service and is often overloaded; nothing is wrong with %s. Try again in a few minutes.", down.Why, domain)
 		}
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: title, Explanation: expl,
+		res.Findings = append(res.Findings, engine.Finding{Code: "estate.failed", Severity: SevError, Title: title, Explanation: expl,
 			Plain:    fmt.Sprintf("The subdomains of %s could not be listed, because the public service that holds the list did not answer. Nothing is wrong with the domain; try again in a few minutes.", domain),
 			Evidence: map[string]any{"domain": domain, "requests": rec.Sent(), EvSources: sentSources("", rec.Sent(), capital(err.Error()))}})
 		res.DurationMS = time.Since(start).Milliseconds()
@@ -472,7 +472,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		res.Findings = append(res.Findings, f)
 	}
 	if len(dangling) > 0 {
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "estate.dangling",
 			Severity:    SevWarn,
 			Title:       fmt.Sprintf("%s to a target that does not exist", capital(plural(len(dangling), "alias points", "aliases point"))),
 			Explanation: "Each of these is a CNAME whose target no longer exists. If the target is at a hosting service where anyone can claim the name, someone else could claim it and serve content under your domain (a subdomain takeover). Remove the record, or point it somewhere that exists.",
@@ -481,7 +481,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		})
 	}
 	if len(gone) > 0 {
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "estate.gone",
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("%s no longer %s", capital(plural(len(gone), "name", "names")), map[bool]string{true: "resolves", false: "resolve"}[len(gone) == 1]),
 			Explanation: "A certificate was once issued for each of these, but the DNS now says the name does not exist. That is normal for retired services; it is listed so you can confirm each was meant to go.",
@@ -490,7 +490,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		})
 	}
 	if len(wild) > 0 {
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "estate.wildcards",
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("%s in the logs", capital(plural(len(wild), "wildcard certificate name", "wildcard certificate names"))),
 			Explanation: "A wildcard certificate covers every name one level below it, so hosts served under it never appear in the logs by name. Wildcards are listed, not looked up.",
@@ -499,7 +499,7 @@ func Subdomains(ctx context.Context, e *engine.Engine, ext *external.Client, req
 		})
 	}
 	if len(rows) > MaxSubdomains {
-		res.Findings = append(res.Findings, engine.Finding{
+		res.Findings = append(res.Findings, engine.Finding{Code: "estate.limit",
 			Severity:    SevInfo,
 			Title:       fmt.Sprintf("Only the first %d names were looked up", MaxSubdomains),
 			Explanation: fmt.Sprintf("The logs hold %d names for this domain. dnsview looks up at most %d in one run, at no more than %d a second; the rest are listed without a result.", len(rows), MaxSubdomains, BulkRate),

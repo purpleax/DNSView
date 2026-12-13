@@ -20,12 +20,15 @@ func TestInfrastructureTermination(t *testing.T) {
 		{Question: "example.test NS", Rcode: "NOERROR", Answers: []engine.Record{{Name: "example.test", Type: "NS", Data: "ns.example.test."}}},
 		{Question: "example.test A", Rcode: "NOERROR", Answers: []engine.Record{{Name: "example.test", Type: "A", Data: "192.0.2.1"}, {Name: "missing.test", Type: "A", Data: "192.0.2.2"}, {Name: "www.example.test", Type: "AAAA", Data: "2001:db8::1"}}},
 	}})
-	_, links := g.Graph()
-	if len(links) != 5 {
+	roots, links := g.Graph()
+	if _, ok := roots["example.test"]; ok {
+		t.Fatal("null MX and failed queries produced a standalone root")
+	}
+	if len(links) != 3 {
 		t.Fatalf("unexpected graph: %+v", links)
 	}
 	for _, link := range links {
-		if link.Run != 2 || link.Type == "MX" && link.To != "." || link.Type == "NS" && link.Issue == "" {
+		if link.Run != 2 || link.Type != "CNAME" || link.To == "" {
 			t.Fatal(link)
 		}
 	}

@@ -14,6 +14,7 @@ struct WebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "reportPDF")
         // Hand the page the launch token before any of its own script runs.
         let token = String(data: try! JSONEncoder().encode(endpoint.token), encoding: .utf8)!
         config.userContentController.addUserScript(WKUserScript(
@@ -44,7 +45,7 @@ struct WebView: NSViewRepresentable {
         }
 
         /// Only the engine's own address may load in the window.
-        private func isEngine(_ url: URL?) -> Bool {
+        func isEngine(_ url: URL?) -> Bool {
             guard let url else { return false }
             return url.scheme == "http" && url.host == "127.0.0.1" && url.port == Int(endpoint.port)
         }

@@ -23,7 +23,7 @@ function renderSubdomains() {
     if (ev.unidentified) groups.push({ service: "", names: ev.unidentified, cls: "s6" });
     const bar = h("div", { class: "bar estate", role: "img", "aria-label": map.title });
     const key = h("div", { class: "estatekey" });
-    const pick = name => { state.subFilter = state.subFilter === name ? "" : name; renderSubdomains(); };
+    const pick = name => { state.subFilter = state.subFilter === name ? "" : name; render(); };
     for (const g of groups) {
       const id = g.service || "?";
       const part = h("span", { class: g.cls, title: (g.service || "Not recognised") + ": " + g.names });
@@ -55,7 +55,7 @@ function renderSubdomains() {
         h("td", { class: "plain nowrap" }, r.certs), h("td", { class: "plain nowrap" }, fmtDay(r.last_expiry))));
     }
     if (state.subFilter) root.append(h("p", { class: "note" }, "Showing " + shown.length + " of " + rows.length + " names: " + (state.subFilter === "?" ? "not recognised" : "on " + state.subFilter) + ". ",
-      h("button", { class: "link", type: "button", onclick: () => { state.subFilter = ""; renderSubdomains(); } }, "Show all")));
+      h("button", { class: "link", type: "button", onclick: () => { state.subFilter = ""; render(); } }, "Show all")));
     root.append(tableBox(["Name", "Now", "Hosted by", "Points to", "Certificates", "Latest certificate ends"], tbody));
   }
   const sent = thirdParty(res);

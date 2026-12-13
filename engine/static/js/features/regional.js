@@ -208,6 +208,7 @@ function renderRegional(root) {
         h("button", { class: "secondary", type: "button", onclick: () => regionalAct("stop") }, "Clear"))));
   }
   if (!res) return;
+  if (res.feature && !res.pending) root.append(reportExportButton(() => checkDocument(res)));
   if (opened) root.append(h("div", { class: "buttons" },
     h("button", { class: "secondary", type: "button", onclick: () => { state.regionalOpened = null; render(); } }, "Close saved round"),
     h("p", { class: "note" }, "This is a saved round for " + res.target + " from " + fmtTime(res.started) + ", opened from History.")));

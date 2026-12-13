@@ -147,7 +147,7 @@ async function runCheck(tab, req) {
       else if (name === "error") throw new Error(data.error);
     });
     if (state[tab] === live) throw new Error("The run ended without a result.");
-    state.summary[tab] = { done: true };
+    state.summary[tab] = { done: true, result: state[tab] };
   } catch (e) {
     state[tab] = null;
     state.summary[tab] = { error: e.message };

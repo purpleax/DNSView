@@ -4,7 +4,7 @@ async function loadInfrastructure(name, run = "") {
   const s = infrastructure;
   const request = ++s.request;
   if (name) s.name = name;
-  Object.assign(s, { data: null, error: "", run, selected: null, search: "", all: false });
+  Object.assign(s, { data: null, error: "", run, selected: null, search: "", all: true });
   renderInfrastructure();
   try {
     if (!name) {
@@ -27,11 +27,6 @@ async function loadInfrastructure(name, run = "") {
         s.out.get(edge.from).push(edge);
       });
       s.children = Object.keys(data.roots).filter(v => v !== s.name).sort();
-      // A single subdomain run has no parent records to display.
-      if (run && !s.out.has(s.name) && s.children.length) {
-        const target = s.sources.get(Number(run)).target;
-        if (target !== s.name) s.search = target;
-      }
     }
   } catch (e) {
     if (request === s.request) s.error = e.message;
@@ -55,7 +50,7 @@ function renderInfrastructure() {
       FEATURE_NAMES[r.feature] + " · " + r.target + " · " + fmtTime(r.started) + " (#" + r.id + ")"))));
   if (!s.data.runs.length) return root.replaceChildren(h("p", { class: "empty" }, "No saved DNS evidence for " + s.name + ". Run a lookup or Discovery report first."));
   const search = h("input", { type: "text", id: "infraSearch", value: s.search, placeholder: "Search " + s.children.length + " subdomains",
-    "aria-label": "Search subdomains", oninput: () => { s.search = search.value; s.all = false; update(); } });
+    "aria-label": "Search subdomains", oninput: () => { s.search = search.value; update(); } });
   const show = h("button", { class: "secondary", onclick: () => {
     s.all = !s.all && !s.search;
     search.value = s.search = "";
@@ -70,15 +65,14 @@ function renderInfrastructure() {
       onclick: () => { s.view = v; renderInfrastructure(); } }, v))),
     s.children.length > 0 && [search, show]),
     h("div", { class: "infraLegend" }, h("span", {}, "→ Observed DNS records"), h("span", { class: "infraProvider" }, "◇ Inferred provider"),
-      h("span", { class: "infraGap" }, "○ Incomplete path"), h("span", {}, s.run ? "One saved run" : "Latest saved evidence per record type")),
+      h("span", { class: "infraGap" }, "○ Incomplete path"), h("span", {}, s.run ? "One saved run" : s.data.baseline
+        ? "Discovery report from " + fmtTime(s.sources.get(s.data.baseline).started) + " and later checks"
+        : "Latest check only · No Discovery report")),
     h("div", { id: "infraMap" }), h("div", { id: "infraEvidence", "aria-live": "polite" }));
   update();
 }
 
 function infraLabel(e) { return e.type + (e.priority == null ? "" : " " + e.priority); }
-function infraTarget(e) { return e.issue || (e.to === "." ? "No mail accepted" : e.to); }
-function infraTerminal(e) { return !!e.issue || e.to === "." || e.type === "A" || e.type === "AAAA"; }
-
 // Each branch has its own ancestry. Two routes ending at the same address
 // are shared dependencies, whereas returning to an ancestor closes a loop.
 function infrastructurePaths(roots) {
@@ -88,12 +82,15 @@ function infrastructurePaths(roots) {
     if (paths.length >= limit) return;
     const next = (s.out.get(host) || []).filter(e => !edges.length || ["CNAME","A","AAAA"].includes(e.type));
     const end = (list, gap = "") => paths.push({ root, edges: list, gap });
-    if (!next.length) return end(edges, edges.length ? "No saved address" : "No saved records");
+    if (!next.length) {
+      if (edges.length) end(edges, "No saved address");
+      return;
+    }
     if (edges.length >= 32) return end(edges, "Path limit reached");
     for (const e of next) {
       if (paths.length >= limit) break;
       const list = [...edges, e];
-      if (infraTerminal(e)) end(list, e.issue || "");
+      if (e.type === "A" || e.type === "AAAA") end(list);
       else if (ancestors.includes(e.to)) end(list, "Loop");
       else walk(root, e.to, list, [...ancestors, e.to]);
     }
@@ -109,19 +106,19 @@ function drawInfrastructure() {
   const { paths, limited } = infrastructurePaths(roots);
   map.replaceChildren();
   $("infraEvidence").replaceChildren();
-  if (!paths.length) return map.append(h("p", { class: "empty" }, "No matching subdomains."));
+  if (!paths.length) {
+    const message = q ? "No matching subdomains." : s.children.length
+      ? "No connections for the main domain. Choose Show all to see connected subdomains."
+      : "No DNS connections in the selected evidence.";
+    return map.append(h("p", { class: "empty" }, message));
+  }
   const edges = [...new Set(paths.flatMap(p => p.edges))];
   const incoming = new Map();
-  for (const e of edges) if (e.to && e.to !== ".") incoming.set(e.to, (incoming.get(e.to) || 0) + 1);
+  for (const e of edges) incoming.set(e.to, (incoming.get(e.to) || 0) + 1);
   if (s.view === "Diagram") map.append(infraDiagram(paths, incoming));
   else map.append(infraRows(paths, incoming));
   if (limited) map.append(h("p", { class: "infraGap" }, "Showing up to 2,000 paths. Narrow the subdomain search to see more."));
-  const selected = edges.find(e => e.index === s.selected) || edges[0];
-  if (selected) selectDependency(selected);
-  else {
-    const id = s.data.roots[roots[0]] || Number(s.run);
-    if (id) $("infraEvidence").append(infraOpen(id));
-  }
+  selectDependency(edges.find(e => e.index === s.selected) || edges[0]);
 }
 
 function infraOpen(id) {
@@ -133,8 +130,8 @@ function selectDependency(e) {
   for (const el of $("infraMap").querySelectorAll("[data-edge]")) el.setAttribute("aria-pressed", String(el.dataset.edge === String(e.index)));
   const r = infrastructure.sources.get(e.run);
   $("infraEvidence").replaceChildren(h("div", {},
-    h("strong", {}, e.from + " → " + infraTarget(e)),
-    h("div", { class: "note" }, (e.issue ? "Incomplete " : "Observed ") + infraLabel(e) + " · " + FEATURE_NAMES[r.feature] + " · " + fmtTime(r.started)),
+    h("strong", {}, e.from + " → " + e.to),
+    h("div", { class: "note" }, "Observed " + infraLabel(e) + " · " + FEATURE_NAMES[r.feature] + " · " + fmtTime(r.started)),
     e.provider && h("div", { class: "infraProvider" }, "◇ " + e.provider + " inferred from the target hostname")),
     infraOpen(e.run));
 }
@@ -146,10 +143,10 @@ function infraRows(paths, incoming) {
     if (!groups.has(kind)) groups.set(kind, h("div", {}, h("h3", {}, kind)));
     groups.get(kind).append(h("div", { class: "infraRow" }, h("strong", {}, root),
       edges.map(e => h("button", { "data-edge": e.index, onclick: () => selectDependency(e) },
-        h("span", { class: "note" }, infraLabel(e) + " → "), infraTarget(e),
+        h("span", { class: "note" }, infraLabel(e) + " → "), e.to,
         e.provider && h("small", { class: "infraProvider" }, "◇ " + e.provider + " · inferred"),
         incoming.get(e.to) > 1 && h("small", {}, "Shared target"))),
-      gap && gap !== edges.at(-1)?.issue && h("span", { class: "infraGap" }, "○ " + gap)));
+      gap && h("span", { class: "infraGap" }, "○ " + gap)));
   }
   return h("div", { class: "infraRows" }, [...groups.values()]);
 }
@@ -169,16 +166,14 @@ function infraDiagram(paths, incoming) {
     from.info.add(root === infrastructure.name ? "Saved domain" : "Subdomain");
     edges.forEach((e, i) => {
       const loop = gap === "Loop" && i === edges.length - 1;
-      const key = e.issue || e.to === "." ? e : e.to;
-      const to = node(key, infraTarget(e), loop ? 0 : i + 1);
+      const to = node(e.to, e.to, loop ? 0 : i + 1);
       if (e.provider) to.info.add("◇ " + e.provider + " · inferred");
       if (incoming.get(e.to) > 1) to.info.add("Shared target");
       if (loop) to.gap = "Loop";
-      if (e.issue) to.gap = "Incomplete path";
       if (!links.has(e)) links.set(e, { from, to, loop });
       from = to;
     });
-    if (gap && !edges.at(-1)?.issue) from.gap = gap;
+    if (gap) from.gap = gap;
   }
   const layers = [];
   for (const n of nodes.values()) (layers[n.depth] ??= []).push(n);
@@ -212,7 +207,7 @@ function infraDiagram(paths, incoming) {
     line.addEventListener("click", () => selectDependency(e));
     canvas.append(line);
     const group = svg("g", { class: "infraEdge", tabindex: 0, role: "button", "data-edge": e.index,
-      "aria-label": e.from + " " + label + " " + infraTarget(e) },
+      "aria-label": e.from + " " + label + " " + e.to },
       svg("g", { transform: "translate(" + mx + " " + labelY + ")" },
         svg("rect", { x: -43, y: -12, width: 86, height: 24, rx: 6 }),
         svg("text", { y: 4, "text-anchor": "middle" }, label)));

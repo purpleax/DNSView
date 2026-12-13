@@ -309,3 +309,22 @@ pre.rawtext { background: var(--code); border-radius: 8px; padding: 10px 14px; f
 .infraRow button:is(:hover,[aria-pressed=true]) { border-color:var(--accent); background:var(--bg); }
 #infraEvidence { margin-top:16px; justify-content:space-between; padding:14px 16px; }
 #infraEvidence:empty { display:none; }
+
+.reportCompare { margin: 12px 0; }
+#reportComparison { margin: 12px 0 24px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.comparePickers, .compareSides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; margin: 12px 0; }
+.comparePickers select { display: block; width: 100%; margin-top: 5px; }
+.comparePickers label, .compareSides > div { min-width: 0; }
+.compareGroup { border-top: 1px solid var(--line); padding: 10px 0; }
+.compareGroup > summary { font-weight: 600; }
+.compareRow { margin: 10px 0 0 16px; overflow-wrap: anywhere; }
+.compareRow summary .hint { margin: 3px 0; }
+.compareCounts { flex-wrap: wrap; margin-bottom: 12px; }
+
+#exportSheet { width: min(430px, 90vw); max-height: 85vh; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 22px; overflow-wrap: anywhere; }
+#exportSheet::backdrop { background: rgb(0 0 0 / 35%); }
+#exportSheet h2 { margin-top: 0; }
+#exportSheet fieldset { margin: 18px 0; border: 1px solid var(--line); border-radius: 8px; }
+#exportSheet label { display: block; margin: 6px 0; }
+#exportSheet [role=alert] { color: var(--bad); }
+#exportSheet .formrow { justify-content: flex-end; }

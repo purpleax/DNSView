@@ -46,6 +46,51 @@ button("#lookup", "Download JSON").click();
 await waitFor("JSON export", () => exported);
 const result = JSON.parse(await exported.text());
 if (result.target !== "example.test" || result.queries[0].answers[0].data !== "192.0.2.10") throw Error("Wrong export");
+exported = null;
+button("#lookup", "Download Markdown").click();
+await waitFor("Markdown export", () => exported);
+if (!(await exported.text()).includes("192.0.2.10")) throw Error("Missing Markdown record");
+async function saveHTML() {
+    exported = null;
+    one("#exportFormat").value = "html";
+    button("#exportSheet", "Save").click();
+    await waitFor("Standalone HTML", () => exported && !one("#exportSheet"));
+    const html = await exported.text();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    if (doc.querySelector("script,link,[src],[href]") || !html.includes("default-src 'none'")) throw Error("Active content");
+    return doc;
+}
+button("#lookup", "Export").click();
+if (document.querySelectorAll("#exportSheet input:checked").length !== 1 ||
+    !one('#exportSheet input[value="Summary"]').checked || !one("#exportEvidence").disabled) throw Error("Wrong defaults");
+const summaryDoc = await saveHTML();
+if (summaryDoc.body.textContent.includes("192.0.2.10") || !summaryDoc.body.textContent.includes("usable responses")) throw Error("Unexpected summary");
+button("#lookup", "Export").click();
+one('#exportSheet input[value="DNS answers"]').click();
+one("#exportEvidence").click();
+const answersDoc = await saveHTML();
+if (!answersDoc.querySelector("pre").textContent.includes("192.0.2.10")) throw Error("Missing evidence");
+const unsafe = '<img src="https://example.invalid/" onerror="alert(1)"> & <script>bad()</script>';
+const long = "X".repeat(12000);
+const fixture = { feature:"report", target:"example.test", started: new Date().toISOString(), findings:[
+    {title: unsafe, severity:"warn", plain:"Review mail.", evidence:{section:"Email", text:long}},
+    {title:"Omitted", severity:"ok", evidence:{section:"Hosting", text:"SECRET"}}
+]};
+exportSheet(checkDocument(fixture));
+one('#exportSheet input[value="Summary"]').click();
+if (!button("#exportSheet","Save").disabled) throw Error("Empty export enabled");
+one('#exportSheet input[value="Email"]').click();
+one("#exportEvidence").click();
+const escaped = await saveHTML();
+if (!escaped.body.textContent.includes(unsafe) || !escaped.body.textContent.includes(long) ||
+    escaped.body.textContent.includes("SECRET") || escaped.body.textContent.includes("Omitted")) throw Error("Escaping or section selection");
+for (const feature of Object.keys(FEATURE_NAMES)) {
+    const model = checkDocument({...result, feature});
+    if (!exportBlocks(model, new Set(["Summary"]), false).some(b => b.text === FEATURE_NAMES[feature])) throw Error("Missing title for " + feature);
+}
+button("#lookup", "Export").click();
+button("#exportSheet", "Save").click();
+await waitFor("Native PDF request", () => !one("#exportSheet"));
 open("history");
 const old = [...document.querySelectorAll("#history tbody tr")].find(row => row.textContent.includes("legacy.test"));
 old.querySelector("button").click();
@@ -129,16 +174,27 @@ await waitFor("Dashboard return", () => card("providers"));
 button("#dashboardHeader", "Infrastructure →").click();
 await waitFor("Infrastructure", () => one(".infraCanvas svg"));
 const mapText = () => one("#infraMap").textContent;
+checkConnections();
+if (!mapText().includes("www.example.test") || !mapText().includes("loop.example.test")) throw Error("Show all should be the default");
+button("#infrastructure", "Main domain").click();
 if (one("#infraPicker").value !== "example.test" || mapText().includes("www.example.test") || !mapText().includes("Cloudflare · inferred") || !mapText().includes("No saved address") || !mapText().includes("192.0.2.10")) throw Error("Main dependencies " + mapText());
 button("#infrastructure", "Show all").click();
+function checkConnections() {
+    if (/retired\.example|isolated\.example|failed\.example|Query failed|No saved records/.test(mapText())) throw Error("Disconnected entry " + mapText());
+}
+checkConnections();
 if (!mapText().includes("Shared target") || !mapText().includes("Loop") || !mapText().includes("www.example.test")) throw Error("Shared or circular route " + mapText());
 const alias = [...document.querySelectorAll('.infraEdge[role="button"]')].find(e => e.getAttribute("aria-label").startsWith("www.example.test CNAME"));
 alias.dispatchEvent(new MouseEvent("click"));
 button("#infrastructure", "Paths").click();
+checkConnections();
 if (!one('.infraRow [aria-pressed="true"]') || !one("#infraEvidence").textContent.includes("www.example.test → edge.example.net")) throw Error("Path selection");
 one("#infraSearch").value = "www";
 one("#infraSearch").dispatchEvent(new Event("input"));
 if (mapText().includes("loop.example.test") || !mapText().includes("192.0.2.24")) throw Error("Filter");
+one("#infraSearch").value = "";
+one("#infraSearch").dispatchEvent(new Event("input"));
+if (!mapText().includes("loop.example.test") || !mapText().includes("192.0.2.10")) throw Error("Clearing the filter should restore all connections");
 one("#infraRun").selectedIndex = 1;
 one("#infraRun").dispatchEvent(new Event("change"));
 await waitFor("Isolated observation", () => one(".infraRow") && mapText().includes("192.0.2.10"));
@@ -160,16 +216,71 @@ button("#domainDialog", "Remove domain").click();
 await waitFor("Removed domain", () => !one("#domainDialog") && !one(".domainRow"));
 open("dashboard");
 await waitFor("No saved domains", () => button("#dashboard","Open Saved domains") && !one("#dashboardPicker"));
-return "Navigation, lookup, history, JSON export, legacy evidence, saved domains, dashboard and infrastructure passed";
+open("report");
+button("#report","Compare").click();
+const changedRow = () => one('.compareGroup[data-status="changed"] .compareRow');
+await waitFor("Report comparison", changedRow);
+if (one("#compareBefore").selectedIndex !== 1 || one("#compareAfter").selectedIndex !== 0 ||
+    one('.compareGroup[data-status="unchanged"]').open || !one(".compareCounts").textContent.includes("Changed (1)")) throw Error("Comparison defaults");
+button("#reportComparison","Export").click();
+one('#exportSheet input[value="Changed"]').click();
+const comparisonText = (await saveHTML()).body.textContent;
+if (!comparisonText.includes("Middle") || !comparisonText.includes("Latest") || comparisonText.includes("Mail") ||
+    !comparisonText.includes("Earlier") || !comparisonText.includes("Later")) throw Error("Wrong comparison content");
+changedRow().querySelector("summary").click();
+await waitFor("Earlier and later evidence", () => one(".compareSides")?.textContent.includes("Middle") && one(".compareSides").textContent.includes("Latest"));
+function changeReport(id,index) {
+    one(id).selectedIndex = index;
+    one(id).dispatchEvent(new Event("change"));
+}
+changeReport("#compareBefore",2);
+changeReport("#compareAfter",1);
+await waitFor("Changed dates", () => changedRow()?.textContent.includes("Middle"));
+changedRow().querySelector("summary").click();
+await waitFor("Earlier date changed", () => one(".compareSides")?.textContent.includes("First"));
+changeReport("#compareDomain",1);
+await waitFor("Single saved report", () => one("#reportComparison").textContent.includes("Only one saved report") && !changedRow());
+button("#report","Close comparison").click();
+if (!one("#reportComparison").hidden) throw Error("Comparison stayed open");
+return escaped.documentElement.outerHTML;
 """#
 
-final class Smoke: NSObject, WKNavigationDelegate {
+final class Smoke: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.host == "127.0.0.1",
+              let text = message.body as? String, text.contains("Single lookup"),
+              !text.contains("192.0.2.10") else {
+            print("Wrong PDF payload or origin")
+            exit(1)
+        }
+        replyHandler(true, nil)
+    }
+
+    private var standalone = false
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if standalone {
+            webView.evaluateJavaScript("""
+            document.body.textContent.includes("X".repeat(12000)) &&
+            document.documentElement.scrollWidth <= innerWidth &&
+            performance.getEntriesByType("resource").length === 0
+            """) { result, error in
+                guard result as? Bool == true else {
+                    print("Offline rendering failed", error as Any)
+                    exit(1)
+                }
+                print("Navigation, saved results, comparisons, PDF payload, standalone HTML, Markdown and JSON passed")
+                exit(0)
+            }
+            return
+        }
         webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { result in
             switch result {
             case .success(let value):
-                print(value ?? "")
-                exit(0)
+                guard let html = value as? String else { exit(1) }
+                self.standalone = true
+                webView.loadHTMLString("<!doctype html>" + html, baseURL: nil)
             case .failure(let error):
                 print((error as NSError).userInfo)
                 exit(1)
@@ -181,8 +292,9 @@ final class Smoke: NSObject, WKNavigationDelegate {
 let app = NSApplication.shared
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
-let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1200, height: 850), configuration: config)
 let delegate = Smoke()
+config.userContentController.addScriptMessageHandler(delegate, contentWorld: .page, name: "reportPDF")
+let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1200, height: 850), configuration: config)
 view.navigationDelegate = delegate
 view.load(URLRequest(url: URL(string: CommandLine.arguments[1])!))
 DispatchQueue.main.asyncAfter(deadline: .now() + 45) { print("WebKit timed out during", view.title ?? "load"); exit(1) }

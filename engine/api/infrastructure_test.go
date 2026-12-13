@@ -95,3 +95,59 @@ func TestInfrastructureEvidence(t *testing.T) {
 		t.Fatal("map issued network requests")
 	}
 }
+
+func TestInfrastructureReportWindow(t *testing.T) {
+	h := start(t)
+	now := time.Now().UTC()
+	save := func(feature, target string, age time.Duration, records ...engine.Record) int64 {
+		t.Helper()
+		run := &engine.Result{Feature: feature, Target: target, Started: now.Add(-age)}
+		for _, r := range records {
+			run.Queries = append(run.Queries, engine.Query{Question: r.Name + " " + r.Type, Rcode: "NOERROR", Answers: []engine.Record{r}})
+		}
+		id, err := h.db.AddHistory(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	type response struct {
+		Baseline int64
+		Roots    map[string]int64
+		Links    []checks.Dependency
+		Runs     []store.HistoryItem
+	}
+	read := func(id int64) response {
+		t.Helper()
+		url := "/api/infrastructure?name=example.test"
+		if id != 0 {
+			url += fmt.Sprintf("&id=%d", id)
+		}
+		var v response
+		if h.get(t, url, &v) != 200 {
+			t.Fatal(url)
+		}
+		return v
+	}
+	retired := save("lookup", "retired.example.test", 10*time.Hour, engine.Record{Name: "retired.example.test", Type: "A", Data: "192.0.2.1"})
+	current := save("lookup", "example.test", 9*time.Hour, engine.Record{Name: "example.test", Type: "MX", Data: "10 mail.example.test."})
+	if v := read(0); v.Baseline != 0 || len(v.Links) != 1 || v.Links[0].Run != current || len(v.Roots) != 1 {
+		t.Fatalf("no report: %+v", v)
+	}
+	save("report", "example.test", 8*time.Hour, engine.Record{Name: "example.test", Type: "AAAA", Data: "2001:db8::1"})
+	save("edge", "old.example.test", 7*time.Hour, engine.Record{Name: "old.example.test", Type: "CNAME", Data: "retired.test."})
+	baseline := save("report", "EXAMPLE.TEST.", 6*time.Hour, engine.Record{Name: "example.test", Type: "NS", Data: "ns.example.test."})
+	save("report", "shop.example.test", 5*time.Hour, engine.Record{Name: "shop.example.test", Type: "CNAME", Data: "shop.example.net."})
+	save("lookup", "example.test", 4*time.Hour, engine.Record{Name: "example.test", Type: "MX", Data: "10 mx.example.net."})
+	v := read(0)
+	if v.Baseline != baseline || len(v.Links) != 3 || len(v.Roots) != 2 || len(v.Runs) != 7 {
+		t.Fatalf("report window: %+v", v)
+	}
+	if old := read(retired); len(old.Links) != 1 || old.Links[0].Run != retired || old.Links[0].To != "192.0.2.1" {
+		t.Fatalf("historical selection: %+v", old)
+	}
+	empty := save("report", "example.test", time.Hour)
+	if v := read(0); v.Baseline != empty || len(v.Links) != 0 || len(v.Roots) != 0 {
+		t.Fatalf("older results leaked into empty report: %+v", v)
+	}
+}

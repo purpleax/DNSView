@@ -28,9 +28,23 @@ func (s *Server) handleInfrastructure(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "Could not read saved history")
 		return
 	}
+	// Keep every run available in the picker, but never fill gaps from
+	// before the latest report for the selected domain. Runs are newest first.
+	observations := runs
+	var baseline int64
+	if selected == 0 && len(runs) > 0 {
+		observations = runs[:1]
+		for i, run := range runs {
+			if run.Feature == "report" && run.Target == name {
+				observations = runs[:i+1]
+				baseline = run.ID
+				break
+			}
+		}
+	}
 	graph := checks.NewInfrastructure(name)
 	found := false
-	for _, item := range runs {
+	for _, item := range observations {
 		if selected != 0 && selected != item.ID {
 			continue
 		}
@@ -53,5 +67,5 @@ func (s *Server) handleInfrastructure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	roots, links := graph.Graph()
-	writeJSON(w, 200, map[string]any{"name": name, "runs": runs, "roots": roots, "links": links})
+	writeJSON(w, 200, map[string]any{"name": name, "runs": runs, "baseline": baseline, "roots": roots, "links": links})
 }

@@ -30,11 +30,29 @@ func TestEmbeddedUI(t *testing.T) {
 			{Question: "www.example.test A", Rcode: "NOERROR", Answers: []engine.Record{{Name: "www.example.test.", Type: "CNAME", Data: "edge.example.net."}, {Name: "edge.example.net.", Type: "A", Data: "192.0.2.24"}}},
 			{Question: "loop.example.test A", Rcode: "NOERROR", Answers: []engine.Record{{Name: "loop.example.test.", Type: "CNAME", Data: "alias.example.net."}, {Name: "alias.example.net.", Type: "CNAME", Data: "loop.example.test."}}},
 		}},
+		{Feature: "lookup", Target: "retired.example.test", Started: time.Now().Add(-4 * time.Hour), Queries: []engine.Query{
+			{Question: "retired.example.test A", Rcode: "NOERROR", Answers: []engine.Record{{Name: "retired.example.test.", Type: "A", Data: "192.0.2.99"}}},
+		}},
+		{Feature: "report", Target: "example.test", Started: time.Now().Add(-3 * time.Hour), Findings: []engine.Finding{}, Queries: []engine.Query{}},
+		{Feature: "subdomains", Target: "example.test", Started: time.Now().Add(-2 * time.Hour), Findings: []engine.Finding{
+			{Evidence: map[string]any{"rows": []map[string]string{
+				{"name": "isolated.example.test", "state": "skipped"},
+				{"name": "failed.example.test", "state": "failed"},
+			}}},
+		}, Queries: []engine.Query{{Question: "failed.example.test A", Error: "timeout"}}},
 		{Feature: "email", Target: "example.test", Started: time.Now().Add(-25 * time.Hour), Findings: []engine.Finding{{Title: "Mail check failed", Severity: "error"}}},
 		{Feature: "web", Target: "https://example.test/path", Started: time.Now().Add(-6 * 24 * time.Hour), Findings: []engine.Finding{{Title: "Test certificate", Evidence: map[string]any{"host": "example.test", "cert": map[string]any{"issuer": "Test CA", "not_after": time.Now().Add(24 * time.Hour)}}}}},
 		{Feature: "registration", Target: "example.test", Started: time.Now().Add(-8 * 24 * time.Hour), Findings: []engine.Finding{{Title: "Test registration", Evidence: map[string]any{"registration": map[string]any{"domain": "example.test", "expires": time.Now().Add(time.Hour)}}}}},
 	} {
 		if _, err := h.db.AddHistory(&seed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, provider := range []string{"First", "Middle", "Latest"} {
+		if _, err := h.db.AddHistory(&engine.Result{Feature: "report", Target: "compare.test", Started: time.Now().Add(time.Duration(i-5) * time.Minute), Findings: []engine.Finding{
+			{Code: "hosting.provider", Subject: "compare.test", Title: provider, Severity: "ok", Evidence: map[string]any{"section": "Hosting", "service": provider}},
+			{Code: "email.mx", Subject: "compare.test", Title: "Mail", Severity: "ok", Evidence: map[string]any{"section": "Email", "mx": []string{"mail.compare.test"}}},
+		}}); err != nil {
 			t.Fatal(err)
 		}
 	}

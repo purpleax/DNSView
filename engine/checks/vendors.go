@@ -399,7 +399,7 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 	}
 	line := func(role, title, none string, raw []string, rawWhat string, q engine.Query) {
 		got := by(role)
-		f := engine.Finding{Severity: SevInfo, Evidence: map[string]any{EvSources: proof(role, q), "records": raw}}
+		f := engine.Finding{Code: "vendors." + role, Severity: SevInfo, Evidence: map[string]any{EvSources: proof(role, q), "records": raw}}
 		switch {
 		case len(got) > 0:
 			f.Severity = SevOK
@@ -424,14 +424,14 @@ func Vendors(ctx context.Context, e *engine.Engine, req VendorsRequest, emit fun
 	line("mail", "Receives mail", "nothing does", mxHosts, "mail server", mx)
 	line("sender", "May send mail as the domain", "nobody else", includes, "SPF include", tx)
 	if got := by("verified"); len(got) > 0 {
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevOK,
+		res.Findings = append(res.Findings, engine.Finding{Code: "vendors.verified", Severity: SevOK,
 			Title:       "Ownership proved to: " + strings.Join(got, ", "),
 			Plain:       fmt.Sprintf("The domain's owner has linked it to %s: %s. A link can remain after an account is closed, so this shows a relationship existed, not that it is still in use.", plural(len(got), "service", "services"), join(got)),
 			Explanation: "Each of these services asks for a TXT record to prove the domain's owner controls it, which is done when signing up or linking an account. The evidence shows the record published for each; a lookup of the domain's TXT records will show the same.",
 			Evidence:    map[string]any{EvSources: proof("verified", tx)}})
 	}
 	if len(unknownTXT) > 0 {
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
+		res.Findings = append(res.Findings, engine.Finding{Code: "vendors.unknown", Severity: SevInfo,
 			Title:       fmt.Sprintf("%s dnsview does not recognise", capital(plural(len(unknownTXT), "other TXT record", "other TXT records"))),
 			Explanation: "These may belong to services not on dnsview's list. They are shown as published.",
 			Plain:       fmt.Sprintf("The domain also publishes %s that this check could not match to a company. They may belong to services not on the built-in list.", plural(len(unknownTXT), "other note", "other notes")),
