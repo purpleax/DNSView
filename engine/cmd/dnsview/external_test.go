@@ -226,7 +226,7 @@ func TestRegionalCommand(t *testing.T) {
 	if code := propagation(args, pipe(t, `{"globalping":{"token":"gp-cli-token"}}`), &out, &errb, opts); code != 0 || errb.Len() != 0 {
 		t.Fatalf("code %d stderr %q", code, errb.String())
 	}
-	for _, want := range []string{"4 of 5 vantage points return the new value (80%)", "Europe            1    0    0       100%", "Asia              0    1    0       0%",
+	for _, want := range []string{"4 of 5 vantage points return the new value (80%)", "5 of 23 requested answered (2 of 20 regional probes, 3 of 3 public resolvers)", "Europe            1    0    0       100%", "Asia              0    1    0       0%",
 		"Paris, FR (Net)", "~   Asia              Tokyo, JP (Net)   old     192.0.2.1   250s", "Public resolvers  Google", "Authoritative     ns1.example.test",
 		"Worst case: fully propagated by", "A sample of networks, not a census"} {
 		if !strings.Contains(out.String(), want) {
@@ -275,5 +275,20 @@ func TestExpiryWatchCommand(t *testing.T) {
 	watchCmd(nil, &out, &errb, opts)
 	if !strings.Contains(out.String(), "expires 2031-02-03") {
 		t.Errorf("list output: %s", out.String())
+	}
+}
+
+func TestSnapshotUnreadableComparison(t *testing.T) {
+	opts := treeOptions(testdns.NewHierarchy(t))
+	file := t.TempDir() + "/before.json"
+	data := []byte(`{"feature":"snapshot","target":"refused.example.test","findings":[{"evidence":{"records":[]}}]}`)
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--compare", file}, {"--compare", file, "--json"}} {
+		var out, errb bytes.Buffer
+		if code := snapshot(args, &out, &errb, opts); code != 1 || !strings.Contains(out.String(), "Unable to compare") {
+			t.Errorf("code %d, stderr %s, output %.100s", code, errb.String(), out.String())
+		}
 	}
 }

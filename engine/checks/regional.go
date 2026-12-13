@@ -130,8 +130,12 @@ type RegionalRound struct {
 	New     int            `json:"new"`
 	Old     int            `json:"old"`
 	Errors  int            `json:"errors"`
-	// Done is true when every vantage point that answered returned the
-	// expected value.
+	// Requested includes public resolvers and the probe quota. Missing
+	// probe reports are distinct from results that explicitly failed.
+	Requested      int `json:"requested"`
+	ProbeRequested int `json:"probe_requested"`
+	ProbeAnswered  int `json:"probe_answered"`
+	// Done requires agreement among all usable replies, including a probe.
 	Done bool `json:"done"`
 	// Expected is the new value the round looked for, and FromNameservers
 	// says it was read from the zone's nameservers and not typed in.
@@ -460,10 +464,11 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 		zone      string
 		authNS    []Nameserver
 	)
+	probeRequest := external.GPRequest{Name: name, Type: tname, Locations: RegionalProbes}
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		gp, gpErr = ext.Globalping(rec.Attach(ctx), external.GPRequest{Name: name, Type: tname, Locations: RegionalProbes}, token)
+		gp, gpErr = ext.Globalping(rec.Attach(ctx), probeRequest, token)
 	}()
 	go func() {
 		defer wg.Done()
@@ -519,6 +524,8 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	wg.Wait()
 
 	round := &RegionalRound{At: time.Now().UTC(), Regions: map[string]int{}, OldTTL: req.OldTTL, ProbesAsked: gpErr == nil}
+	round.ProbeRequested = probeRequest.Probes()
+	round.Requested = round.ProbeRequested + len(resolvers)
 	var points []RegionalPoint
 	if gp != nil {
 		sent := rec.Sent()
@@ -549,6 +556,9 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	round.Expected, round.FromNameservers = ref.text, fromNS
 	for i := range points {
 		judge(&points[i], tname, ref)
+		if points[i].State == PointNew || points[i].State == PointOld {
+			round.ProbeAnswered++
+		}
 	}
 	for i := range resolvers {
 		judge(&resolvers[i], tname, ref)
@@ -633,7 +643,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	}
 	// Finished only when the probes took part: the three public resolvers
 	// alone say little about the rest of the world.
-	round.Done = round.Old == 0 && round.New > 0 && gpErr == nil
+	round.Done = round.Old == 0 && round.ProbeAnswered > 0 && gpErr == nil
 
 	// A cache that holds "no such record" keeps it for the zone's negative
 	// TTL, which only the zone's SOA record gives.
@@ -720,29 +730,27 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	case answered == 0:
 		head.Severity = SevError
 		head.Title = "No vantage point gave an answer"
-		head.Explanation = fmt.Sprintf("None of the %s asked returned a usable answer for %s %s, so nothing can be said about propagation.", plural(len(points), "vantage point", "vantage points"), name, tname)
-		head.Plain = fmt.Sprintf("None of the %d places asked gave a usable reply for %s, so there is no way to tell how far the change has spread. Try again in a few minutes.", len(points), name)
+		head.Explanation = fmt.Sprintf("No usable answer was received for %s %s. Propagation is unknown.", name, tname)
+		head.Plain = fmt.Sprintf("No place gave a usable reply for %s. Try again in a few minutes.", name)
 	case round.Done:
 		head.Severity = SevOK
-		head.Title = fmt.Sprintf("All %s return the new value", plural(answered, "vantage point", "vantage points"))
+		head.Title = fmt.Sprintf("All usable replies match the new value (%d of %d requested)", answered, round.Requested)
 		head.Explanation = fmt.Sprintf("Every vantage point that answered returned %s for %s %s.", ref.text, name, tname)
-		head.Plain = fmt.Sprintf("The change to %s has reached everywhere checked: all %d places that replied now see the new value.", name, answered)
+		head.Plain = fmt.Sprintf("All usable replies for %s show the new value. Places that did not reply remain unconfirmed.", name)
 	case round.Old == 0:
 		head.Severity = SevInfo
-		head.Title = fmt.Sprintf("The %s asked directly return the new value; the probes are missing", plural(answered, "resolver", "resolvers"))
-		head.Explanation = fmt.Sprintf("Globalping's probes could not be used this round, so only the public resolvers answered for %s %s. That is too few to call the change propagated.", name, tname)
-		head.Plain = fmt.Sprintf("The %d public DNS services asked see the new value for %s, but the worldwide test points could not be used this time. That is too few to say the change has reached everywhere.", answered, name)
+		head.Title = "Public resolvers agree but no regional probe answered"
+		head.Explanation = "All usable replies came from public resolvers. At least one regional probe must answer before this check can finish."
+		head.Plain = "The public services that replied see the change. We still need a reply from a regional test point."
 	default:
 		head.Severity = SevInfo
 		head.Title = fmt.Sprintf("%d of %s return the new value (%d%%)", round.New, plural(answered, "vantage point", "vantage points"), round.Overall)
 		head.Explanation = fmt.Sprintf("%d still %s an older answer for %s %s. Each keeps it until its cached copy runs out.", round.Old,
 			map[bool]string{true: "returns", false: "return"}[round.Old == 1], name, tname)
-		head.Plain = fmt.Sprintf("The change to %s has reached %d of the %d places that replied (%d%%). The rest still see the old value and will catch up by themselves.", name, round.New, answered, round.Overall)
+		head.Plain = fmt.Sprintf("The change to %s has reached %d of the %d places that replied (%d%%). The other replies still show an older value.", name, round.New, answered, round.Overall)
 	}
-	if round.Errors > 0 {
-		head.Explanation += fmt.Sprintf(" %s gave an error or no answer and %s left out of the percentage.", capital(plural(round.Errors, "vantage point", "vantage points")),
-			map[bool]string{true: "is", false: "are"}[round.Errors == 1])
-	}
+	head.Explanation += fmt.Sprintf(" Coverage: %d of %d requested answered (%d of %d regional probes, %d of %d public resolvers). %d matched, %d failed, %d did not report.",
+		answered, round.Requested, round.ProbeAnswered, round.ProbeRequested, answered-round.ProbeAnswered, len(resolvers), round.New, round.Errors, max(0, round.Requested-len(points)))
 	res.Findings = append(res.Findings, head)
 
 	// The reference: what the zone's own nameservers serve.

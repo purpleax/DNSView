@@ -94,7 +94,8 @@ By region:
 - Vantage points: [Globalping](https://globalping.io/) probes spread across regions, each asking its own local resolver; Google, Quad9 and OpenDNS queried directly; and the authoritative servers as the reference
 - World map with a marker per probe: green for the new value, amber for the old one, red for an error or no answer
 - Table grouped by region (Oceania, Asia, Europe, North America, South America, Africa) with percentage propagated, the answer seen and its remaining TTL
-- Re-checks on a timer until every vantage point returns the expected value, then sends a system notification
+- Agreement is the share of usable replies matching the expected value. Coverage shows usable replies against requested measurements for regional probes and public resolvers separately. Explicit failures and unreported requests are listed separately. Authoritative answers provide the reference and do not count towards either measure
+- Re-checks on a timer until at least one regional probe answers and all usable replies match the expected value. Public resolvers alone cannot finish the job. The completion notification includes probe coverage and applies only to responding locations
 - Progress chart of overall and per-region percentage over time, saved to history
 - Worst-case completion time, calculated from the old record's TTL
 - Default of 20 probes every 5 minutes, sized to stay inside Globalping's free allowance; the build must confirm how tests are counted. An optional Globalping token, held in the Keychain, raises the limits
@@ -142,7 +143,8 @@ The regional view is a sample, not a census: each probe reports what one network
   - Compare with now: against a saved snapshot of the same name, the records are read again and each is marked added, removed, TTL changed or the same, with a finding for each record type that differs showing the earlier and the current answer
   - An SOA record that differs only in its serial is reported as the zone having been edited, not as a change at the name. A changed CNAME says which provider it moved from and to, when the built-in list knows them
   - If the nameservers cannot be found the system resolver is asked instead; the result says so, and TTLs are then not compared
-  - A comparison carries the new records, so it can be the starting point of the next one. Snapshots are removed with the rest of history
+  - Compare only record types successfully read in both snapshots. An empty answer counts as a successful read. A partial comparison warns and lists omitted types alongside any observed changes. With no shared readable types, the comparison reports an error and the CLI exits with code 1
+  - A comparison carries the latest reading. The picker offers readings with at least one usable answer, even if a previous comparison had no overlap. Fully unreadable runs remain in history for diagnosis and cannot be used as baselines
   - On the command line a snapshot is saved with `--json` and compared with `--compare FILE`, since the command line does not write to history
 - Web check: fetches one address over HTTPS (or HTTP, if that is what was entered) and follows up to 5 redirects, each of which is shown. Only the status, the response headers and the certificate are read; the body is not. It names the CDN, hosting platform, security products and server software the headers give away, from a built-in list, says when more than one layer answered, and reports the certificate's issuer, names and expiry, with a problem if a browser would refuse it or it has expired and a warning under 14 days. A cookie is recognised by its name; its value is never shown
 - Compare hosts: asks the host a site's DNS points at and another host, entered as an address or hostname, for the same address, 3 times each on fresh connections, connecting to the other host directly while naming the site. It compares the status, the redirect target, the headers that do not change with every request, who answered, the certificate the new host presents for the name, and the middle time to first byte. Redirects are reported, not followed. No DNS record is changed
@@ -173,6 +175,9 @@ The regional view is a sample, not a census: each probe reports what one network
 
 - Saved names re-checked on an interval while dnsview is running
 - Change log with before and after, and a macOS notification on change
+- The Mac app polls the oldest pending changes in batches of up to 200 every 30 seconds. Each banner covers one change or a summary of the remaining changes after the first four. A successful submission acknowledges just the changes covered by that banner
+- Failed submissions retry on the next poll. If the engine misses an acknowledgement, the running app retries it without resubmitting the banner. Regional acknowledgements identify the run by start time
+- While permission is undecided, alerts stay pending. With notifications disabled, changes are acknowledged silently and remain available in the change log
 - Every lookup stored locally and searchable
 - Export any result as Markdown or JSON
 

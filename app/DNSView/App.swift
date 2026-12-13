@@ -101,7 +101,7 @@ final class AppModel {
     /// Reads the watch list from the engine for the menu bar and, on the
     /// timer, posts notifications for anything new.
     func refreshStatus(notify: Bool = false) async {
-        guard let client, let view: WatchView = try? await client.get("api/watch") else { return }
+        guard let client, let view: WatchView = try? await client.get("api/watch?pending=1") else { return }
         watch = WatchStatus(view)
         if notify { await notifier.check(client, watch: view) }
     }

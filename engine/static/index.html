@@ -2142,7 +2142,7 @@ async function loadSnaps() {
   if (state.snaps && state.snapsFor === latest) return;
   if (state.snapsLoading) return;
   state.snapsLoading = true;
-  try { state.snaps = (await apiJSON("/api/history?feature=snapshot&limit=100")).items || []; } catch (e) { state.snaps = []; }
+  try { state.snaps = (await apiJSON("/api/history?feature=snapshot&baselines=1&limit=100")).items || []; } catch (e) { state.snaps = []; }
   state.snapsFor = latest;
   state.snapsLoading = false;
   if (state.tab === "snapshot") render();
@@ -2187,7 +2187,7 @@ function renderSnapshot() {
   const mine = typed ? all.filter(it => it.target.toLowerCase() === typed) : all;
   const list = mine.length ? mine : all;
   if (!state.snaps) root.append(h("p", { class: "note" }, "Loading…"));
-  else if (!all.length) root.append(h("p", { class: "note" }, "None yet. Take one before you make a change."));
+  else if (!all.length) root.append(h("p", { class: "note" }, "No usable snapshots yet. Take one before you make a change."));
   else {
     if (typed && !mine.length) root.append(h("p", { class: "note" }, "None for " + typed + " yet. These are of other names."));
     const tbody = h("tbody", {}, list.map(it => h("tr", {},
@@ -2198,7 +2198,7 @@ function renderSnapshot() {
         runFeature("snapshot", "/api/snapshot", { name: it.target, before: it.id });
       } }, "Compare with now")))));
     root.append(tableBox(["Name", "Taken", "What it held", ""], tbody));
-    root.append(h("p", { class: "hint" }, "A comparison is saved as a snapshot too, so it can be the starting point for the next one. Remove snapshots in History."));
+    root.append(h("p", { class: "hint" }, "Each comparison saves the latest reading. Only readings with at least one usable answer appear here. All runs are available in History."));
   }
 }
 
@@ -2871,7 +2871,7 @@ async function regionalAct(action) {
   render();
 }
 
-const JOB_STATE = { running: ["idle", "Checking now"], waiting: ["idle", "Waiting for the next check"], paused: ["warn", "Paused"], done: ["ok", "Propagated"], stopped: ["idle", "Stopped"], expired: ["warn", "Stopped after 24 hours"] };
+const JOB_STATE = { running: ["idle", "Checking now"], waiting: ["idle", "Waiting for the next check"], paused: ["warn", "Paused"], done: ["ok", "Responding locations agree"], stopped: ["idle", "Stopped"], expired: ["warn", "Stopped after 24 hours"] };
 
 function renderRegional(root) {
   const view = state.regional, job = view && view.job, form = state.regionalForm;
@@ -2896,7 +2896,7 @@ function renderRegional(root) {
     h("div", { class: "formrow tight" }, h("label", {}, "Cutover watch: now points at"), prov, moved),
     h("p", { class: "hint" }, "For a move to a new CDN or host, use the cutover watch and leave the box above empty: a place counts as moved once its answer leads to that provider, hostname or network, whatever the exact addresses are."),
     h("p", { class: "hint" }, "Enter a name above, choose one record type and press Run to see how far a change has spread. Leave this box empty to look for what the zone's own nameservers return now, or enter a value to look for that. " +
-      "A round asks " + perRound + " Globalping probes around the world, each using the resolver of its own network, and Google, Quad9 and OpenDNS. It is repeated every " + minutes(every) + " until every place returns the new value, for at most 24 hours, and only while dnsview is open. " +
+      "A round asks " + perRound + " Globalping probes around the world, each using the resolver of its own network, and Google, Quad9 and OpenDNS. It is repeated every " + minutes(every) + " until at least one regional probe answers and all usable replies show the new value, for at most 24 hours, and only while dnsview is open. " +
       (view && view.token ? "A Globalping token is set, which raises its hourly limit." : "Without a token Globalping allows 250 probe tests an hour, which this pace stays inside; one run goes at a time."))));
   if (state.regionalLive) {
     root.append(h("div", { class: "hero" }, h("div", { class: "big" }, h("span", { class: "what" }, "Checking around the world…")),
@@ -2924,21 +2924,28 @@ function renderRegional(root) {
   // The answer first: how far the new value has spread.
   const round = ev.round || {};
   const fresh = round["new"] || 0, old = round.old || 0, errors = round.errors || 0, answered = fresh + old, total = answered + errors;
-  const places = n => n + (n === 1 ? " place" : " places");
-  // The page's content policy forbids style attributes, so the width is set as a property.
-  const seg = (name, n) => { const el = h("span", { class: name }); el.style.width = (n * 100 / total) + "%"; return el; };
-  let cls = "warn", pct = (round.overall || 0) + "%", what = "Propagated in " + fresh + " of " + places(answered);
-  if (!answered) { cls = "bad"; pct = "–"; what = "No place gave an answer"; }
-  else if (round.done) { cls = "ok"; pct = "100%"; what = "Propagated: all " + places(answered) + " checked return the new value"; }
-  else if (!old) { cls = ""; what = "Only " + places(answered) + " could be checked, and " + (answered === 1 ? "it returns" : "they return") + " the new value"; }
+  // Older saved rounds have individual results but no requested counts.
+  const probes = round.probe_answered ?? points.filter(p => p.kind === "probe" && (p.state === "new" || p.state === "old")).length;
+  const requested = round.requested ?? total;
+  const missing = Math.max(0, requested - total);
+  const coverage = round.requested == null
+    ? answered + " usable replies, including " + probes + " regional. Requested count unavailable."
+    : answered + " of " + requested + " requested answered · Regional probes " + probes + "/" + round.probe_requested +
+      " · Public resolvers " + (answered - probes) + "/" + (requested - round.probe_requested);
+  const seg = (name, n) => { const el = h("span", { class: name }); el.style.width = (n * 100 / requested) + "%"; return el; };
+  let cls = "warn", pct = (round.overall || 0) + "%", what = "of usable replies match";
+  if (!answered) { cls = "bad"; pct = "–"; what = "No usable replies"; }
+  else if (!probes) { what += " · No regional replies"; }
+  else if (round.done) { cls = "ok"; }
   const hero = h("div", { class: "hero " + cls },
     h("div", { class: "big" }, h("span", { class: "pct" }, pct), h("span", { class: "what" }, what)),
-    total ? h("div", { class: "bar", role: "img", "aria-label": fresh + " new, " + old + " older, " + errors + " with no answer" },
-      seg("new", fresh), seg("old", old), seg("err", errors)) : null,
+    requested ? h("div", { class: "bar", role: "img", "aria-label": fresh + " matched, " + old + " older, " + errors + " failed, " + missing + " unreported" },
+      seg("new", fresh), seg("old", old), seg("err", errors + missing)) : null,
     h("p", {}, h("b", {}, ev.name + " " + ev.type), " · looking for ", h("b", {}, ev.expected || "the value entered"),
       ev.from_nameservers ? ", which is what the zone's own nameservers return now." : ev.moved_to ? ", where you said the name is moving." : ", the value you entered."),
-    answered ? h("p", { class: "note0" }, fresh + " return the new value" + (old ? ", " + old + " still " + (old === 1 ? "returns" : "return") + " an older answer" : "") +
-      (errors ? ", " + errors + " gave an error or no answer" : "") + ". " + (old ? "Each place keeps its older answer until its cached copy runs out." : "")) : h("p", { class: "note0" }, head.explanation || ""));
+    h("p", { class: "note0" }, coverage),
+    h("p", { class: "note0" }, fresh + " matched · " + old + " older · " + errors + " failed" +
+      (missing ? " · " + missing + " did not report" : "") + (!probes ? ". Regional propagation is unconfirmed." : "")));
   if (job && !opened) {
     const st = JOB_STATE[job.status] || ["idle", job.status];
     hero.append(h("div", { class: "formrow tight" },
@@ -2964,7 +2971,7 @@ function renderRegional(root) {
         h("td", { class: "plain" }, r.pct < 0 ? "–" : h("span", { class: "pill " + (r.pct === 100 ? "ok" : r.pct === 0 ? "warn" : "idle") }, r.pct + "%")),
         h("td", {}, r["new"]), h("td", {}, r.old), h("td", {}, r.errors)));
     }
-    root.append(h("h2", {}, "By region"), tableBox(["Region", "Propagated", "New value", "Older answer", "Error or no answer"], tbody));
+    root.append(h("h2", {}, "By region"), tableBox(["Region", "Agreement", "New value", "Older answer", "Error or no answer"], tbody));
   }
   if (points.length || reference.length) {
     const tbody = h("tbody", {});
@@ -2980,7 +2987,7 @@ function renderRegional(root) {
   }
   const chart = progressChart(ev.progress, view ? view.interval_s : 300);
   if (chart) {
-    root.append(h("h2", {}, "Progress"),
+    root.append(h("h2", {}, "Agreement among usable replies"),
       h("p", { class: "legend" }, h("span", { class: "key all" }, "━ All vantage points"), CHART_REGIONS.map((r, i) => h("span", { class: "key s" + i }, "─ " + r))),
       chart);
   }
@@ -3006,7 +3013,7 @@ const ABOUT = {
   subdomains: ["Find a domain's subdomains and see where each one is hosted.", "Every certificate issued for a website is recorded in public logs. This searches those logs for names under a domain, such as shop.example.com, checks which still resolve, and names the CDN or host behind each, so you can see the whole estate at once."],
   web: ["See what the website itself says about who serves it.", "DNS shows where a name points; the site's own answer shows more. This fetches the address once and reads the headers that CDNs, hosting platforms and security products add to a response, which confirms the CDN and often reveals a second layer or a firewall behind it. It also reads the certificate: who issued it, which names it covers and when it expires. Unlike the DNS sections, this connects to the website."],
   hosts: ["Test a new CDN or host before pointing the site at it.", "Enter the site's address above and the new host below: an address, or the hostname the new provider gave you. dnsview asks both the current host and the new one for the same page and compares the status, the headers, the certificate and how quickly each starts to answer. Nothing in DNS is changed, so visitors are unaffected."],
-  snapshot: ["See exactly what a DNS change did.", "Take a snapshot of a hostname's records before a change. Afterwards, press Compare with now beside it: dnsview reads the records again and lists what was added, what was removed and which TTLs moved. Both readings come straight from the zone's own nameservers, so the comparison shows what is published and not what a resolver still remembers. Snapshots are kept on this Mac until you clear your history."],
+  snapshot: ["See exactly what a DNS change did.", "Take a snapshot of a hostname's records before a change. Afterwards, press Compare with now beside it: dnsview reads the records again and lists what was added, what was removed and which TTLs moved. Only record types read successfully both times are compared. Missing answers produce a warning, and if no types can be compared you’ll see an error. Snapshots are kept on this Mac until you clear your history."],
   cutover: ["Check a hostname is ready to move to a new CDN or host.", "Before a site's DNS record is pointed somewhere new, four things decide whether the move goes smoothly: how long resolvers keep the old answer, whether the name is allowed to be an alias, whether the new provider is allowed to get a certificate for it, and whether that certificate can be ready beforehand. This checks each one and changes nothing. Choosing the provider, or entering the hostname it gave you, makes the certificate checks specific."],
   vendors: ["See which companies a domain relies on.", "A domain's public records give away who runs its DNS, who handles its email, which services may send mail in its name, and which products it has signed up to and proved its ownership for. This reads those records and names the companies."],
   security: ["Every protection on a domain that shows from outside.", "This looks for the security products and settings a domain gives away in its records and its website's responses: bot defence, web firewalls, attack absorption, human checks, encryption, browser protections, cookie settings, email filtering and forged-mail policy, signed DNS answers, who may issue its certificates, its sign-in provider and how to report a security problem. Bot defence is often switched on only where people sign in, so it finds the sign-in pages and checks those as well as the front page. It only reads what an ordinary visit shows and never sends a test attack, so a product that stays silent is not listed."],

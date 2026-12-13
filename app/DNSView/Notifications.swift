@@ -9,6 +9,7 @@ struct Alert: Equatable, Sendable {
     let body: String
     /// The tab of the page the notification opens.
     let tab: String
+    var changeIDs: [Int64] = []
 }
 
 /// Turns what the engine reports into the notifications to show. It holds
@@ -34,7 +35,7 @@ enum AlertPlanner {
         for c in pending.prefix(limit) {
             let what = c.type == "EXPIRY" ? "\(c.name): registration changed" : "\(c.name) \(c.type) changed"
             let body = "Was: \(describe(status: c.beforeStatus, values: c.before)). Now: \(describe(status: c.afterStatus, values: c.after))."
-            out.append(Alert(id: "change-\(c.id)", title: what, body: body, tab: "watch"))
+            out.append(Alert(id: "change-\(c.id)", title: what, body: body, tab: "watch", changeIDs: [c.id]))
         }
         let rest = pending.count - out.count
         if rest > 0 {
@@ -43,23 +44,66 @@ enum AlertPlanner {
                 id: "changes-more-\(pending.last?.id ?? 0)",
                 title: rest == 1 ? "1 more watched name changed" : "\(rest) more changes to watched names",
                 body: "Including \(names). The Watch tab has the full change log.",
-                tab: "watch"))
+                tab: "watch", changeIDs: pending.dropFirst(limit).map(\.id)))
         }
         return out
     }
 
     static func regional(_ job: RegionalJob?) -> Alert? {
-        guard let job, job.status == "done", !job.notified else { return nil }
+        guard let job, job.status == "done", !job.notified,
+              let round = job.rounds.last, round.probeAnswered > 0 else { return nil }
         return Alert(
-            id: "regional-\(job.name)-\(job.expected)",
-            title: "\(job.name) \(job.type ?? "A") has propagated",
-            body: "Every vantage point that answered returns \(job.expected).",
+            id: "regional-\(job.started)",
+            title: "\(job.name) \(job.type ?? "A") matches at responding locations",
+            body: "\(round.probeAnswered) of \(round.probeRequested) regional probes answered. All usable replies match \(job.expected).",
             tab: "propagation")
     }
 }
 
-/// Posts system notifications for watch changes and a finished regional
-/// propagation run, then tells the engine they were shown.
+/// Keep accepted submissions until the engine stops returning them.
+/// A lost acknowledgement should retry the API call, never the banner.
+@MainActor
+final class NotificationDelivery {
+    private var accepted = Set<Int64>()
+    private var acceptedRun: String?
+    private let log = Logger(subsystem: "me.pm.guybrown.dnsview", category: "notifications")
+
+    // An unanswered permission prompt leaves work pending. With notifications
+    // disabled, consume changes silently so enabling them won't replay history.
+    private func submit(_ alert: Alert, allowed: Bool?, post: (Alert) async throws -> Void) async -> Bool {
+        guard let allowed, !Task.isCancelled else { return false }
+        guard allowed else { return true }
+        do {
+            try await post(alert)
+            return true
+        } catch {
+            log.error("Notification submission failed. Will retry on the next poll.")
+            return false
+        }
+    }
+
+    func watch(_ changes: [WatchChange], allowed: Bool?, post: (Alert) async throws -> Void) async -> [Int64] {
+        let pending = changes.filter { !$0.notified }
+        accepted.formIntersection(pending.map(\.id))
+        let remaining = pending.filter { !accepted.contains($0.id) }
+        for alert in AlertPlanner.changes(remaining) {
+            if await submit(alert, allowed: allowed, post: post) {
+                accepted.formUnion(alert.changeIDs)
+            }
+        }
+        return accepted.sorted()
+    }
+
+    func regional(_ job: RegionalJob, allowed: Bool?, post: (Alert) async throws -> Void) async -> Bool {
+        guard let alert = AlertPlanner.regional(job) else { return false }
+        if acceptedRun == job.started { return true }
+        guard await submit(alert, allowed: allowed, post: post) else { return false }
+        acceptedRun = job.started
+        return true
+    }
+}
+
+/// Posts system notifications and acknowledges accepted submissions.
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// Called when a notification is clicked, with the tab to show.
@@ -71,6 +115,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.delegate = self
     }
 
+    private let delivery = NotificationDelivery()
+    private var checking = false
     private var asking = false
     /// Says in the system log what happened to a notification; never its content.
     private let log = Logger(subsystem: "me.pm.guybrown.dnsview", category: "notifications")
@@ -86,7 +132,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         case .notDetermined:
             if !asking {
                 asking = true
-                Task { _ = try? await self.center.requestAuthorization(options: [.alert, .sound]) }
+                Task {
+                    defer { self.asking = false }
+                    do { _ = try await self.center.requestAuthorization(options: [.alert, .sound]) }
+                    catch { self.log.error("Could not request notification permission.") }
+                }
             }
             return nil
         default:
@@ -94,37 +144,33 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    private func post(_ alert: Alert) async {
+    private func post(_ alert: Alert) async throws {
         let content = UNMutableNotificationContent()
         content.title = alert.title
         content.body = alert.body
         content.sound = .default
         content.userInfo = ["tab": alert.tab]
-        try? await center.add(UNNotificationRequest(identifier: alert.id, content: content, trigger: nil))
+        try await center.add(UNNotificationRequest(identifier: alert.id, content: content, trigger: nil))
     }
 
-    /// One check: asks the local engine what is new and notifies about it.
-    /// While the permission question is unanswered nothing is marked, so
-    /// the notification is shown once it is allowed. When notifications are
-    /// switched off a change is still marked as notified, so turning them on
-    /// later does not replay old changes; the Watch tab still shows them.
     func check(_ client: EngineClient, watch: WatchView) async {
-        let alerts = AlertPlanner.changes(watch.changes ?? [])
-        if !alerts.isEmpty, let ok = await allowed() {
-            if ok {
-                for a in alerts { await post(a) }
-                log.notice("posted \(alerts.count) watch notifications")
-            } else {
-                log.notice("notifications are switched off for dnsview; \(alerts.count) not shown")
-            }
-            let ids = (watch.changes ?? []).filter { !$0.notified }.map(\.id)
-            _ = try? await client.post("api/watch", ["action": "notified", "ids": ids])
+        guard !checking, !Task.isCancelled else { return }
+        checking = true
+        defer { checking = false }
+
+        let changes = watch.changes ?? []
+        let permission = changes.isEmpty ? nil : await allowed()
+        let ids = await delivery.watch(changes, allowed: permission, post: post)
+        // An empty IDs list would mark the entire change log as notified.
+        if !ids.isEmpty {
+            do { try await client.post("api/watch", ["action": "notified", "ids": ids]) }
+            catch { log.error("Could not acknowledge watch notifications. Will retry.") }
         }
-        if let view: RegionalView = try? await client.get("api/propagation"), let alert = AlertPlanner.regional(view.job),
-           let ok = await allowed() {
-            if ok { await post(alert) }
-            log.notice("propagation finished; notification \(ok ? "posted" : "not shown, notifications are off")")
-            _ = try? await client.post("api/propagation", ["action": "notified"])
+        guard let view: RegionalView = try? await client.get("api/propagation"),
+              let job = view.job, job.status == "done", !job.notified else { return }
+        if await delivery.regional(job, allowed: allowed(), post: post) {
+            do { try await client.post("api/propagation", ["action": "notified", "started": job.started]) }
+            catch { log.error("Could not acknowledge propagation notification. Will retry.") }
         }
     }
 

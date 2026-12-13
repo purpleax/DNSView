@@ -17,9 +17,12 @@ import (
 const TagSnapshot = "snapshot"
 
 // snapshotTypes are the record types a snapshot reads at the name.
-var snapshotTypes = []uint16{
+var snapshotTypes = [...]uint16{
 	dns.TypeA, dns.TypeAAAA, dns.TypeCNAME, dns.TypeMX, dns.TypeTXT, dns.TypeNS, dns.TypeCAA, dns.TypeHTTPS, dns.TypeSOA,
 }
+
+// SnapshotTypeCount is the number of questions in a saved snapshot.
+const SnapshotTypeCount = len(snapshotTypes)
 
 // Where a snapshot's records were read.
 const (
@@ -85,8 +88,22 @@ func ValidateSnapshot(req SnapshotRequest) error {
 	if !strings.EqualFold(req.Before.Target, host) {
 		return fmt.Errorf("the earlier snapshot is of %s, not %s", req.Before.Target, host)
 	}
-	if _, ok := snapshotOf(req.Before); !ok {
+	before, ok := snapshotOf(req.Before)
+	if !ok || before.Records == nil {
 		return fmt.Errorf("the earlier snapshot holds no records to compare with")
+	}
+	known := make(map[string]bool, SnapshotTypeCount)
+	for _, t := range snapshotTypes {
+		known[engine.TypeName(t)] = true
+	}
+	for _, t := range before.Unread {
+		if !known[t] {
+			return fmt.Errorf("invalid or repeated unread record type %q in the earlier snapshot", t)
+		}
+		delete(known, t)
+	}
+	if len(known) == 0 {
+		return fmt.Errorf("the earlier snapshot has no readable record types. Choose a different snapshot")
 	}
 	return nil
 }
@@ -328,7 +345,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		return s
 	}
 
-	var diff []SnapDiff
+	diff := []SnapDiff{}
 	old := map[string]SnapRecord{}
 	for _, r := range before.Records {
 		old[r.Type+"\x00"+r.Data] = r
@@ -513,20 +530,30 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 	var all []engine.Source
 	for _, tt := range snapshotTypes {
 		t := engine.TypeName(tt)
-		// A type with no record in either snapshot has nothing to show.
-		has := false
-		for _, d := range diff {
-			has = has || d.Type == t
-		}
-		if !skip[t] && has {
+		// Include empty answers as evidence even when there are no diff rows.
+		// An unread earlier answer must never be labelled as an absent record.
+		if !skip[t] {
 			all = append(all, earlier(t), latest(t))
+		} else {
+			all = append(all, current[t])
 		}
 	}
 	head.Evidence[EvSources] = all
+	if len(skip) == len(snapshotTypes) {
+		head.Severity = SevError
+		head.Title = "Unable to compare snapshots of " + host
+		head.Explanation = "No record type was read successfully in both snapshots. Check the answers below and try again."
+		head.Plain = "The two copies have no settings that could be checked in both. Try again before drawing conclusions about changes."
+		return []engine.Finding{head}
+	}
 	if added+removed+ttls == 0 {
 		head.Title = fmt.Sprintf("Nothing has changed at %s since %s", host, when)
-		head.Explanation = fmt.Sprintf("Every one of the %s is the same as in the earlier snapshot.", plural(len(now.Records), "record", "records"))
-		head.Plain = fmt.Sprintf("Nothing is different at %s: all %s match the copy saved on %s.", host, plural(len(now.Records), "setting", "settings"), when)
+		head.Explanation = "The records match the earlier snapshot."
+		head.Plain = "The settings match the earlier copy."
+		if len(now.Records) == 0 {
+			head.Explanation = "Neither snapshot contained any records at this name."
+			head.Plain = "Both checks found no published settings for this name."
+		}
 		if serialOnly {
 			head.Explanation = "The records at this name are the same as in the earlier snapshot, though the zone has been edited elsewhere."
 		}
@@ -550,8 +577,16 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		}
 	}
 	if len(skip) > 0 {
-		head.Plain += fmt.Sprintf(" %s could not be compared because one of the copies is incomplete.", capital(plural(len(skip), "kind of setting", "kinds of setting")))
-		head.Explanation += fmt.Sprintf(" %s left out because one of the snapshots could not read them.", capital(join(keys(skip))+map[bool]string{true: " is", false: " are"}[len(skip) == 1]))
+		head.Severity = SevWarn
+		if added+removed+ttls == 0 {
+			head.Title = "Incomplete comparison of " + host
+			head.Explanation = "No changes were found among the record types read in both snapshots."
+			head.Plain = "The settings that could be checked in both copies match."
+		} else {
+			head.Title = "Incomplete comparison: " + head.Title
+		}
+		head.Explanation += " Record types excluded because a read failed in one or both snapshots: " + join(keys(skip)) + "."
+		head.Plain += fmt.Sprintf(" We could only compare %d of the %d kinds of setting.", len(snapshotTypes)-len(skip), len(snapshotTypes))
 	}
 	return append([]engine.Finding{head}, out...)
 }

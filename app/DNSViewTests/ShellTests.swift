@@ -55,7 +55,7 @@ final class ShellTests: XCTestCase {
 
     func testOnlyChangesNotYetNotifiedAreAnnounced() {
         let alerts = AlertPlanner.changes([change(1, notified: true), change(2)])
-        XCTAssertEqual(alerts, [Alert(id: "change-2", title: "example.test A changed", body: "Was: 192.0.2.1. Now: 192.0.2.2, 192.0.2.3.", tab: "watch")])
+        XCTAssertEqual(alerts, [Alert(id: "change-2", title: "example.test A changed", body: "Was: 192.0.2.1. Now: 192.0.2.2, 192.0.2.3.", tab: "watch", changeIDs: [2])])
         XCTAssertTrue(AlertPlanner.changes([change(1, notified: true)]).isEmpty)
     }
 
@@ -73,11 +73,74 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(AlertPlanner.changes([expiry]).first?.title, "example.test: registration changed")
     }
 
-    func testRegionalRunNotifiesOnceWhenDone() {
-        let done = RegionalJob(name: "example.test", type: "A", expected: "192.0.2.9", status: "done", notified: false)
-        XCTAssertEqual(AlertPlanner.regional(done)?.title, "example.test A has propagated")
-        XCTAssertNil(AlertPlanner.regional(RegionalJob(name: "example.test", type: "A", expected: "x", status: "done", notified: true)))
-        XCTAssertNil(AlertPlanner.regional(RegionalJob(name: "example.test", type: "A", expected: "x", status: "waiting", notified: false)))
+    @MainActor
+    func testWatchRetrySkipsAcceptedBanners() async {
+        let delivery = NotificationDelivery()
+        let batch = (1...7).map { change(Int64($0)) }
+        var posted: [String] = []
+        let first = await delivery.watch(batch, allowed: true) { alert in
+            posted.append(alert.id)
+            if alert.id == "change-2" { throw URLError(.timedOut) }
+        }
+        XCTAssertEqual(first, [1, 3, 4, 5, 6, 7])
+        XCTAssertEqual(posted.count, 5)
+        // The engine missed our acknowledgement and sends the full batch again.
+        posted.removeAll()
+        let retry = await delivery.watch(batch, allowed: true) { posted.append($0.id) }
+        XCTAssertEqual(posted, ["change-2"])
+        XCTAssertEqual(retry, [1, 2, 3, 4, 5, 6, 7])
+    }
+
+    @MainActor
+    func testFailedSummaryAndNotificationPermissions() async {
+        let delivery = NotificationDelivery()
+        let batch = (1...6).map { change(Int64($0)) }
+        let waiting = await delivery.watch(batch, allowed: nil) { _ in XCTFail() }
+        XCTAssertTrue(waiting.isEmpty)
+        let ids = await delivery.watch(batch, allowed: true) { alert in
+            if alert.changeIDs.count > 1 { throw URLError(.timedOut) }
+        }
+        XCTAssertEqual(ids, [1, 2, 3, 4])
+        let silenced = await delivery.watch(Array(batch.suffix(2)), allowed: false) { _ in XCTFail() }
+        XCTAssertEqual(silenced, [5, 6])
+        let retry = await delivery.watch(Array(batch.suffix(2)), allowed: true) { _ in XCTFail() }
+        XCTAssertEqual(retry, [5, 6])
+    }
+
+    @MainActor
+    func testRegionalRetryIsScopedToRun() async {
+        let delivery = NotificationDelivery()
+        func job(_ started: String) -> RegionalJob {
+            RegionalJob(started: started, rounds: [.init(probeAnswered: 3, probeRequested: 20)],
+                        name: "example.test", type: "A", expected: "192.0.2.9", status: "done", notified: false)
+        }
+        let failed = await delivery.regional(job("first"), allowed: true) { _ in throw URLError(.timedOut) }
+        XCTAssertFalse(failed)
+        var posted: [String] = []
+        for run in ["first", "first", "second"] {
+            let accepted = await delivery.regional(job(run), allowed: true) { posted.append($0.id) }
+            XCTAssertTrue(accepted)
+        }
+        XCTAssertEqual(posted, ["regional-first", "regional-second"])
+        let disabled = await delivery.regional(job("third"), allowed: false) { _ in XCTFail() }
+        XCTAssertTrue(disabled)
+    }
+
+    func testRegionalRunNotifiesOnceWhenDone() throws {
+        func alert(_ status: String, replies: Int, notified: Bool = false) throws -> Alert? {
+            let json = """
+            {"started":"2026-12-13T00:00:00Z","name":"example.test","type":"A","expected":"192.0.2.9","status":"\(status)","notified":\(notified),
+             "rounds":[{"probe_answered":1,"probe_requested":20},{"probe_answered":\(replies),"probe_requested":20}]}
+            """
+            return AlertPlanner.regional(try JSONDecoder().decode(RegionalJob.self, from: Data(json.utf8)))
+        }
+        let done = try XCTUnwrap(alert("done", replies: 2))
+        XCTAssertEqual(done.title, "example.test A matches at responding locations")
+        XCTAssertTrue(done.body.contains("2 of 20 regional probes answered"))
+        XCTAssertNil(try alert("done", replies: 0))
+        XCTAssertNil(try alert("done", replies: 2, notified: true))
+        XCTAssertNil(try alert("waiting", replies: 0))
+        XCTAssertNil(try alert("waiting", replies: 2))
         XCTAssertNil(AlertPlanner.regional(nil))
     }
 

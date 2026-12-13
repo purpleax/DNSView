@@ -148,3 +148,44 @@ func TestSnapshotValidation(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestSnapshotCoverage(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	e := treeEngine(h, h.Resolver)
+	const name = "empty.example.test"
+	empty := snapshot(t, e, name, nil)
+	same := snapshot(t, e, name, saved(t, empty))
+	if f := same.Findings[0]; f.Severity != checks.SevOK || !strings.Contains(f.Title, "Nothing has changed") {
+		t.Errorf("valid empty comparison: %s", f.Title)
+	}
+	before := saved(t, empty)
+	before.Findings[0].Evidence["unread"] = []string{"TXT"}
+	both(h, name, `empty.example.test. 300 IN TXT "new"`)
+	for _, changed := range []bool{false, true} {
+		if changed {
+			both(h, name, "empty.example.test. 300 IN A 192.0.2.10")
+		}
+		result := saved(t, snapshot(t, e, name, before))
+		f := result.Findings[0]
+		if f.Severity != checks.SevWarn || !strings.Contains(f.Title, "Incomplete comparison") || !strings.Contains(f.Explanation, "TXT") || strings.Contains(f.Plain, "Nothing is different") {
+			t.Errorf("partial comparison: %s / %s", f.Title, f.Explanation)
+		}
+		var diff []checks.SnapDiff
+		viaJSON(t, f.Evidence["diff"], &diff)
+		if !changed && len(diff) != 0 || changed && (len(diff) != 1 || diff[0].Type != "A" || diff[0].State != checks.DiffAdded || !strings.Contains(f.Title, "1 added")) {
+			t.Errorf("partial diff: %+v", diff)
+		}
+		if strings.Contains(f.Explanation, "Every one") {
+			t.Error("counted unread records")
+		}
+	}
+	failed := saved(t, empty)
+	failed.Target = "refused.example.test"
+	after := saved(t, snapshot(t, e, failed.Target, failed))
+	if f := after.Findings[0]; f.Severity != checks.SevError || !strings.Contains(f.Title, "Unable to compare") {
+		t.Errorf("failed read: %s", f.Title)
+	}
+	if err := checks.ValidateSnapshot(checks.SnapshotRequest{Name: failed.Target, Before: after}); err == nil {
+		t.Error("accepted wholly unreadable baseline")
+	}
+}
