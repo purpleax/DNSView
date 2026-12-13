@@ -2,7 +2,7 @@
 
 Baseline **v1.7.1** · 13 December 2026 · Proposed release order, with no fixed dates.
 
-**Next implementation task — DV-104.** DV-101 through DV-103 are implemented locally and awaiting merge.
+**Next implementation task — DV-104.** DV-101 through DV-103 merged into `main` in `0ee1273`.
 
 | Milestone | User outcome | Release check |
 | --- | --- | --- |
@@ -24,19 +24,19 @@ Keep the [product scope](spec.md#goal-and-scope) intact. The app stays local-fir
 
 ### First fixes
 
-- [ ] **DV-101 — Distinguish missing snapshot data from unchanged records.** In [snapshot.go](engine/checks/snapshot.go), compare only record types successfully read in both snapshots. Reject wholly unreadable baselines and exclude them from the comparison picker. Preserve valid empty answers.
-  - **Implemented locally, pending merge** — [Engine](engine/checks/snapshot_test.go), [disjoint reads](engine/checks/snapshot_internal_test.go), [history and picker](engine/api/saved_test.go) and [CLI](engine/cmd/dnsview/external_test.go) regression tests passed on 13 December 2026.
+- [x] **DV-101 — Distinguish missing snapshot data from unchanged records.** In [snapshot.go](engine/checks/snapshot.go), compare only record types successfully read in both snapshots. Reject wholly unreadable baselines and exclude them from the comparison picker. Preserve valid empty answers.
+  - **Verified** — [Engine](engine/checks/snapshot_test.go), [disjoint reads](engine/checks/snapshot_internal_test.go), [history and picker](engine/api/saved_test.go) and [CLI](engine/cmd/dnsview/external_test.go) regression tests passed on 13 December 2026.
   - **Regression cases** — All nine types unreadable or no overlap between reads yields “Unable to compare”. Partial overlap names omitted types and reports observed differences. Two complete, identical reads still succeed, including genuinely empty ones.
   - **Verify** — Cover the comparison in [snapshot_test.go](engine/checks/snapshot_test.go) and confirm the headline, saved result and CLI agree.
-- [ ] **DV-102 — Separate regional coverage from answer agreement.** In [regional.go](engine/checks/regional.go), count usable regional probe replies separately from public resolvers. Show answered, requested, matching and failed counts. Require at least one usable regional reply before declaring regional completion.
-  - **Implemented locally, pending merge** — [Probe coverage](engine/checks/external_test.go), [job recovery](engine/api/external_test.go), [CLI](engine/cmd/dnsview/external_test.go) and [notification](app/DNSViewTests/ShellTests.swift) tests passed on 13 December 2026.
+- [x] **DV-102 — Separate regional coverage from answer agreement.** In [regional.go](engine/checks/regional.go), count usable regional probe replies separately from public resolvers. Show answered, requested, matching and failed counts. Require at least one usable regional reply before declaring regional completion.
+  - **Verified** — [Probe coverage](engine/checks/external_test.go), [job recovery](engine/api/external_test.go), [CLI](engine/cmd/dnsview/external_test.go) and [notification](app/DNSViewTests/ShellTests.swift) tests passed on 13 December 2026.
   - **Regression cases** — Three matching public resolvers and six failed probes must keep the job incomplete and suppress the completion notification. Test zero replies, mixed old and new answers, partial coverage with agreement, and full agreement.
   - **Verify** — Cover the [regional fixtures](engine/checks/external_test.go), [job status](engine/api/external.go) and [notification policy](app/DNSView/Notifications.swift). Never describe unobserved regions as confirmed.
 
 ### Reliability and maintenance
 
-- [ ] **DV-103 — Handle notification failures.** Acknowledge successful submissions individually, retry transient failures without duplicate banners and preserve the existing policy for disabled notifications. Test a batch with one failure and a successful retry.
-  - **Implemented locally, pending merge** — [Submission and retry tests](app/DNSViewTests/ShellTests.swift), [pending change pagination](engine/api/saved_test.go) and [regional acknowledgement checks](engine/api/external_test.go) passed on 13 December 2026.
+- [x] **DV-103 — Handle notification failures.** Acknowledge successful submissions individually, retry transient failures without duplicate banners and preserve the existing policy for disabled notifications. Test a batch with one failure and a successful retry.
+  - **Verified** — [Submission and retry tests](app/DNSViewTests/ShellTests.swift), [pending change pagination](engine/api/saved_test.go) and [regional acknowledgement checks](engine/api/external_test.go) passed on 13 December 2026.
 - [ ] **DV-104 — Find older snapshots.** Filter by exact normalised hostname before applying the history limit. Add paging and distinguish loading failures from an empty list. Find a baseline with over 100 newer snapshots for other hosts.
 - [ ] **DV-105 — Give findings stable identifiers.** Add machine-readable codes and coverage where relevant, starting with snapshots and propagation. Old saved results still open. Tests verify that changing display text leaves the codes unchanged.
 - [ ] **DV-106 — Split the embedded interface into modules.** Extract shared styles, API calls and rendering from [index.html](engine/static/index.html), then migrate one feature at a time. Keep assets bundled and add UI smoke tests for navigation, running a check, opening history and exporting a result.
