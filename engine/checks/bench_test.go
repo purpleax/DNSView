@@ -59,6 +59,8 @@ func TestPercentiles(t *testing.T) {
 func TestBenchRanksResolvers(t *testing.T) {
 	defer checks.PaceForTest([]string{"example.test", "www.example.test", "mail.example.test"}, 0, 0)()
 	fast, mid, slow := testdns.Start(t), testdns.Start(t), testdns.Start(t)
+	// Loopback replies can round to zero at the engine's 0.1 ms precision.
+	fast.SetLatency(time.Millisecond)
 	mid.SetLatency(12 * time.Millisecond)
 	slow.SetLatency(30 * time.Millisecond)
 	e := engine.New(engine.Options{Timeout: time.Second})
