@@ -173,9 +173,24 @@ func Report(ctx context.Context, e *engine.Engine, ext *external.Client, req Rep
 				continue
 			}
 			res.Queries = append(res.Queries, p.res.Queries...)
+			// Once pooled, report queries cannot be attributed to their section.
+			// Preserve partial DNS coverage with the relevant finding.
+			var coverage *engine.Coverage
+			for _, q := range p.res.Queries {
+				if !q.UsableObservation() {
+					if coverage == nil {
+						coverage = &engine.Coverage{Unit: "queries", Requested: len(p.res.Queries), Answered: len(p.res.Queries)}
+					}
+					coverage.Answered--
+				}
+			}
 			for _, f := range p.res.Findings {
 				if p.keep != nil && !p.keep(f) {
 					continue
+				}
+				if coverage != nil && f.Coverage == nil {
+					f.Coverage = coverage
+					coverage = nil
 				}
 				ev := map[string]any{"section": sec, "about": p.res.Target}
 				for k, v := range f.Evidence {

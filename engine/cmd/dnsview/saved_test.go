@@ -180,3 +180,27 @@ func TestMarkdownFlag(t *testing.T) {
 		t.Errorf("profiles --md: %d %q", code, errb)
 	}
 }
+
+func TestDomainsCommand(t *testing.T) {
+	ownDB(t)
+	call := func(code int, args ...string) string {
+		t.Helper()
+		var out, errb bytes.Buffer
+		if got := run(append([]string{"domains"}, args...), nil, &out, &errb); got != code {
+			t.Fatalf("%v: %d %s", args, got, errb.String())
+		}
+		return out.String()
+	}
+	call(0, "add", "Example.test.", "--group", "Customer", "--tags", "one,two", "--notes", "contact", "--favourite")
+	call(1, "add", "example.test")
+	call(0, "edit", "example.test", "--tags=", "--unfavourite")
+	var rows []store.Domain
+	if err := json.Unmarshal([]byte(call(0, "--json")), &rows); err != nil || len(rows) != 1 || rows[0].Name != "example.test" || rows[0].Favourite || len(rows[0].Tags) > 0 || rows[0].Group != "Customer" || rows[0].Notes != "contact" {
+		t.Fatalf("list: %+v %v", rows, err)
+	}
+	call(2, "remove", "example.test", "--group", "unexpected")
+	call(0, "remove", "example.test")
+	if got := strings.TrimSpace(call(0, "list", "--json")); got != "[]" {
+		t.Errorf("after remove %s", got)
+	}
+}

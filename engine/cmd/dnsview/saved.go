@@ -23,7 +23,7 @@ import (
 // not apply to them.
 var notFeatures = map[string]bool{
 	"serve": true, "version": true, "--version": true, "system": true, "profiles": true,
-	"history": true, "watch": true, "help": true, "-h": true, "--help": true,
+	"domains": true, "history": true, "watch": true, "help": true, "-h": true, "--help": true,
 }
 
 // markdown runs a feature subcommand and prints its result as Markdown. It

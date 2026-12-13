@@ -62,7 +62,8 @@ type SnapDiff struct {
 	TTLAfter  uint32 `json:"ttl_after,omitempty"`
 }
 
-func snapshotTarget(name string) (string, error) {
+// SnapshotTarget returns the canonical hostname used to save and find snapshots.
+func SnapshotTarget(name string) (string, error) {
 	t, err := engine.ParseTarget(name)
 	if err != nil {
 		return "", err
@@ -75,7 +76,7 @@ func snapshotTarget(name string) (string, error) {
 
 // ValidateSnapshot checks the input; nothing is sent until it passes.
 func ValidateSnapshot(req SnapshotRequest) error {
-	host, err := snapshotTarget(req.Name)
+	host, err := SnapshotTarget(req.Name)
 	if err != nil {
 		return err
 	}
@@ -143,7 +144,7 @@ func Snapshot(ctx context.Context, e *engine.Engine, req SnapshotRequest, emit f
 	if err := ValidateSnapshot(req); err != nil {
 		return nil, err
 	}
-	host, _ := snapshotTarget(req.Name)
+	host, _ := SnapshotTarget(req.Name)
 	fqdn := canon(host)
 	res := &engine.Result{Feature: "snapshot", Target: host, Started: time.Now().UTC(), Findings: []engine.Finding{}}
 	start := time.Now()
@@ -236,26 +237,28 @@ func Snapshot(ctx context.Context, e *engine.Engine, req SnapshotRequest, emit f
 	if source == SnapResolver {
 		from = "the system resolver"
 	}
-	head := engine.Finding{Severity: SevOK,
+	head := engine.Finding{Code: "snapshot.capture.records", Coverage: &engine.Coverage{Unit: "record_types", Answered: SnapshotTypeCount - len(unread), Requested: SnapshotTypeCount}, Severity: SevOK,
 		Title:       fmt.Sprintf("Snapshot of %s: %s of %s", host, plural(len(records), "record", "records"), plural(len(types), "type", "types")),
 		Explanation: fmt.Sprintf("Read from %s on %s. Make the change, then compare with this snapshot to see exactly what differs.", from, res.Started.Format("2 January 2006 at 15:04 UTC")),
 		Plain:       fmt.Sprintf("A copy of the %s that %s publishes now has been saved. Make your change, then compare with this copy to see what is different.", plural(len(records), "setting", "settings"), host),
 		Evidence:    map[string]any{"records": records, "source": source, "zone": bare(zone), "unread": unread, EvSources: asked}}
 	if len(records) == 0 {
 		head.Severity = SevInfo
+		head.Code = "snapshot.capture.empty"
 		head.Title = fmt.Sprintf("Snapshot of %s: no records", host)
 		head.Explanation = fmt.Sprintf("Read from %s on %s. There is nothing at this name now; a later comparison will show whatever is added.", from, res.Started.Format("2 January 2006 at 15:04 UTC"))
 		head.Plain = fmt.Sprintf("%s has nothing published at the moment, and that has been saved. A later comparison will show anything that gets added.", host)
 	}
 	if len(unread) == len(snapshotTypes) {
 		head.Severity = SevError
+		head.Code = "snapshot.capture.failed"
 		head.Title = fmt.Sprintf("Could not read the records of %s", host)
 		head.Explanation = fmt.Sprintf("None of the questions put to %s got a usable answer, so this is not a snapshot to compare with.", from)
 		head.Plain = fmt.Sprintf("The settings of %s could not be read, so no usable copy was saved. Check the name and your connection, then take the snapshot again.", host)
 	}
 	res.Findings = append(res.Findings, head)
 	if source == SnapResolver {
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn,
+		res.Findings = append(res.Findings, engine.Finding{Code: "snapshot.source.resolver", Severity: SevWarn,
 			Title:       "Read through the system resolver, not the zone's nameservers",
 			Explanation: capital(fellBack) + ". The resolver may be answering from its cache, so a change can take up to the record's TTL to show here, and the TTLs are the time left in the cache and are not compared.",
 			Plain:       "The domain's own servers could not be asked, so this copy was read through this Mac's usual DNS service. It may be slightly out of date, so a very recent change might not show yet.",
@@ -266,7 +269,7 @@ func Snapshot(ctx context.Context, e *engine.Engine, req SnapshotRequest, emit f
 		for _, t := range unread {
 			failed = append(failed, byType[t])
 		}
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn,
+		res.Findings = append(res.Findings, engine.Finding{Code: "snapshot.capture.incomplete", Severity: SevWarn,
 			Title:       fmt.Sprintf("%s could not be read", capital(plural(len(unread), "record type", "record types"))),
 			Explanation: fmt.Sprintf("The questions for %s got no usable answer, so the snapshot says nothing about them and a comparison leaves them out.", join(unread)),
 			Plain:       fmt.Sprintf("%d of the %d kinds of setting could not be read, so this copy is incomplete and a comparison will leave those out. Take the snapshot again for a full copy.", len(unread), len(snapshotTypes)),
@@ -455,14 +458,16 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		was, is = append(was, list(t, DiffTTL)...), append(is, list(t, DiffTTL)...)
 		sort.Strings(was)
 		sort.Strings(is)
-		f := engine.Finding{Severity: SevInfo, Evidence: map[string]any{"type": t, "before": was, "after": is, "added": list(t, DiffAdded), "removed": list(t, DiffRemoved),
+		f := engine.Finding{Code: "snapshot.records.changed", Severity: SevInfo, Evidence: map[string]any{"type": t, "before": was, "after": is, "added": list(t, DiffAdded), "removed": list(t, DiffRemoved),
 			EvSources: []engine.Source{earlier(t), latest(t)}}}
 		switch {
 		case len(was) == 0:
+			f.Code = "snapshot.records.added"
 			f.Title = fmt.Sprintf("%s added: %s", plural(len(is), t+" record", t+" records"), strings.Join(is, ", "))
 			f.Explanation = fmt.Sprintf("There was no %s record at %s in the earlier snapshot.", t, host)
 			f.Plain = fmt.Sprintf("%s now has %s that it did not have before.", host, plural(len(is), plainKind(t)+" entry", plainKind(t)+" entries"))
 		case len(is) == 0:
+			f.Code = "snapshot.records.removed"
 			f.Title = fmt.Sprintf("%s removed: %s", plural(len(was), t+" record", t+" records"), strings.Join(was, ", "))
 			f.Explanation = fmt.Sprintf("%s has no %s record now.", host, t)
 			f.Plain = fmt.Sprintf("%s no longer has the %s it had before.", host, plural(len(was), plainKind(t)+" entry", plainKind(t)+" entries"))
@@ -509,7 +514,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 			}
 		}
 		if len(lines) > 0 {
-			out = append(out, engine.Finding{Severity: SevInfo,
+			out = append(out, engine.Finding{Code: "snapshot.ttl.changed", Severity: SevInfo,
 				Title:       fmt.Sprintf("%s changed on %s", capital(plural(len(lines), "TTL", "TTLs")), plural(len(lines), "record that is otherwise the same", "records that are otherwise the same")),
 				Explanation: capital(strings.Join(lines, "; ")) + ". A TTL is how long resolvers keep the answer before asking again.",
 				Plain:       fmt.Sprintf("How long answers are remembered has changed for %s. The values themselves are the same, so nothing points anywhere new.", plural(len(lines), "entry", "entries")),
@@ -519,14 +524,14 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		}
 	}
 	if serialOnly {
-		out = append(out, engine.Finding{Severity: SevInfo,
+		out = append(out, engine.Finding{Code: "snapshot.serial.changed", Severity: SevInfo,
 			Title:       fmt.Sprintf("The zone's serial moved from %s to %s", serialWas, serialIs),
 			Explanation: "The serial is the zone's version number, so the zone has been edited since the earlier snapshot. That alone is not a change at this name; any that were made are listed above.",
 			Plain:       "The domain's settings have been edited somewhere since the earlier copy. That alone does not change this name.",
 			Evidence:    map[string]any{"serial_before": serialWas, "serial_after": serialIs, EvSources: []engine.Source{earlier("SOA"), latest("SOA")}}})
 	}
 
-	head := engine.Finding{Severity: SevOK, Evidence: map[string]any{"diff": diff, "before_started": taken.UTC(), "added": added, "removed": removed, "ttl_changed": ttls, "skipped": keys(skip)}}
+	head := engine.Finding{Code: "snapshot.comparison.unchanged", Coverage: &engine.Coverage{Unit: "record_types", Answered: SnapshotTypeCount - len(skip), Requested: SnapshotTypeCount}, Severity: SevOK, Evidence: map[string]any{"diff": diff, "before_started": taken.UTC(), "added": added, "removed": removed, "ttl_changed": ttls, "skipped": keys(skip)}}
 	var all []engine.Source
 	for _, tt := range snapshotTypes {
 		t := engine.TypeName(tt)
@@ -541,6 +546,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 	head.Evidence[EvSources] = all
 	if len(skip) == len(snapshotTypes) {
 		head.Severity = SevError
+		head.Code = "snapshot.comparison.unavailable"
 		head.Title = "Unable to compare snapshots of " + host
 		head.Explanation = "No record type was read successfully in both snapshots. Check the answers below and try again."
 		head.Plain = "The two copies have no settings that could be checked in both. Try again before drawing conclusions about changes."
@@ -569,6 +575,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 			parts = append(parts, plural(ttls, "TTL changed", "TTLs changed"))
 		}
 		head.Severity = SevInfo
+		head.Code = "snapshot.comparison.changed"
 		head.Title = fmt.Sprintf("%s has changed since %s: %s", host, when, strings.Join(parts, ", "))
 		head.Plain = fmt.Sprintf("The settings of %s are different from the copy saved on %s: %d added, %d removed and %d kept with a new remembering time. The lines below say which.", host, when, added, removed, ttls)
 		head.Explanation = "The findings below say what differs, record type by record type. Both snapshots were read without a cache in between, so this is what the zone publishes, not what a resolver still remembers."
@@ -577,6 +584,7 @@ func compareSnapshots(host string, taken time.Time, before, now snapshotData, cu
 		}
 	}
 	if len(skip) > 0 {
+		head.Code = "snapshot.comparison.partial"
 		head.Severity = SevWarn
 		if added+removed+ttls == 0 {
 			head.Title = "Incomplete comparison of " + host

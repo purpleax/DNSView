@@ -30,6 +30,8 @@ type HistoryQuery struct {
 	// answers, ignoring case.
 	Text    string
 	Feature string
+	// ExactTarget matches the canonical stored name. Nil means all targets.
+	ExactTarget *string
 	// SnapshotTypeCount filters the picker to snapshots with a usable read.
 	SnapshotTypeCount int
 	// Before, when set, returns only runs older than this ID, for paging.
@@ -127,6 +129,10 @@ func (s *Store) History(q HistoryQuery) ([]HistoryItem, error) {
 	if q.Feature != "" {
 		where = append(where, "feature = ?")
 		args = append(args, q.Feature)
+	}
+	if q.ExactTarget != nil {
+		where = append(where, "target = ?")
+		args = append(args, *q.ExactTarget)
 	}
 	if q.SnapshotTypeCount > 0 {
 		// Use the latest read, not comparison severity. Older versions could

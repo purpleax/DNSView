@@ -117,6 +117,10 @@ func TestRejectsUntrustedRequests(t *testing.T) {
 	routes := []struct{ method, path, body string }{
 		{"GET", "/api/health", ""},
 		{"GET", "/api/log", ""},
+		{"GET", "/api/infrastructure?name=example.test", ""},
+		{"GET", "/api/dashboard?name=example.test", ""},
+		{"GET", "/api/domains", ""},
+		{"POST", "/api/domains", `{"action":"add","name":"example.test"}`},
 		{"POST", "/api/lookup", lookupBody},
 		{"POST", "/api/compare", lookupBody},
 		{"GET", "/api/profiles", ""},

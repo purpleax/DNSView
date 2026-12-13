@@ -155,8 +155,7 @@ const MaxText = 16 << 10
 
 // FetchText fetches a small text file and keeps up to MaxText bytes of it
 // in the last hop's Text. It follows up to two redirects. It is for files
-// published to be read by programs, such as security.txt, and is the only
-// place a response body is read.
+// published to be read by programs, such as security.txt.
 func (c *Client) FetchText(ctx context.Context, u *url.URL) WebHop {
 	var hop WebHop
 	for i := 0; i < 3; i++ {

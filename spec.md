@@ -46,7 +46,7 @@ Supporting choices:
 | DNS over HTTPS | Go standard `net/http` | A DoH query is a DNS message sent in an HTTPS request, so no extra library is needed |
 | DNS over QUIC | `quic-go` | The DNS library does not carry QUIC; this is the standard Go implementation |
 | Storage | SQLite through `modernc.org/sqlite` | Pure Go, so the engine stays a single file with no C toolchain |
-| UI | One embedded HTML file, vanilla JS, shown in a `WKWebView` | One UI serves the app window; no frontend build step |
+| UI | One embedded page assembled from HTML, CSS and vanilla JS, shown in a `WKWebView` | One UI serves the app window; no frontend build step |
 | Mac shell | SwiftUI app with `WKWebView` window and `MenuBarExtra` | Starts the Go engine as a bundled helper on a localhost port and hands it the launch token |
 | Notifications | `UserNotifications` framework from the shell | Proper system notifications with the app's name and icon |
 | Secrets | macOS Keychain | Provider API keys never sit in SQLite or config files |
@@ -145,13 +145,14 @@ The regional view is a sample, not a census: each probe reports what one network
   - If the nameservers cannot be found the system resolver is asked instead; the result says so, and TTLs are then not compared
   - Compare only record types successfully read in both snapshots. An empty answer counts as a successful read. A partial comparison warns and lists omitted types alongside any observed changes. With no shared readable types, the comparison reports an error and the CLI exits with code 1
   - A comparison carries the latest reading. The picker offers readings with at least one usable answer, even if a previous comparison had no overlap. Fully unreadable runs remain in history for diagnosis and cannot be used as baselines
+  - Filter saved snapshots by exact hostname before paging. Use the same normalisation as capture, including case, trailing dot and international names. An empty field shows all usable snapshots. Show 100 at a time, newest first. If loading fails, preserve the rows already shown and offer a retry
   - On the command line a snapshot is saved with `--json` and compared with `--compare FILE`, since the command line does not write to history
 - Web check: fetches one address over HTTPS (or HTTP, if that is what was entered) and follows up to 5 redirects, each of which is shown. Only the status, the response headers and the certificate are read; the body is not. It names the CDN, hosting platform, security products and server software the headers give away, from a built-in list, says when more than one layer answered, and reports the certificate's issuer, names and expiry, with a problem if a browser would refuse it or it has expired and a warning under 14 days. A cookie is recognised by its name; its value is never shown
 - Compare hosts: asks the host a site's DNS points at and another host, entered as an address or hostname, for the same address, 3 times each on fresh connections, connecting to the other host directly while naming the site. It compares the status, the redirect target, the headers that do not change with every request, who answered, the certificate the new host presents for the name, and the middle time to first byte. Redirects are reported, not followed. No DNS record is changed
-- Both of these connect to the website itself, which no other feature does. They run only when Run is pressed in their own section, or when the report's website box, which starts unticked, is ticked. Each request is sent with the User-Agent `dnsview/<version>` and nothing else about the user or the Mac, never through a proxy, and is written to the request log
-- Discovery report: a complete check of a domain on one page. It runs the hosting, vendor, email, DNSSEC and health checks, and keeps every finding, not only the problems. It opens with a summary in plain words and a list of what needs attention, then a security section, then one tile per area (website, email, DNS, subdomains, services in use, registration). After the summary it lists every vendor found anywhere in the report, grouped by what it does (CDN, hosting, DNS, receiving and sending email, security, website software, other services), with none left out: a domain that uses several CDNs across its names shows them all. The technical evidence for every statement is numbered and listed at the end. It is exportable as Markdown in the same order. Its subdomains (crt.sh), registration (the registry), network-owner lookup (Team Cymru) and the website's headers and certificate (the site itself) are each included only when ticked; all four are ticked by default in the page and off on the command line, where `--all` turns on all four
-- Every finding in every check carries a `plain` sentence beside its technical title and explanation: what it means for someone who does not work with DNS, without record types or protocol terms. The discovery report leads with it
-- Security: every protection of a domain that shows from outside, as its own section and as the security section of the discovery report. It runs the hosting, vendor and DNSSEC checks and, when the website box is ticked, the web check, and makes four kinds of request of its own: the CAA records, the DMARC record, an address lookup of eight usual sign-in subdomains (login, sso, auth, id, accounts, identity, signin, idp), one fetch of `/.well-known/security.txt` from the website, and requests for the site's sign-in pages. Sign-in pages are found three ways: links on the home page whose text or address says log in or sign in (at most 4, on the domain itself), seven usual addresses (`/login`, `/signin`, `/sign-in`, `/account/login`, `/user/login`, `/auth/login`, `/wp-login.php`) and the sign-in subdomains that exist; at most 14 are requested, and only the status, headers and certificate of each are read. An address that cannot exist is asked for first, and the usual addresses are tried only when the site answers it with 404 or 410. When the site refuses it (401, 403 or 429) the bot-management row says requests are being refused, without naming a product. What the sign-in pages give away counts towards bot management, web firewall and the content-policy rows, since bot defence is often switched on only there. A sign-in link that leaves the domain is not followed; its hostname names the sign-in provider when it belongs to one. Each kind of protection is one row with plain wording, the products or settings seen and a state (found, partial, none visible, not checked):
+- Web check and Compare hosts contact the destinations when run. Discovery report and Security also contact websites when their website option is enabled. Website requests use `dnsview/<version>` and are logged by the engine.
+- Discovery report: a complete check of a domain on one page. It runs the hosting, vendor, email, DNSSEC and health checks, and keeps every finding, not only the problems. It opens with a summary in plain words and a list of what needs attention, then a security section, then one tile per area (website, email, DNS, subdomains, services in use, registration). After the summary it lists every vendor found anywhere in the report, grouped by what it does (CDN, hosting, DNS, receiving and sending email, security, website software, other services), with none left out: a domain that uses several CDNs across its names shows them all. The technical evidence for every statement is numbered and listed at the end. It is exportable as Markdown in the same order. Its subdomains (crt.sh), registration (the registry), network-owner lookup (Team Cymru) and website checks (including the security section) are each included only when ticked; all four are ticked by default in the page and off on the command line, where `--all` turns on all four
+- Every finding in every check carries a `plain` sentence beside its technical title and explanation: what it means for someone who does not work with DNS, without record types or protocol terms. The app leads with plain wording and keeps technical explanations and sources available underneath
+- Security: every protection of a domain that shows from outside, as its own section and as the security section of the discovery report. It runs the hosting, vendor and DNSSEC checks and, when the website box is ticked, the web check, and makes these requests: the CAA records, the DMARC record, an address lookup of eight usual sign-in subdomains (login, sso, auth, id, accounts, identity, signin, idp), when website checks are enabled, a fetch of `/.well-known/security.txt` from the website, and requests for the site's sign-in pages. Sign-in pages are found three ways: links on the home page whose text or address says log in or sign in (at most 4, on the domain itself), seven usual addresses (`/login`, `/signin`, `/sign-in`, `/account/login`, `/user/login`, `/auth/login`, `/wp-login.php`) and the sign-in subdomains that exist; at most 14 are requested, and only the status, headers and certificate of each are read. An address that cannot exist is asked for first, and the usual addresses are tried only when the site answers it with 404 or 410. When the site refuses it (401, 403 or 429) the bot-management row says requests are being refused, without naming a product. What the sign-in pages give away counts towards bot management, web firewall and the content-policy rows, since bot defence is often switched on only there. A sign-in link that leaves the domain is not followed; its hostname names the sign-in provider when it belongs to one. Each kind of protection is one row with plain wording, the products or settings seen and a state (found, partial, none visible, not checked):
   - the sign-in pages found and checked
   - bot management and web firewalls, from response headers and cookie names, and from the alias or network a firewall service is reached through
   - attack absorption, from every delivery network in front of the site
@@ -171,9 +172,33 @@ The regional view is a sample, not a census: each probe reports what one network
 - Paste a list of names, pick record types, get one results table
 - Export to CSV or JSON
 
-### 10. Watch and history
+### 10. Saved domains, watches and history
 
-- Saved names re-checked on an interval while dnsview is running
+#### Dashboard
+
+- A separate Dashboard tab lists saved domains with favourites first. The six cards read local history and watch changes. Opening a tool prefills its name and waits for Run. Evidence links reopen the original history ID.
+- The most recent observation by start time wins, with history ID breaking ties. DNS uses Single lookup, Health or the report DNS section. Email, Web check, Registration and Vendors supply their respective cards alongside matching Discovery report sections. Omitted sections leave previous observations at their original dates. A more recent failed check remains visible.
+- Match canonical hostnames exactly, including the host of a Web check URL. Ignore certificates from other redirect hosts. Registration can use the registered parent domain. Recent changes shows the latest explicit snapshot comparison and the latest watch event with before and after values. Reading the dashboard leaves notifications unread.
+- Stale thresholds are 24 hours for DNS, email, providers and changes, and 7 days for certificates and registration. A result can be both stale and incomplete. New reports preserve partial query coverage by section. Older runs can only reveal gaps recorded in their findings. A comparison without coverage is marked incomplete.
+
+#### Infrastructure
+
+- The Infrastructure tab and the Dashboard link open a local map for a saved domain. Start with the main name, search discovered subdomains or show all. Switching between Diagram and Paths retains the selected connection.
+- Eligible runs target the selected domain or a descendant. They include lookups, comparisons, Health, Email, Vendors, snapshots, Discovery reports, CDN and hosting, subdomain searches, DNSSEC and traces. Links to external names follow evidence present in those runs. The map does not resolve missing targets.
+- Combined mode processes runs by descending observation time, breaking ties by history ID. Keep one observation per owner and record type, retaining multiple answers within that run. Failed and negative observations prevent older answers from reappearing for the same question. Single-run mode only uses the chosen history ID.
+- Show NS, CNAME, A, AAAA and MX including mail priority and null MX. The record owner supplies the origin of each link. Local provider rules label inferences separately. Select a link for its source, time and saved evidence.
+- Stop a path at an address, null MX, loop or missing evidence. The display limits traversal to 32 links per path and 2,000 paths per selection and flags the limit. Subdomain filtering runs before traversal.
+
+#### Saved domains
+
+- Saved domains use the full lower-case ASCII hostname as a unique key. Unicode and Punycode spellings match, a final dot is ignored and subdomains remain distinct. IP addresses are excluded.
+- Each entry has a favourite flag, one optional group, case-insensitive tags and free-text notes. Favourites sort first, then names alphabetically. The app and CLI share SQLite storage.
+- Save beside Run opens a prefilled form. Existing names open for editing with their saved details. Changes are written only on confirmation.
+- Saving, editing, selecting and removing entries issue no external requests. Removing an entry preserves watches and history. Clearing history preserves the list.
+
+#### Watches and history
+
+- Watched names are rechecked on an interval while dnsview is running
 - Change log with before and after, and a macOS notification on change
 - The Mac app polls the oldest pending changes in batches of up to 200 every 30 seconds. Each banner covers one change or a summary of the remaining changes after the first four. A successful submission acknowledges just the changes covered by that banner
 - Failed submissions retry on the next poll. If the engine misses an acknowledgement, the running app retries it without resubmitting the banner. Regional acknowledgements identify the run by start time
@@ -224,9 +249,9 @@ A Go engine with a local API, wrapped by a Swift app; the same engine binary is 
 | Engine | `engine/` (Go) | Builds queries, sends them over the chosen transport, returns structured results. No UI or storage code |
 | Checks | `checks/` (Go) | Trace, propagation, DNSSEC, health, email and benchmark logic, each built from engine calls |
 | External data | `external/` (Go) | RDAP/WHOIS, certificate transparency search, ASN lookup, the Globalping client and the provider interface with its Porkbun client |
-| Store | `store/` (Go) | SQLite: resolver profiles, history, watch list, change log, benchmark runs, propagation runs |
+| Store | `store/` (Go) | SQLite: resolver profiles, saved domains, history, watch list, change log, benchmark runs, propagation runs |
 | API | `api/` (Go) | JSON endpoints on `127.0.0.1`; streams partial results so slow resolvers do not block the page |
-| UI | `static/index.html` | Embedded single page; calls the API only |
+| UI | `static/` | Embedded single page; calls the API only |
 | CLI | `cmd/` (Go) | `dnsview example.com`, `dnsview compare`, `dnsview trace`, `dnsview bench` and the rest |
 | Mac shell | `DNSView.app` (Swift) | Launches and stops the engine, hosts the UI in a window, runs the menu bar icon, sends notifications, reads the Keychain |
 
@@ -244,7 +269,7 @@ Rules that keep it maintainable:
 An app window with one input bar and a tab per feature area, plus a menu bar icon for quick checks.
 
 - Input bar: name or IP, record type picker, resolver set picker, Run
-- Tabs: Overview, Compare, Trace, Propagation, DNSSEC, Health, Email, CDN & Hosting (the edge and CDN view), Performance, Subdomains, Registration, Provider, Bulk, Watch, History, This Mac, Settings. They are listed in a sidebar, grouped by purpose: Look up, Discover a domain, Troubleshoot, Change and cutover, Monitor and This Mac
+- Sidebar groups follow tasks. Look up records, Diagnose DNS, Explore a domain, Plan a change, Track changes and Manage DNSView share one input. Switching sections preserves the typed name. Opening a saved hostname result restores its target.
 - Overview runs the common lookups and a short health summary, with links into the detailed tabs
 - Menu bar: a quick lookup field, the last few results, watch-list status and a button to open the window
 - Every result row has a copy button and a "show raw" toggle
@@ -260,10 +285,12 @@ dnsview contacts only the servers a feature needs, and only when you run that fe
 - The engine binds to `127.0.0.1` only, never the LAN
 - The API checks the `Host` and `Origin` headers and requires a per-launch token, so a web page or another local app cannot drive it
 - No telemetry, no automatic update checks, no CDN assets; the UI works offline. The Mac app asks GitHub for the latest release only when the user chooses Check for Updates, and installs a download only if it is signed by the same Developer ID team as the running app and notarised by Apple
-- A visible request log lists everything sent: time, destination, transport, question
+- Request log displays the latest 1,000 engine entries in memory, including DNS, web and external service requests. It shows time, destination, transport and question or request path, which can include URL parameters. The Mac updater runs separately.
 - Names you look up go to the resolvers you chose; the UI says so next to the public-resolver set
-- Five features call third parties and run on request only: regional propagation, network-owner lookup, certificate transparency search, RDAP/WHOIS and the provider view
-- Two features connect to the website being looked at, over HTTP or HTTPS, and run on request only: the web check and the host comparison. The discovery report and the security check run the web check too unless its box is unticked. The body of a response is read in two places only, both in the security check: `/.well-known/security.txt`, a file published to be read by tools (at most 16 KB), and the home page (at most 512 KB), which is read only to find the links to its sign-in pages. Nothing else of the page is kept or shown. The web check may follow a redirect to a host that was not entered, up to 5 times; every host contacted is shown in the result and in the request log. The discovery report includes the web check only when its box is ticked; the box starts ticked in the page and is off on the command line. Overview and the other sections never connect to a website
+- Regional propagation asks Globalping and public resolvers. Subdomain discovery uses crt.sh. Registration and daily expiry watches use IANA and registry RDAP or WHOIS services. Address and network owner lookups use DNS under Team Cymru. Provider records reads from Porkbun. Watches and regional checks can repeat while the app is open.
+- Web check follows up to five redirects, including to other hosts. Compare hosts makes three requests to each of the two destinations and follows no redirects. These checks inspect headers and certificates without reading page content.
+- Discovery report and Security run DNS checks even when optional requests are off. Their website and owner options, and the report’s subdomains and registration options, start enabled in the app. The CLI requires explicit flags or `--all`.
+- With website checks enabled, both can contact the domain, www, sign-in pages and redirect destinations. They read up to 16 KiB of `security.txt` (up to two redirects) and 512 KiB of home page content to locate links. The page body is not saved. Requests may include a missing-page check. Overview does not run website checks.
 - Provider API keys are stored in the Keychain and used read-only; dnsview never writes to a provider
 - Bulk and benchmark runs are rate-limited
 - Input is validated as a hostname or IP before any query is built
@@ -360,6 +387,10 @@ UI and menu bar to engine:
 - `POST /api/<feature>` starts a run for each feature: `lookup`, `compare`, `trace`, `propagation`, `dnssec`, `health`, `email`, `edge`, `bulk`, `bench`, `subdomains`, `registration`, `provider`, `cutover`, `snapshot`, `web`, `hosts`
 - `GET /api/services` returns the built-in list of CDNs and hosting services, for the provider picker; it looks nothing up
 - Long runs return a run ID at once and stream results from `GET /api/runs/<id>/events` as server-sent events
+- `GET /api/history?feature=snapshot&baselines=1` lists usable snapshots. Optional `host` selects the exact hostname and `before` is an exclusive history ID cursor
+- `GET /api/infrastructure?name=example.com` returns eligible runs, root names and connections. Optional `id` restricts evidence to one eligible run.
+- `GET /api/dashboard?name=example.com` returns the canonical name, available section summaries with source IDs and timestamps, and the latest matching watch event. No check runs.
+- `GET /api/domains` returns a `domains` array. Optional `prefill` also returns the `canonical` hostname for valid input so the form can find an existing entry. POST accepts `action` (add, edit or remove), `name` and optional `favourite`, `group`, `tags` (array) and `notes`. Edits retain omitted fields. A duplicate add returns 409. Editing or removing an unknown name returns 404.
 - `GET` and `POST` on `/api/profiles`, `/api/watch`, `/api/history` and `/api/settings` manage stored data
 - `GET /api/system` returns the This Mac view; `GET /api/log` returns the request log
 
@@ -369,6 +400,16 @@ CLI:
 - The CLI runs the engine in-process and needs neither the app nor the server
 - `--json` on every subcommand prints the same structure the API returns
 - The app's menu offers "Install command-line tool", which links the bundled binary into `/usr/local/bin`
+
+Finding identifiers are stable across changes to titles, wording and severity. Consumers should read `code` alongside the target and, where relevant, `evidence.type`. Treat absent codes or coverage as unknown, including when reopening older history. Preserve unfamiliar codes in exports.
+
+| Finding family | Example codes | Coverage on the headline |
+| --- | --- | --- |
+| Snapshot | `snapshot.capture.empty`, `snapshot.comparison.partial`, `snapshot.records.added` | Record types read successfully, in both snapshots for a comparison |
+| Authoritative propagation | `propagation.servers`, `propagation.serial.different`, `propagation.answers.same` | Nameservers answering authoritatively for the zone out of those asked |
+| Regional propagation | `regional.agreed`, `regional.mixed`, `regional.no_probes`, `regional.unavailable` | Usable probe and public resolver replies out of all requested locations |
+
+Optional `coverage` includes `unit`, `answered` and `requested`. A successful empty DNS answer counts. For regional agreement use `evidence.round` separately from coverage.
 
 Result shape, shared by every check:
 
@@ -410,10 +451,10 @@ Starting values, all editable in Settings, and every outside service the app may
 | Globalping | Regional propagation | `api.globalping.io` |
 | crt.sh | Subdomain discovery | `crt.sh` |
 | IANA RDAP bootstrap and registry RDAP servers | Registration data | `data.iana.org`, then the registry it names |
-| WHOIS servers | Registration data fallback | Port 43 at the registry's WHOIS host |
-| Team Cymru IP-to-ASN | Network owner | DNS queries under `origin.asn.cymru.com` |
+| WHOIS servers | Registration data fallback | IANA and registry WHOIS hosts on port 43 |
+| Team Cymru IP-to-ASN | Network owner | DNS queries under `asn.cymru.com`, including `origin` and `origin6` |
 | Porkbun API | Provider view | `api.porkbun.com` |
-| The website entered, and any it redirects to | Web check, Compare hosts, the report's website box | Port 443 or 80 of that host, or of the new host entered in Compare hosts |
+| The website entered, and any it redirects to | Web check, Compare hosts, optional website checks in Security and Discovery report | Port 443 or 80 of that host, or of the new host entered in Compare hosts |
 | GitHub | Check for Updates, on request only | `api.github.com` for the latest release, then `github.com` for the download |
 
 The build must confirm each address and API path against the service's current documentation before use. Not every public resolver offers DNS over QUIC, so that transport is tested against one that does.
@@ -433,7 +474,9 @@ dnsview/
     external/              RDAP/WHOIS, crt.sh, ASN, Globalping, provider interface, Porkbun client
     store/                 SQLite schema and queries
     api/                   local JSON API, token check, event streams
-    static/index.html      embedded UI
+    static/index.html      embedded page and ordered asset list
+    static/styles.css      shared styles
+    static/js/             shared scripts and feature views under features/
     static/world.svg       embedded map for regional propagation
   app/                     Xcode project
     DNSView/App.swift            app entry, window and menu bar scenes

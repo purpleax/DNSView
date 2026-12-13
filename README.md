@@ -35,13 +35,55 @@ To update later, choose **Check for Updates…** from the DNSView menu. The app 
 
 To use it from Terminal as well, choose **Install Command-Line Tool…** from the DNSView menu, then run `dnsview --help`.
 
+## Saved domains
+
+Click **Save** beside **Run** to review the current hostname and any existing details. Click **Save** in the form to confirm, or **Cancel** to leave the list unchanged. You can also open **Saved domains → Add domain**. Assign one optional group, add comma-separated tags and keep notes. Star favourites to put them first. Search across names, groups, tags and notes, or filter by group and favourites.
+
+**Use in Overview** fills in the name. Only **Run** starts a lookup. Removing a saved domain leaves its history and watches intact.
+
+The CLI shares the app’s local list.
+
+```sh
+dnsview domains add example.com --group Work --tags web,prod --favourite
+dnsview domains edit example.com --notes "Check after migration"
+dnsview domains --json
+dnsview domains remove example.com
+```
+
+Notes are plain text in the local database. Command-line arguments can also appear in shell history. Keep secrets out of notes.
+
+## Domain dashboard
+
+Open **Dashboard** and choose a saved domain. Six cards show DNS, email, certificate, registration, providers and recent changes. Each card shows the source and time of the latest relevant saved check or Discovery report section. **View evidence** opens the saved run. Expand a watch event to see the previous and new values.
+
+**Recent** describes the age of the evidence. Check the finding for any problems. DNS, email, providers and changes become **Stale** after 24 hours. Certificate and registration results become stale after 7 days. **Incomplete** flags gaps in a saved check. **Missing** means there is no matching evidence.
+
+Opening the dashboard uses local data only. To update a card, open its tool, review the options and press **Run**. Return to Dashboard to see the saved result.
+
+## Infrastructure
+
+Open **Infrastructure** from the sidebar or the selected domain’s Dashboard. **Diagram** connects nameservers, mail servers, aliases and addresses. **Paths** groups the same connections by route. Search discovered subdomains or choose **Show all** to include them.
+
+Select a connection to see its record type, source and time. **View evidence** reopens the saved run. Provider names are inferred from hostnames using local rules. A shared target appears once in the diagram. Loops and paths with missing evidence are marked.
+
+**Combined evidence** uses the latest saved observation for each hostname and record type. These records may have been seen at different times. Choose one run to restrict the view to its evidence. Both modes work offline.
+
 ## Privacy
 
-- The engine listens on `127.0.0.1` only, on a random port, and every request needs a token made fresh at each launch.
-- There is no telemetry and nothing loaded from a CDN. The app never checks for updates by itself: it asks GitHub for the latest release only when you choose **Check for Updates…** from the DNSView menu.
-- DNS queries go to the resolvers and nameservers you ask about. Five features contact other services, and only when you run them: regional propagation, network-owner lookup, subdomain discovery, registration data and the provider view. [spec.md](spec.md) lists every service and address under "Defaults and external services".
-- Every query the app sends appears in its request log.
-- Porkbun keys and the optional Globalping token are kept in the macOS Keychain and handed to the engine in memory. dnsview never writes to a provider.
+DNSView stores history on this Mac. The app connects to its engine on a random loopback port with a per-launch API token. Opening saved results makes no external requests. There is no telemetry or remote UI content.
+
+| When you run a check | Where requests go |
+| --- | --- |
+| DNS tools and watches | Selected or system resolvers and, where needed, authoritative nameservers. Watches repeat while the app is open. |
+| Regional propagation | Globalping and three public resolvers receive the name and record type. Checks repeat until completion, cancellation or timeout. |
+| Web check and Compare hosts | Web check contacts the site and follows up to five redirects, which can lead to other hosts. Compare hosts contacts both destinations directly without following redirects. |
+| Discovery report and Security | Both run DNS checks. Optional website checks contact the site and redirects, read headers, certificates, `security.txt` and part of the home page, and request sign-in pages. Optional network identification uses Team Cymru. Discovery can also request subdomains and registration data. |
+| Subdomains, registration and network owners | crt.sh receives the domain. Registration and expiry watches use IANA and registry services. Network lookups send address or network information through DNS to Team Cymru. |
+| Provider records and updates | Provider records reads from Porkbun. **Check for Updates…** contacts GitHub only when requested. |
+
+The optional checks in Discovery report and Security start **on in the app**. Untick any you want to skip before pressing Run. In the CLI, enable individual options or use `--all`. See the [service list](spec.md#defaults-and-external-services) for details.
+
+The Request log shows recent engine activity, including DNS questions, destinations and web request paths. URLs can include query strings. Avoid entering private tokens in URLs. Review saved results before sharing exports. Porkbun credentials and the optional Globalping token stay in Keychain and are passed to the engine in memory.
 
 ## Build from source
 
@@ -52,7 +94,11 @@ make build      # the engine and CLI, at bin/dnsview
 make test       # Go tests; they pass offline
 make app        # build/DNSView.app, signed for this Mac only
 make app-test   # Swift tests
+make race-test  # Go race detector
+make ui-test    # WebKit against local DNS and temporary history
 ```
+
+[CI](.github/workflows/verify.yml) runs on pushes and pull requests. It downloads Go dependencies before running the offline suite. If the runner lacks macOS 27 and Xcode 27 on Apple Silicon, the summary records the skipped Swift suite. Before release, run `make app-test` and `make ui-test` on a compatible Mac and record any skipped tests separately. The live updater test requires an explicit disposable signed app copy and contacts GitHub. See [the test instructions](app/DNSViewTests/ShellTests.swift).
 
 `make sign` produces the signed, notarised disk image. It needs your own Developer ID certificate and a `notarytool` keychain profile; see [scripts/sign-and-notarise.sh](scripts/sign-and-notarise.sh).
 

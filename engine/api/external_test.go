@@ -133,6 +133,10 @@ func startWorld(t *testing.T) *world {
 	}
 	eng := engine.New(engine.Options{Timeout: 300 * time.Millisecond, Retries: -1, SystemServers: []string{tree.Resolver.Addr}, AddrMap: tree.AddrMap})
 	out := &outside{gpAnswer: "192.0.2.10"}
+	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(site.Close)
 	srv := httptest.NewServer(http.HandlerFunc(out.serve))
 	t.Cleanup(srv.Close)
 
@@ -143,8 +147,10 @@ func startWorld(t *testing.T) *world {
 	port := ln.Addr().(*net.TCPAddr).Port
 	db := testStore(t)
 	app := api.New(eng, db, token, port, "test")
-	app.SetExternal(external.New(external.Options{Log: eng.Log(), AllowHTTP: true, RDAPBootstrap: srv.URL + "/iana/dns.json",
-		CrtSh: srv.URL + "/crt/", CertPause: time.Millisecond, Globalping: srv.URL + "/gp", Porkbun: srv.URL + "/pb",
+	app.SetExternal(external.New(external.Options{Log: eng.Log(), AllowHTTP: true,
+		WebAddr:       func(string) string { return site.Listener.Addr().String() },
+		RDAPBootstrap: srv.URL + "/iana/dns.json",
+		CrtSh:         srv.URL + "/crt/", CertPause: time.Millisecond, Globalping: srv.URL + "/gp", Porkbun: srv.URL + "/pb",
 		WhoisRoot: "whois.root.test", WhoisAddr: func(string) string { return "127.0.0.1:1" }}))
 	w := &world{app: app, out: out, tree: tree}
 	app.SetCredentials(func() external.Credentials {
@@ -561,5 +567,60 @@ func TestRegionalWaitsForProbeCoverage(t *testing.T) {
 	st = w.waitFor(t, "a real probe reply", func(s regionalState) bool { return s.Job.Status == "done" })
 	if len(st.Job.Rounds) < 2 || st.Job.Completed == "" {
 		t.Error("missing recovery round")
+	}
+}
+
+// TestOptionalRequestLog checks the same log displayed in the app. Each
+// independent option runs with all the others off, against local fixtures.
+func TestOptionalRequestLog(t *testing.T) {
+	for _, feature := range []string{"report", "security"} {
+		options := []string{"none", "web", "owner"}
+		if feature == "report" {
+			options = append(options, "registration", "subdomains")
+		}
+		for _, option := range options {
+			t.Run(feature+"/"+option, func(t *testing.T) {
+				w := startWorld(t)
+				req := map[string]any{"name": "example.test"}
+				if option != "none" {
+					req[option] = true
+				}
+				body, err := json.Marshal(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.start(t, "/api/"+feature, string(body))
+				var log struct {
+					Entries []engine.LogEntry `json:"entries"`
+				}
+				if w.get(t, "/api/log", &log) != 200 || len(log.Entries) == 0 {
+					t.Fatal("missing request log")
+				}
+				seen := map[string]bool{}
+				for _, entry := range log.Entries {
+					switch {
+					case strings.Contains(entry.Question, ".cymru.com"):
+						seen["owner"] = true
+					case strings.HasPrefix(entry.Question, "GET /crt/"):
+						seen["subdomains"] = true
+					case strings.HasPrefix(entry.Question, "GET /rdap/"):
+						seen["registration"] = true
+					case strings.HasPrefix(entry.Question, "GET /iana/"):
+						seen["bootstrap"] = true
+					case entry.Transport == "https" || entry.Transport == "http":
+						seen["web"] = true
+						if entry.Question == "GET /.well-known/security.txt" {
+							seen["contact"] = true
+						}
+					}
+				}
+				for _, key := range []string{"web", "owner", "registration", "subdomains", "contact", "bootstrap"} {
+					want := option == key || (option == "web" && key == "contact") || (option == "registration" && key == "bootstrap")
+					if seen[key] != want {
+						t.Errorf("logged %s = %v, want %v. Observed %v", key, seen[key], want, seen)
+					}
+				}
+			})
+		}
 	}
 }

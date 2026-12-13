@@ -62,6 +62,18 @@ func (s *Server) handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hq := store.HistoryQuery{Text: q.Get("q"), Feature: q.Get("feature")}
+	if raw := q.Get("host"); raw != "" {
+		if hq.Feature != "snapshot" {
+			writeError(w, http.StatusBadRequest, "the host filter requires feature=snapshot")
+			return
+		}
+		host, err := checks.SnapshotTarget(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		hq.ExactTarget = &host
+	}
 	if hq.Feature == "snapshot" && q.Get("baselines") == "1" {
 		hq.SnapshotTypeCount = checks.SnapshotTypeCount
 	}

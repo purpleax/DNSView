@@ -7,7 +7,7 @@ GOENV := GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
 XCODE ?= /Applications/Xcode.app/Contents/Developer
 XCB := DEVELOPER_DIR=$(XCODE) xcodebuild -project app/DNSView.xcodeproj -scheme DNSView -derivedDataPath build/xcode
 
-.PHONY: build test app app-test icon licences sign clean
+.PHONY: build test app app-test ui-test race-test icon licences sign clean
 
 # Builds the engine binary, which is also the CLI, to bin/dnsview.
 build:
@@ -16,6 +16,13 @@ build:
 # Runs every Go test. They use a local test DNS server and pass offline.
 test:
 	cd engine && go vet ./... && go test -count=1 ./...
+
+race-test:
+	cd engine && go test -race -count=1 ./...
+
+# Real WebKit, local API, disposable DNS and history fixtures.
+ui-test:
+	cd engine && DEVELOPER_DIR=$(XCODE) go test -tags ui -run '^TestEmbeddedUI$$' -count=1 -v ./api
 
 # Builds build/DNSView.app with the engine inside it. The result is signed
 # for this Mac only; "make sign" makes the copy to share.

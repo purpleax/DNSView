@@ -466,3 +466,49 @@ func TestPendingNotificationsAcrossPages(t *testing.T) {
 		t.Fatal("ordinary history should remain newest first")
 	}
 }
+
+func TestSnapshotHistoryByHost(t *testing.T) {
+	h := start(t)
+	save := func(target string) int64 {
+		t.Helper()
+		id, err := h.db.AddHistory(&engine.Result{
+			Feature: "snapshot", Target: target, Started: time.Now(),
+			Findings: []engine.Finding{{Title: "example.test", Evidence: map[string]any{"records": []string{}}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	oldest := save("example.test")
+	newer := save("example.test")
+	for range 105 {
+		save("www.example.test")
+	}
+	unicodeID := save("xn--bcher-kva.test")
+	const picker = "/api/history?feature=snapshot&baselines=1&host="
+	page := func(query string, want ...int64) {
+		t.Helper()
+		var got historyList
+		if code := h.get(t, picker+query, &got); code != 200 || len(got.Items) != len(want) {
+			t.Fatalf("%s: status %d, got %d items, want %d", query, code, len(got.Items), len(want))
+		}
+		for i, id := range want {
+			if got.Items[i].ID != id {
+				t.Errorf("%s: got ID %d, want %d", query, got.Items[i].ID, id)
+			}
+		}
+	}
+	page("%20ExAmPlE.TEST.%20&limit=100", newer, oldest)
+	page("example.test&limit=1", newer)
+	save("example.test")
+	page(fmt.Sprintf("example.test&limit=1&before=%d", newer), oldest)
+	page(fmt.Sprintf("example.test&before=%d", oldest))
+	page("b%C3%BCcher.test.", unicodeID)
+	page("missing.test")
+	for _, bad := range []string{"192.0.2.1", "bad..test"} {
+		if code := h.get(t, picker+bad, nil); code != 400 {
+			t.Errorf("%q: got %d, want 400", bad, code)
+		}
+	}
+}

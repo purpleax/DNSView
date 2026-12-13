@@ -1102,6 +1102,16 @@ func TestRegionalRequiresProbeAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireSourced(t, res)
+			head := saved(t, res).Findings[0]
+			code := "regional.agreed"
+			if want == 0 {
+				code = "regional.unavailable"
+			} else if tc.responding == 0 {
+				code = "regional.no_probes"
+			}
+			if head.Code != code || head.Coverage == nil || head.Coverage.Unit != "vantage_points" || head.Coverage.Answered != want || head.Coverage.Requested != 23 {
+				t.Errorf("finding metadata: %s %+v", head.Code, head.Coverage)
+			}
 			if r.ProbeAnswered != tc.responding || r.ProbeRequested != 20 || r.Requested != 23 {
 				t.Errorf("coverage: %+v", r)
 			}

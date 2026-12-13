@@ -722,27 +722,31 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	} else {
 		headSources = append(headSources, srcNote("The expected value", "What to look for", "entered in dnsview", ref.text))
 	}
-	head := engine.Finding{Evidence: map[string]any{
+	head := engine.Finding{Coverage: &engine.Coverage{Unit: "vantage_points", Answered: answered, Requested: round.Requested}, Evidence: map[string]any{
 		"name": name, "type": tname, "expected": ref.text, "from_nameservers": fromNS, "moved_to": strings.TrimSpace(req.MovedTo), "points": points, "reference": auth, "regions": table,
 		"round": round, "requests": sent, EvSources: headSources,
 	}}
 	switch {
 	case answered == 0:
+		head.Code = "regional.unavailable"
 		head.Severity = SevError
 		head.Title = "No vantage point gave an answer"
 		head.Explanation = fmt.Sprintf("No usable answer was received for %s %s. Propagation is unknown.", name, tname)
 		head.Plain = fmt.Sprintf("No place gave a usable reply for %s. Try again in a few minutes.", name)
 	case round.Done:
+		head.Code = "regional.agreed"
 		head.Severity = SevOK
 		head.Title = fmt.Sprintf("All usable replies match the new value (%d of %d requested)", answered, round.Requested)
 		head.Explanation = fmt.Sprintf("Every vantage point that answered returned %s for %s %s.", ref.text, name, tname)
 		head.Plain = fmt.Sprintf("All usable replies for %s show the new value. Places that did not reply remain unconfirmed.", name)
 	case round.Old == 0:
+		head.Code = "regional.no_probes"
 		head.Severity = SevInfo
 		head.Title = "Public resolvers agree but no regional probe answered"
 		head.Explanation = "All usable replies came from public resolvers. At least one regional probe must answer before this check can finish."
 		head.Plain = "The public services that replied see the change. We still need a reply from a regional test point."
 	default:
+		head.Code = "regional.mixed"
 		head.Severity = SevInfo
 		head.Title = fmt.Sprintf("%d of %s return the new value (%d%%)", round.New, plural(answered, "vantage point", "vantage points"), round.Overall)
 		head.Explanation = fmt.Sprintf("%d still %s an older answer for %s %s. Each keeps it until its cached copy runs out.", round.Old,
@@ -756,7 +760,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	// The reference: what the zone's own nameservers serve.
 	switch {
 	case authErr != nil:
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "The authoritative servers could not be asked",
+		res.Findings = append(res.Findings, engine.Finding{Code: "regional.reference.failed", Severity: SevWarn, Title: "The authoritative servers could not be asked",
 			Explanation: capital(authErr.Error()) + ". Without them there is no reference to say whether the new value is published at all.",
 			Plain:       "The servers that hold this domain's records could not be reached, so there is no way to confirm the new value has been published. Try again, and check with the DNS provider if it keeps happening.", Evidence: map[string]any{
 				EvSources: []engine.Source{srcNote("", "The nameservers of "+name, "following the delegations from the root", authErr.Error())}}})
@@ -772,26 +776,26 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 		ev := map[string]any{"zone": bare(zone), "serving": has, "not_serving": lacks, EvSources: pointSources(auth, nil)}
 		switch {
 		case len(lacks) == 0 && fromNS:
-			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: "The new value is what the nameservers serve now",
+			res.Findings = append(res.Findings, engine.Finding{Code: "regional.reference.derived", Severity: SevOK, Title: "The new value is what the nameservers serve now",
 				Explanation: fmt.Sprintf("No value was entered, so the world is compared with the answer from the zone's own nameservers (%s). %s for %s all give it.", ref.text, capital(plural(len(has), "nameserver", "nameservers")), zoneLabel(zone)),
 				Plain:       fmt.Sprintf("No value was entered, so the rest of the world is compared with what the domain's own %s give now.", plural(len(has), "nameserver", "nameservers")), Evidence: ev})
 		case len(lacks) == 0:
-			res.Findings = append(res.Findings, engine.Finding{Severity: SevOK, Title: "The authoritative servers all serve the new value",
+			res.Findings = append(res.Findings, engine.Finding{Code: "regional.reference.published", Severity: SevOK, Title: "The authoritative servers all serve the new value",
 				Explanation: fmt.Sprintf("%s for %s all answer with the expected value, so every cache will pick it up once its old copy runs out.", capital(plural(len(has), "nameserver", "nameservers")), zoneLabel(zone)),
 				Plain:       fmt.Sprintf("The new value is published: all %s for the domain give it, so everywhere else will pick it up as old copies run out.", plural(len(has), "nameserver", "nameservers")), Evidence: ev})
 		case len(has) == 0:
-			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "The authoritative servers do not serve the expected value",
+			res.Findings = append(res.Findings, engine.Finding{Code: "regional.reference.absent", Severity: SevWarn, Title: "The authoritative servers do not serve the expected value",
 				Explanation: fmt.Sprintf("None of the nameservers for %s answers with %s. Until they do, nothing can propagate: check that the change was saved at the DNS host, and that the expected value is written as it is in the zone.", zoneLabel(zone), ref.text),
 				Plain:       "The new value has not been published: none of the domain's nameservers give it. Check the change was saved at the DNS provider and that the value entered here is written the same way.", Evidence: ev})
 		default:
-			res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Only some authoritative servers serve the new value",
+			res.Findings = append(res.Findings, engine.Finding{Code: "regional.reference.partial", Severity: SevWarn, Title: "Only some authoritative servers serve the new value",
 				Explanation: fmt.Sprintf("%s serve it; %s do not yet. Resolvers that ask the ones behind will keep getting the old answer.", join(has), join(lacks)),
 				Plain:       fmt.Sprintf("Only %d of the domain's %d nameservers give the new value so far. Wait a few minutes; if it stays that way, ask the DNS provider why the others are behind.", len(has), len(has)+len(lacks)), Evidence: ev})
 		}
 	}
 
 	if round.WorstCase != nil {
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo,
+		res.Findings = append(res.Findings, engine.Finding{Code: "regional.cache.estimate", Severity: SevInfo,
 			Title:       fmt.Sprintf("Worst case: fully propagated by %s", round.WorstCase.Local().Format("15:04 on 2 January")),
 			Explanation: fmt.Sprintf("The old answer carries a TTL of up to %s. A resolver that fetched it just before the change may keep it that long, so the last cache should let go by then. Most finish sooner.", span(int64(round.OldTTL))),
 			Plain:       fmt.Sprintf("At the latest, everywhere should see the new value by %s. Most places switch sooner.", round.WorstCase.Local().Format("15:04 on 2 January")),
@@ -804,13 +808,13 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 	switch {
 	case errors.As(gpErr, &used):
 		round.Paused, round.PausedWhy = &used.Reset, used.Message
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevError, Title: "Globalping's allowance is used up",
+		res.Findings = append(res.Findings, engine.Finding{Code: "regional.probes.limited", Severity: SevError, Title: "Globalping's allowance is used up",
 			Explanation: fmt.Sprintf("Globalping refused this round's probes: %s The allowance refills by the hour; the next try is at %s. This round shows the public resolvers and the authoritative servers only. A Globalping token, set in the Mac app's settings, raises the limit.",
 				sentence(used.Message), used.Reset.Local().Format("15:04")),
 			Plain:    fmt.Sprintf("The free hourly allowance for the worldwide test points is used up, so this round shows fewer places. It refills at %s; adding a Globalping token in the Mac app's settings raises the limit.", used.Reset.Local().Format("15:04")),
 			Evidence: map[string]any{"retry_at": used.Reset, "message": used.Message, EvSources: gpSources("Refused: "+used.Message, "Allowance refills at "+used.Reset.UTC().Format(time.RFC3339))}})
 	case gpErr != nil:
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevWarn, Title: "Globalping's probes could not be used",
+		res.Findings = append(res.Findings, engine.Finding{Code: "regional.probes.failed", Severity: SevWarn, Title: "Globalping's probes could not be used",
 			Explanation: capital(gpErr.Error()) + ". This round shows the public resolvers and the authoritative servers only.",
 			Plain:       "The worldwide test points could not be reached this time, so this round shows fewer places. The next round will try them again.", Evidence: map[string]any{EvSources: gpSources("Failed: " + gpErr.Error())}})
 	default:
@@ -824,7 +828,7 @@ func Regional(ctx context.Context, e *engine.Engine, ext *external.Client, req R
 		if gp.Allowance.Known {
 			expl += fmt.Sprintf(" Globalping counts one test for each probe: %d of this hour's %d are left.", gp.Allowance.Remaining, gp.Allowance.Limit)
 		}
-		res.Findings = append(res.Findings, engine.Finding{Severity: SevInfo, Title: "A sample of networks, not a census", Explanation: expl,
+		res.Findings = append(res.Findings, engine.Finding{Code: "regional.probes.sample", Severity: SevInfo, Title: "A sample of networks, not a census", Explanation: expl,
 			Plain: fmt.Sprintf("%d test points around the world reported. They are a sample that changes each round, so the percentage is a guide, not an exact count.", len(gp.Results)), Evidence: ev})
 	}
 	progress := append(append([]RegionalRound{}, req.Progress...), *round)

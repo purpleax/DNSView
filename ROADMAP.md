@@ -1,8 +1,8 @@
 # DNSView development roadmap
 
-Baseline **v1.7.1** · 13 December 2026 · Proposed release order, with no fixed dates.
+Baseline **v1.8.0** · 13 December 2026 · Proposed release order, with no fixed dates.
 
-**Next implementation task — DV-104.** DV-101 through DV-103 merged into `main` in `0ee1273`.
+**v1.8.0 includes DV-101 through DV-109 and DV-201 through DV-203.** Saved domains, the dashboard and infrastructure views shipped ahead of the proposed v1.9 milestone. DV-204 and DV-205 remain open for selection.
 
 | Milestone | User outcome | Release check |
 | --- | --- | --- |
@@ -37,18 +37,31 @@ Keep the [product scope](spec.md#goal-and-scope) intact. The app stays local-fir
 
 - [x] **DV-103 — Handle notification failures.** Acknowledge successful submissions individually, retry transient failures without duplicate banners and preserve the existing policy for disabled notifications. Test a batch with one failure and a successful retry.
   - **Verified** — [Submission and retry tests](app/DNSViewTests/ShellTests.swift), [pending change pagination](engine/api/saved_test.go) and [regional acknowledgement checks](engine/api/external_test.go) passed on 13 December 2026.
-- [ ] **DV-104 — Find older snapshots.** Filter by exact normalised hostname before applying the history limit. Add paging and distinguish loading failures from an empty list. Find a baseline with over 100 newer snapshots for other hosts.
-- [ ] **DV-105 — Give findings stable identifiers.** Add machine-readable codes and coverage where relevant, starting with snapshots and propagation. Old saved results still open. Tests verify that changing display text leaves the codes unchanged.
-- [ ] **DV-106 — Split the embedded interface into modules.** Extract shared styles, API calls and rendering from [index.html](engine/static/index.html), then migrate one feature at a time. Keep assets bundled and add UI smoke tests for navigation, running a check, opening history and exporting a result.
-- [ ] **DV-107 — Simplify navigation and explanations.** Depends on DV-106. Group tools by task, retain the hostname when switching tools and lead with plain language across finding views. Verify that technical answers and evidence remain accessible.
-- [ ] **DV-108 — Automate verification.** Run Go vet, offline tests and race checks in CI. Run Swift and UI checks on a compatible Mac or document the manual checks when a runner is unavailable. Show skipped checks separately from passes.
-- [ ] **DV-109 — Align privacy documentation with actual requests.** Reconcile README, specification and in-app disclosures for direct website requests, optional report checks and third-party services. Verify enabled and disabled paths against the request log.
+- [x] **DV-104 — Find older snapshots.** Filter by exact normalised hostname before applying the history limit. Add paging and distinguish loading failures from an empty list. Find a baseline with over 100 newer snapshots for other hosts.
+  - **Included in v1.8.0** — [History regression tests](engine/api/saved_test.go) passed on 13 December 2026 with 105 newer snapshots for a different hostname. Local JavaScript checks covered paging, retry and late responses.
+- [x] **DV-105 — Give findings stable identifiers.** Add machine-readable codes and coverage where relevant, starting with snapshots and propagation. Old saved results still open. Tests verify that changing display text leaves the codes unchanged.
+  - **Included in v1.8.0** — [Snapshot and nameserver tests](engine/checks/snapshot_test.go) cover saved codes after rewording. [Regional tests](engine/checks/external_test.go) verify codes and coverage for failed and successful rounds.
+- [x] **DV-106 — Split the embedded interface into modules.** Extract shared styles, API calls and rendering from [index.html](engine/static/index.html), then migrate one feature at a time. Keep assets bundled and add UI smoke tests for navigation, running a check, opening history and exporting a result.
+  - **Included in v1.8.0** — [Embedded sources](engine/static/) are assembled at startup. The [WebKit smoke test](scripts/ui-smoke.swift) exercises the served page with a disposable database and local DNS.
+- [x] **DV-107 — Simplify navigation and explanations.** Depends on DV-106. Group tools by task, retain the hostname when switching tools and lead with plain language across finding views. Verify that technical answers and evidence remain accessible.
+  - **Included in v1.8.0** — The smoke test verifies hostname retention, legacy findings, plain wording, technical detail and source answers.
+- [x] **DV-108 — Automate verification.** Run Go vet, offline tests and race checks in CI. Run Swift and UI checks on a compatible Mac or document the manual checks when a runner is unavailable. Show skipped checks separately from passes.
+  - **Included in v1.8.0** — [CI workflow](.github/workflows/verify.yml) added. Its commands passed locally. Hosted results are available in [GitHub Actions](../../actions).
+- [x] **DV-109 — Align privacy documentation with actual requests.** Reconcile README, specification and in-app disclosures for direct website requests, optional report checks and third-party services. Verify enabled and disabled paths against the request log.
+  - **Included in v1.8.0** — [Request log tests](engine/api/external_test.go) check Discovery report and Security with all options disabled and with each option enabled independently. WebKit verifies defaults and website disclosures.
+
+### Local verification on 13 December 2026
+
+Go vet, the offline Go suite, the race detector, engine build and WebKit smoke test passed. Swift ran 25 tests with 24 passes, one skipped live updater test and zero failures. A disposable 1.7.1 database retained its history through a 1.8.0 saved-domain add and removal. JSON and Markdown exports passed. The live updater test requires a published release and a disposable signed copy.
 
 ## v1.9 Domain intelligence
 
-- [ ] **DV-201 — Save domains and favourites.** Store normalised names, tags, groups and notes locally. Verify deduplication, persistence after restart and removal without deleting history.
-- [ ] **DV-202 — Build a domain dashboard.** Depends on DV-201 and DV-105. Show DNS, email, certificate, registration, providers and recent changes from saved results. Label stale, missing and incomplete data. Open the underlying evidence and refresh only on request.
-- [ ] **DV-203 — Visualise infrastructure dependencies.** Display nameservers, aliases, addresses and mail routes from existing evidence. Distinguish observed relationships from inferred providers. Handle loops, incomplete paths and shared targets.
+- [x] **DV-201 — Save domains and favourites.** Store normalised names, tags, groups and notes locally. Verify deduplication, persistence after restart and removal without deleting history.
+  - **Included in v1.8.0** — Save beside Run opens the prefilled details form. [WebKit tests](scripts/ui-smoke.swift) verify new and existing entries. Saved domains and favourites share one list across the app and CLI. [Store tests](engine/store/domains_test.go) cover duplicates, restart and independent removal. [API tests](engine/api/domains_test.go) check that changes stay local.
+- [x] **DV-202 — Build a domain dashboard.** Depends on DV-201 and DV-105. Show DNS, email, certificate, registration, providers and recent changes from saved results. Label stale, missing and incomplete data. Open the underlying evidence and refresh only on request.
+  - **Included in v1.8.0** — Dashboard shows six cards for the selected saved domain. [API tests](engine/api/dashboard_test.go) cover source selection, incomplete results and local-only reads. [WebKit tests](scripts/ui-smoke.swift) cover switching domains, age thresholds, evidence and opening tools without running them.
+- [x] **DV-203 — Visualise infrastructure dependencies.** Display nameservers, aliases, addresses and mail routes from existing evidence. Distinguish observed relationships from inferred providers. Handle loops, incomplete paths and shared targets.
+  - **Included in v1.8.0** — Infrastructure offers a connected diagram and grouped paths from combined or single-run evidence. [API tests](engine/api/infrastructure_test.go) verify source selection and local-only reads. [WebKit tests](scripts/ui-smoke.swift) cover subdomains, shared targets, loops and evidence links.
 - [ ] **DV-204 — Compare saved discovery reports.** Depends on DV-105. Identify added, resolved and changed findings by stable code and subject. A skipped or failed check must never count as a resolution. Explain limitations for older reports.
 - [ ] **DV-205 — Export PDF and standalone HTML reports.** Include timestamps, selected sections, coverage and optional evidence. Support redaction of internal names and addresses. Verify offline rendering, long records, escaped text and existing Markdown and JSON exports.
 
@@ -73,7 +86,7 @@ Keep the [product scope](spec.md#goal-and-scope) intact. The app stays local-fir
 
 Use this checklist in each release record.
 
-- [ ] Run `make test` and `make build`. Run `cd engine && go test -race ./...` for concurrency changes.
+- [ ] Run `make test`, `make build`, `make race-test` and `make ui-test`.
 - [ ] Run `make app-test` on a compatible Mac. Record skipped tests and their prerequisites.
 - [ ] Exercise the milestone's release check and affected app and CLI workflows. Include success, missing data and failure cases.
 - [ ] Open saved data from the previous version. Verify database migrations, exports and network activity where applicable.

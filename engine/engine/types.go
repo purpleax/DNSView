@@ -18,12 +18,23 @@ type Result struct {
 	Queries    []Query   `json:"queries"`
 }
 
+// Coverage counts usable observations in the scope named by Unit.
+type Coverage struct {
+	Unit      string `json:"unit"`
+	Answered  int    `json:"answered"`
+	Requested int    `json:"requested"`
+}
+
 // Finding is one conclusion of a check: a severity, a plain-language
 // explanation and the raw evidence behind it.
 type Finding struct {
-	Severity    string `json:"severity"`
-	Title       string `json:"title"`
-	Explanation string `json:"explanation"`
+	// Code is a stable outcome identifier, independent of presentation.
+	// Older saved findings and checks without codes omit these fields.
+	Code        string    `json:"code,omitempty"`
+	Coverage    *Coverage `json:"coverage,omitempty"`
+	Severity    string    `json:"severity"`
+	Title       string    `json:"title"`
+	Explanation string    `json:"explanation"`
 	// Plain says the same thing for someone who does not work with DNS:
 	// what it means and whether anything needs doing, with no record
 	// types or protocol terms. The discovery report leads with it.
@@ -112,3 +123,9 @@ type Record struct {
 
 // OK reports whether the query got a response from the server.
 func (q Query) OK() bool { return q.Error == "" }
+
+// UsableObservation counts negative answers as evidence, but excludes
+// failed responses and truncated datagrams without a successful retry.
+func (q Query) UsableObservation() bool {
+	return q.OK() && (q.Rcode == "NOERROR" || q.Rcode == "NXDOMAIN") && !(q.Truncated && q.Transport == "udp")
+}

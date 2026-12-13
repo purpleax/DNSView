@@ -1,5 +1,5 @@
 // Package store keeps dnsview's saved data in one SQLite file: resolver
-// profiles, settings, the history of runs, the watch list and its change
+// profiles, settings, domains, the history of runs, the watch list and its change
 // log. Credentials are never stored here; they stay in the Keychain.
 package store
 
@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS settings (
 	value INTEGER NOT NULL
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS domains (
+	name        TEXT PRIMARY KEY,
+	favourite   INTEGER NOT NULL DEFAULT 0,
+	group_name  TEXT NOT NULL DEFAULT '',
+	tags        TEXT NOT NULL DEFAULT '[]',
+	notes       TEXT NOT NULL DEFAULT ''
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS history (
 	id          INTEGER PRIMARY KEY AUTOINCREMENT,
 	feature     TEXT NOT NULL,
@@ -70,7 +78,9 @@ CREATE TABLE IF NOT EXISTS history (
 	search      TEXT NOT NULL,
 	result      BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS history_observations ON history (started DESC, id DESC, feature, target);
 CREATE INDEX IF NOT EXISTS history_feature ON history (feature, id);
+CREATE INDEX IF NOT EXISTS history_snapshot_target ON history (target, id) WHERE feature = 'snapshot';
 
 CREATE TABLE IF NOT EXISTS watch (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,6 +112,7 @@ CREATE TABLE IF NOT EXISTS changes (
 	seen          INTEGER NOT NULL DEFAULT 0,
 	notified      INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS changes_observations ON changes (at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS changes_watch ON changes (watch_id, id);
 `
 

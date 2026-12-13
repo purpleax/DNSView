@@ -129,6 +129,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/settings", s.handleSettingsPost)
 	mux.HandleFunc("GET /api/history", s.handleHistoryGet)
 	mux.HandleFunc("POST /api/history", s.handleHistoryPost)
+	mux.HandleFunc("GET /api/infrastructure", s.handleInfrastructure)
+	mux.HandleFunc("GET /api/dashboard", s.handleDashboard)
+	mux.HandleFunc("GET /api/domains", s.handleDomains)
+	mux.HandleFunc("POST /api/domains", s.handleDomains)
 	mux.HandleFunc("GET /api/watch", s.handleWatchGet)
 	mux.HandleFunc("POST /api/watch", s.handleWatchPost)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

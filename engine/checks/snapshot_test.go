@@ -189,3 +189,41 @@ func TestSnapshotCoverage(t *testing.T) {
 		t.Error("accepted wholly unreadable baseline")
 	}
 }
+
+// Saved findings keep their identity even when the display copy changes.
+func TestFindingIdentity(t *testing.T) {
+	h := testdns.NewHierarchy(t)
+	e := treeEngine(h, h.Resolver)
+	base := snapshot(t, e, "example.test", nil)
+	before := saved(t, base)
+	before.Findings[0].Evidence["unread"] = []string{"TXT"}
+	partial := snapshot(t, e, "example.test", before)
+	for _, tc := range []struct {
+		res      *engine.Result
+		code     string
+		coverage engine.Coverage
+	}{
+		{base, "snapshot.capture.records", engine.Coverage{Unit: "record_types", Answered: 9, Requested: 9}},
+		{partial, "snapshot.comparison.partial", engine.Coverage{Unit: "record_types", Answered: 8, Requested: 9}},
+		{propagation(t, e, "example.test", "A"), "propagation.servers", engine.Coverage{Unit: "nameservers", Answered: 2, Requested: 2}},
+	} {
+		for i, f := range tc.res.Findings {
+			if f.Code == "" {
+				t.Errorf("missing code for %s", f.Title)
+			}
+			tc.res.Findings[i].Title = "Reworded"
+			tc.res.Findings[i].Plain = "A new explanation."
+			tc.res.Findings[i].Explanation = "Technical details."
+		}
+		reopened := saved(t, tc.res)
+		head := reopened.Findings[0]
+		if head.Code != tc.code || head.Coverage == nil || *head.Coverage != tc.coverage {
+			t.Errorf("got %s %+v, want %s %+v", head.Code, head.Coverage, tc.code, tc.coverage)
+		}
+		for i, f := range reopened.Findings {
+			if f.Code != tc.res.Findings[i].Code {
+				t.Errorf("lost code %s", tc.res.Findings[i].Code)
+			}
+		}
+	}
+}

@@ -14,7 +14,7 @@ import (
 	"dnsview/engine"
 )
 
-const version = "1.7.1"
+const version = "1.8.0"
 
 const usage = `dnsview looks up DNS records and shows the full response.
 
@@ -41,6 +41,7 @@ Usage:
   dnsview snapshot <name> [flags]       the records at a name now; compare with an earlier snapshot
   dnsview provider [domain]             your zones at Porkbun; records against live answers
   dnsview watch [command]               the watch list: list, add, remove, check, log
+  dnsview domains [command]             local saved domains, groups, tags and notes
   dnsview history [text]                runs saved by the app; show <id>, clear
   dnsview system [name]                 this Mac's resolvers; which one a name would use
   dnsview profiles                      list the built-in resolvers
@@ -97,13 +98,13 @@ Snapshot flags:
 
 Report flags:
       --subdomains    add its subdomains; asks crt.sh, a third party
-      --web           add the response headers and certificate; connects to the website itself
+      --web           contact the site and redirects for headers, certificates, security.txt, home page and sign-in checks
       --registration  add registrar and expiry; asks the domain's registry
       --owner         place hosts by network too; asks Team Cymru
       --all           all four, for a complete report
 
 Security flags:
-      --web           read the website's responses, security.txt and sign-in pages; connects to the website itself
+      --web           contact the site and redirects for headers, certificates, security.txt, home page and sign-in checks
       --owner         place hosts by network too; asks Team Cymru
       --all           both, for a complete check
 
@@ -136,6 +137,13 @@ api.porkbun.com and api.globalping.io. They take --json.
   from standard input; the key is used once and never saved. It only reads.
   --regional reads an optional {"globalping": {"token": "…"}} the same way.
 
+Saved domains (local only):
+  dnsview domains [list] [--json]
+  dnsview domains add <name> [--group NAME] [--tags a,b] [--notes TEXT] [--favourite]
+  dnsview domains edit <name> [same options, or --unfavourite]
+  dnsview domains remove <name>
+  Edits change only supplied fields. Use an empty string to clear a field.
+
 Watch commands:
   dnsview watch                         list the watched names and their last answers
   dnsview watch add <name> [-t TYPE] [-r ID]  watch one record type (default A)
@@ -148,6 +156,7 @@ Watch commands:
   Names are re-checked on their interval only while the app is open.
 
 History commands:
+  dnsview domains [command]             local saved domains, groups, tags and notes
   dnsview history [text] [--feature NAME] [--limit N]  list saved runs, newest first
   dnsview history show <id>             print one saved run as Markdown
   dnsview history clear --yes           remove every saved run
@@ -235,6 +244,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return system(args[1:], stdout, stderr)
 	case "profiles":
 		return profiles(args[1:], stdout, stderr)
+	case "domains":
+		return domains(args[1:], stdout, stderr)
 	case "history":
 		return history(args[1:], stdout, stderr)
 	case "watch":

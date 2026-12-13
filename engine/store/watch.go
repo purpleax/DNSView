@@ -238,16 +238,25 @@ func (s *Store) RecordCheck(id int64, st State, at time.Time) (*Change, error) {
 // Changes returns the change log, newest first. watchID zero means every
 // name; limit zero means 200.
 func (s *Store) Changes(watchID int64, limit int) ([]Change, error) {
-	return s.changes(watchID, limit, false)
+	return s.changes(watchID, limit, false, "")
 }
 
 // PendingChanges returns the oldest unacknowledged notifications first,
 // even when they are outside the most recent page of the change log.
 func (s *Store) PendingChanges(limit int) ([]Change, error) {
-	return s.changes(0, limit, true)
+	return s.changes(0, limit, true, "")
 }
 
-func (s *Store) changes(watchID int64, limit int, pending bool) ([]Change, error) {
+// LatestDomainChange includes older entries saved with a different spelling.
+func (s *Store) LatestDomainChange(name string) (*Change, error) {
+	changes, err := s.changes(0, 1, false, name)
+	if err != nil || len(changes) == 0 {
+		return nil, err
+	}
+	return &changes[0], nil
+}
+
+func (s *Store) changes(watchID int64, limit int, pending bool, name string) ([]Change, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
@@ -261,7 +270,11 @@ func (s *Store) changes(watchID int64, limit int, pending bool) ([]Change, error
 		query += " WHERE watch_id = ?"
 		args = append(args, watchID)
 	}
-	args = append(args, limit)
+	if name != "" {
+		order = " ORDER BY at DESC, id DESC"
+	} else {
+		args = append(args, limit)
+	}
 	rows, err := s.db.Query(query+order, args...)
 	if err != nil {
 		return nil, err
@@ -275,8 +288,17 @@ func (s *Store) changes(watchID int64, limit int, pending bool) ([]Change, error
 		if err := rows.Scan(&c.ID, &c.WatchID, &at, &c.Name, &c.Type, &c.Source, &c.BeforeStatus, &before, &c.AfterStatus, &after, &c.Seen, &c.Notified); err != nil {
 			return nil, err
 		}
+		if name != "" {
+			key, err := DomainName(c.Name)
+			if err != nil || key != name {
+				continue
+			}
+		}
 		c.At, c.Before, c.After = unstamp(at), list(before), list(after)
 		out = append(out, c)
+		if len(out) == limit {
+			break
+		}
 	}
 	return out, rows.Err()
 }
